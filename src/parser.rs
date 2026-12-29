@@ -8,6 +8,10 @@ mod atomic;
 mod vector;
 use std::collections::{BTreeMap, BTreeSet};
 
+const BLOCK_LIMIT: usize = 4096;
+const FUNCTION_LINES: usize = 65_536;
+const MODULE_LINES: usize = 131_072;
+
 type Parsed<T> = Result<T, String>;
 
 #[derive(Clone, Copy)]
@@ -532,7 +536,7 @@ fn collect<'a>(sig: Signature<'a>, lines: &[Source<'a>]) -> Parsed<Body<'a>> {
         if let Some(label) = s.strip_suffix(':') {
             if !valid_name(label)
                 || labels.insert(label.to_string(), blocks.len()).is_some()
-                || blocks.len() >= 1024
+                || blocks.len() >= BLOCK_LIMIT
             {
                 return Err(format!("line {n}: invalid, duplicate or excessive blocks"));
             }
@@ -864,6 +868,17 @@ impl Decoder<'_, '_> {
             (Ty::Float(width), _) => float_constant(s, width),
             (Ty::Int(w), _) => int_literal(s, w).map(Val::Imm),
             _ => Err("unsupported constant".into()),
+        }
+    }
+
+    fn merge_operand(&mut self, c: &mut Cursor<'_>, ty: Ty) -> Parsed<Val> {
+        if c.take("poison") {
+            Ok(Val::Poison)
+        } else if c.take("undef") {
+            // Choose the all-zero bit pattern independently for this operand.
+            Ok(Val::Imm(0))
+        } else {
+            self.value(c, ty)
         }
     }
 
@@ -1257,21 +1272,17 @@ impl Decoder<'_, '_> {
             }
             "select" => {
                 c.expect("i1")?;
-                let cond = self.value(&mut c, Ty::Int(1))?;
+                let cond = if c.take("undef") {
+                    Val::Imm(0)
+                } else {
+                    self.value(&mut c, Ty::Int(1))?
+                };
                 c.expect(",")?;
                 let t = c.ty()?;
-                let x = if c.take("poison") {
-                    Val::Poison
-                } else {
-                    self.value(&mut c, t)?
-                };
+                let x = self.merge_operand(&mut c, t)?;
                 c.expect(",")?;
                 let other = c.ty()?;
-                let y = if c.take("poison") {
-                    Val::Poison
-                } else {
-                    self.value(&mut c, other)?
-                };
+                let y = self.merge_operand(&mut c, other)?;
                 if t != other {
                     return Err("select types differ".into());
                 }
@@ -1282,15 +1293,7 @@ impl Decoder<'_, '_> {
                 let mut pairs = Vec::new();
                 loop {
                     c.expect("[")?;
-                    let v = if c.take("poison") {
-                        Val::Poison
-                    } else if c.take("undef") {
-                        // Refine each explicit undefined incoming operand to the
-                        // all-zero bit pattern, independently of its other uses.
-                        Val::Imm(0)
-                    } else {
-                        self.value(&mut c, t)?
-                    };
+                    let v = self.merge_operand(&mut c, t)?;
                     c.expect(",")?;
                     let pred = self.label(&mut c)?;
                     if matches!(v, Val::Reg(_)) {
@@ -1627,7 +1630,7 @@ fn lower_switches(
         if s.cases.is_empty() {
             continue;
         }
-        if blocks.len() + s.cases.len() - 1 > 1024 || regs + s.cases.len() > 16384 {
+        if blocks.len() + s.cases.len() - 1 > BLOCK_LIMIT || regs + s.cases.len() > 16384 {
             return Err("switch exceeds lowered function limits".into());
         }
         blocks[origin].pop();
@@ -1840,7 +1843,7 @@ pub fn parse(input: &str) -> Parsed<Module> {
             lines.clear();
         } else if current.is_some() {
             instructions += 1;
-            if instructions > 65536 {
+            if instructions > MODULE_LINES || lines.len() >= FUNCTION_LINES {
                 return Err("too many instructions".into());
             }
             let s = line.split(", !").next().unwrap_or_default().trim_end();

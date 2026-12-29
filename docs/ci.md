@@ -11,10 +11,10 @@ tools and the separate fuzz workspace use third-party packages.
 | --- | --- | --- |
 | CI | Main, pull requests and manual runs | Stable Rust formatting, Clippy, nextest, doctests, release build and deterministic runtime mutations |
 | Extended verification | Main on selected runtime, code generation, harness, fuzz, compatibility script or extended workflow changes, Mondays at 03:17 UTC, and manual runs | Four verification jobs and the upstream suite |
-| Upstream compatibility | Every extended run, changes to its own workflow on main, manual or reusable runs | Three musl scripts, compiler-rt parity, LZ4 sizing and round trips, Lua VM shifts and zlib Adler-32 with Clang 19 and mold |
+| Upstream compatibility | Every extended run, changes to its own workflow on main, manual or reusable runs | Three musl scripts, compiler-rt parity, LZ4 sizing and round trips, stack VM, jsmn, Lua VM shifts and zlib Adler-32 with Clang 19 and mold |
 | Kani | Extended | Mask, signed interpretation, byte extension, wrapping arithmetic, shifts, unary operations, fuel accounting and four-byte pointer offsets in the actual runtime |
-| Verus | Extended | The extracted address packing expression preserves both the allocation ID and the offset |
-| libFuzzer | Extended | Five minutes of UTF-8 parser and code generator inputs, seeded with loop, memory, layout, global, heap and poison cases |
+| Verus | Extended | Address packing, unsigned range lemmas and private-slot store forwarding |
+| libFuzzer | Extended | Five minutes of UTF-8 parser and code generator inputs, seeded with loop, memory, layout, global, heap, poison, callback, aggregate and vector cases |
 | cargo-mutants | Extended | Test sensitivity to changes in the shared runtime, including arithmetic and memory |
 
 The LLVM matrix, portability matrix, LLVM instruction drift and upstream
@@ -265,8 +265,8 @@ Each gate requires its named jobs to succeed, including every matrix target.
 Only a newer run of the same workflow on that SHA can supersede a cancellation.
 Independent failed runs still count. For reruns the checker reads GitHub's
 latest attempt. It requires successful signing, verification and retention
-steps on the candidate job. It does not download artifacts, validate their
-current availability, verify their signatures independently or publish them.
+steps on the candidate job. It checks the name, retention status, size and
+ZIP digest metadata. It does not download artifacts, verify their signatures independently or publish them.
 Exit status 0 means all configured checks passed, 1 lists outstanding gates
 and 2 reports malformed input or unavailable evidence. Public API rate limits
 can interrupt repeated checks. Run the offline fixtures with
@@ -284,3 +284,8 @@ completed 7,771,708 fuzz executions in 301 seconds. Kani passed nine
 runtime and three emitted-program harnesses. The newer promotion and
 shift checks are additional targets. The [local fuzz results](fuzz-extension.md)
 use an expanded seed set.
+
+The [runtime mutation job on 0b89316](https://github.com/mkusaka/remelt/actions/runs/52485547145/job/162370494099)
+tested 540 changes. Tests caught all 330 buildable mutants, 210 did not
+compile, and none timed out. This score applies only to the configured
+runtime filter with the equivalent changes documented above.

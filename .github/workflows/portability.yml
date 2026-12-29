@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: portability-${{ github.ref }}
+  group: portability-${{ github.sha }}
   cancel-in-progress: true
 
 jobs:

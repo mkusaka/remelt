@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: llvm-versions-${{ github.ref }}
+  group: llvm-versions-${{ github.sha }}
   cancel-in-progress: true
 
 jobs:

@@ -84,6 +84,17 @@
     },
     {
       "tool": "Verus 0.2026.12.27.fb52791",
+      "kind": "inductive_model",
+      "source": "proofs/slots.rs",
+      "implementation": "Store forwarding in src/opt.rs, correspondence tested in tests/slots.rs",
+      "assumptions": ["Finite events on initialized or initially empty private slots, fixed width per slot, immutable normalized SSA values. Stops at the first uninitialized read."],
+      "last_run": { "status": "passed", "verified_obligations": 3, "failures": 0 },
+      "properties": [
+        { "name": "private_slots", "scope": "Initialized domains agree and each defined load equals the value of the most recent store to the same slot." }
+      ]
+    },
+    {
+      "tool": "Verus 0.2026.12.27.fb52791",
       "kind": "bit_vector_proof",
       "source": "proofs/pack.py",
       "implementation": "src/runtime.rs pack expression and mathematical range lemmas",

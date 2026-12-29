@@ -8,7 +8,12 @@ if [[ -n ${LZ4_DIR:-} ]]; then LZ4_DIR=$(realpath "$LZ4_DIR"); fi
 for tool in "$CLANG" mold rustc cargo sha256sum; do
     command -v "$tool" >/dev/null || { echo "Missing tool: $tool" >&2; exit 1; }
 done
-cargo build --offline --locked --quiet --bin remelt
+case ${LZ4_OPT:-s} in
+    0|1|2|3|s|z) ;;
+    *) echo "Invalid Clang optimization level" >&2; exit 2 ;;
+esac
+cargo build --offline --locked --quiet --bin remelt --lib
+library=$(realpath "${CARGO_TARGET_DIR:-target}/debug/libremelt.rlib")
 remelt=$(realpath "${CARGO_TARGET_DIR:-target}/debug/remelt")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -59,7 +64,7 @@ case ${LZ4_VECTORIZE:-0} in
     1) flags=() ;;
     *) echo "LZ4_VECTORIZE must be 0 or 1" >&2; exit 2 ;;
 esac
-"$CLANG" -Os "${flags[@]}" -S -emit-llvm lz4.c -o module.ll
+"$CLANG" -O"${LZ4_OPT:-s}" "${flags[@]}" -S -emit-llvm lz4.c -o module.ll
 cat >> module.ll <<'IR'
 define i32 @compress_block(ptr %p, i32 %n) {
   %src = getelementptr i8, ptr %p, i64 64
@@ -78,15 +83,37 @@ IR
 "$remelt" emit module.ll -o whole.rs
 case ${1:-} in
     --whole) mv whole.rs generated.rs ;;
+    --interpret)
+        cat > generated.rs <<'RS'
+#![forbid(unsafe_code)]
+fn main() {
+    let input = std::fs::read_to_string("module.ll").unwrap();
+    let mut module = remelt::parser::parse(&input).unwrap();
+    exercise(&module);
+    remelt::opt::promote(&mut module);
+    remelt::opt::narrow_unsigned(&mut module);
+    remelt::opt::fold(&mut module);
+    exercise(&module);
+}
+fn exercise(module: &remelt::Module) {
+    compare(|name, buf, args, fuel| {
+        remelt::interpreter::run_with_buffer(module, name, buf, args, fuel)
+    });
+}
+RS
+        ;;
     "")
         "${LLVM_OPT:-opt}" -S -passes=internalize,globaldce \
             -internalize-public-api-list=compress_block,decode_block module.ll -o reachable.ll
         "$remelt" emit reachable.ll -o generated.rs
         ;;
-    *) echo "Use --whole or no arguments" >&2; exit 2 ;;
+    *) echo "Use --whole, --interpret or no arguments" >&2; exit 2 ;;
 esac
+if [[ ${1:-} != --interpret ]]; then
+    echo 'fn main() { compare(run_with_buffer); }' >> generated.rs
+fi
 cat >> generated.rs <<'RS'
-fn main() {
+fn compare(run_with_buffer: impl Fn(&str,&mut [u8],&[u64],u64)->Result<u64,String>) {
     use std::io::{BufRead, Read};
     let mut input = std::io::BufReader::new(std::fs::File::open("answers").unwrap());
     let mut count = 0;
@@ -112,14 +139,16 @@ fn main() {
         count+=1;
     }
     assert_eq!(count,57);
-    println!("{count} native and generated LZ4 round trips matched");
+    println!("{count} native and Remelt LZ4 round trips matched");
 }
 RS
-rustc --edition=2024 -C link-arg=-fuse-ld=mold -Dwarnings generated.rs -o check
+args=()
+if [[ ${1:-} == --interpret ]]; then args+=(--extern "remelt=$library"); fi
+rustc --edition=2024 -C link-arg=-fuse-ld=mold -Dwarnings "${args[@]}" generated.rs -o check
 ./check
 
 # The normal compression path need not trigger the dictionary reset loop.
-if [[ ${LZ4_VECTORIZE:-0} == 1 ]]; then
+if [[ ${LZ4_VECTORIZE:-0} == 1 && ${LZ4_OPT:-s} == s ]]; then
     "${LLVM_EXTRACT:-llvm-extract}" --func=LZ4_renormDictT -S module.ll -o renorm.ll
     grep -q '@llvm.usub.sat.v4i32' renorm.ll
     "$remelt" emit renorm.ll -o renorm.rs

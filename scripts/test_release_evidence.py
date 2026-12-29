@@ -55,6 +55,18 @@ class Evidence(unittest.TestCase):
         self.runs[0].update(status="queued", conclusion=None)
         self.assertEqual(self.blocked(), {"candidate", "ci"})
 
+    def test_retained_artifact(self):
+        item = dict(name=f"remelt-linux-x86_64-{SHA}", size_in_bytes=900,
+                    expired=False, digest="sha256:" + "f" * 64)
+        with patch.object(ev, "pages", return_value=[item]):
+            self.assertEqual(ev.candidate_digest(SHA, 7), item["digest"])
+        for rows in ([], [item, item], [dict(item, expired=True)],
+                     [dict(item, size_in_bytes=0)], [dict(item, digest="missing")],
+                     [dict(item, name="different")]):
+            with self.subTest(rows=rows), patch.object(ev, "pages", return_value=rows):
+                with self.assertRaises(ValueError):
+                    ev.candidate_digest(SHA, 7)
+
     def test_pagination(self):
         pages = [dict(total_count=101, jobs=list(range(100))), dict(total_count=101, jobs=[100])]
         with patch.object(ev, "get", side_effect=pages):

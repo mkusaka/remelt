@@ -60,3 +60,27 @@ evidence for the saturating vector operation. Both checks used the saved
 LLVM and native answers from the same input revision. No result for a
 different ISA, scalable vectors or the complete upstream test suite is
 implied.
+
+## Whole modules at other optimization levels
+
+The command below keeps Clang vectorization defaults. The front end reads
+the module, emits the complete source and runs all 57 round trips before
+and after Remelt optimization via the interpreter. This mode avoids compiling
+the large generated Rust translation unit. For compiled comparisons use
+`--whole`. Set `LZ4_DIR` to the directory containing the two verified
+upstream files for offline checks.
+
+```sh
+for level in 0 1; do
+    LZ4_VECTORIZE=1 LZ4_OPT="$level" bash scripts/compat-lz4-roundtrip.sh --interpret
+done
+```
+
+At -O0 a single function needs 2,340 blocks. The previous 1,024 block
+budget and 65,536 total body-line budget both stopped the decoder. The
+updated limits retain 65,536 lines per function and allow 131,072 across
+the module, with 4,096 blocks per function. Iterative dominance analysis
+does not grow the native stack with graph depth. Regression tests run
+a 4,096-block chain with exact and insufficient fuel, accept sixteen
+such functions at the module boundary and reject one more body line.
+The scalar fast path retains its own narrower eligibility limits.

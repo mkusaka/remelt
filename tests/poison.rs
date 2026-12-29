@@ -13,6 +13,21 @@ define i8 @propagate(i1 %bad, i1 %keep) {
   ret i8 %stable
 }
 
+define i8 @undef_true(i1 %take) {
+  %x = select i1 %take, i8 undef, i8 7
+  ret i8 %x
+}
+
+define i8 @undef_false(i1 %take) {
+  %x = select i1 %take, i8 21, i8 undef
+  ret i8 %x
+}
+
+define i8 @undef_condition() {
+  %x = select i1 undef, i8 poison, i8 15
+  ret i8 %x
+}
+
 define i8 @constant_choice(i1 %take) {
   %bad = shl i8 1, 8
   %sum = add i8 %bad, 9
@@ -193,6 +208,11 @@ fn interpreted_and_compiled_poison_guards() {
         ("propagate", &[0, 1], Ok(16)),
         ("propagate", &[1, 1], Ok(0)),
         ("propagate", &[1, 0], Ok(42)),
+        ("undef_true", &[0], Ok(7)),
+        ("undef_true", &[1], Ok(0)),
+        ("undef_false", &[0], Ok(0)),
+        ("undef_false", &[1], Ok(21)),
+        ("undef_condition", &[], Ok(15)),
         ("constant_choice", &[0], Ok(29)),
         ("constant_choice", &[1], trap),
         ("constant_freeze", &[128], Ok(0)),

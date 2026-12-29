@@ -66,9 +66,13 @@ Use `remelt verify INPUT --opt -- FUNCTION ARG` for one concrete differential ch
 ## Design and evidence
 
 - [Whole-module scalar and vectorized LZ4](docs/lz4-roundtrip.md)
+- [Clang optimization level matrix](docs/optimization-levels.md)
 - [Upstream jsmn parser suite](docs/jsmn.md)
 - [Lua VM shifts](docs/compat-vm.md)
 - [Stack VM dispatch and recursive calls](docs/compat-stack-vm.md)
+- [Stack VM translation and compiler profile](docs/stack-vm-performance.md)
+- [Generated source reuse](docs/build-reuse.md)
+- [External package consumer](docs/consumer-check.md)
 
 - [CLI and standalone crate generation](docs/cli.md)
 - [Upstream regression measurements](docs/final-regression.md)

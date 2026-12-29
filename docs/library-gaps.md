@@ -47,9 +47,10 @@ all three modules progressed beyond that string.
 
 - At -O0 the next global initializes a named union with an integer member.
   The initial parser accepted only arrays. A probe using the original
-  declarations now reads the union member as 1. Parsing the full unit
-  reaches the 1,025th block of LZ4_compress_fast_extState before type
-  resolution. See [the extracted routines](lz4.md) for separate results.
+  declarations now reads the union member as 1. The earlier full unit check
+  stopped at the 1,025th block of LZ4_compress_fast_extState before type
+  resolution. The new [six-level matrix](optimization-levels.md) passes
+  the complete unit with the revised graph and line limits.
 - At -O2 and -Os, the first rejection occurred on the 513th block of
   `LZ4_compress_fast_continue`. Counting the implicit entry block, that
   function contains 549 blocks at -O2 and 515 at -Os. Both exceed the

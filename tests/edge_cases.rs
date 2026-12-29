@@ -337,3 +337,29 @@ join:
         );
     }
 }
+
+#[test]
+fn large_linear_control_flow_respects_both_local_and_module_limits() {
+    use std::fmt::Write;
+    let mut text = String::from("define i32 @deep() {\n");
+    for i in 0..4095 {
+        writeln!(text, "b{i}:\nbr label %b{}", i + 1).unwrap();
+    }
+    let module = parse(&format!("{text}b4095:\nret i32 13\n}}")).unwrap();
+    assert_eq!(run(&module, "deep", &[], 4096), Ok(13));
+    assert_eq!(run(&module, "deep", &[], 4095), Err("out of fuel".into()));
+    rejects(
+        &format!("{text}b4095:\nbr label %b4096\nb4096:\nret i32 13\n}}"),
+        "excessive blocks",
+    );
+
+    let mut funcs = String::new();
+    for n in 0..16 {
+        funcs.push_str(&text.replace("@deep", &format!("@deep{n}")));
+        funcs.push_str("b4095:\nret i32 13\n}\n");
+    }
+    // Exactly 131,072 body lines spread over sixteen functions.
+    assert_eq!(parse(&funcs).unwrap().functions.len(), 16);
+    funcs.push_str("define void @extra() {\nret void\n}");
+    rejects(&funcs, "too many instructions");
+}

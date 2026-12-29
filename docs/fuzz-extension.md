@@ -58,3 +58,25 @@ A second run with seed 177 reused the accumulated corpus and completed
 It ended at 2,277 counters, 989 corpus entries and a reported mutation
 length limit of 1,568 bytes. Neither run covered the later atomic lowering
 or dynamic record projection changes.
+
+## Follow-up after private atomics, record arrays and shift lowering
+
+A new source snapshot used separate empty target directories for the
+ordinary and instrumented builds. The latter reused the libFuzzer static
+archive built by libfuzzer-sys 0.4.13 through `CUSTOM_LIBFUZZER_PATH`.
+The translation code was rebuilt with the same instrumentation flags.
+
+All nine checked-in seeds passed both validators. The library tests and
+integration targets `aggregates`, `atomics`, `contract`, `corpus`,
+`edge_cases`, `nested_layout`, `poison`, `structs` and `vectors` passed
+93 tests. Starting with the nine seeds, seed 178 completed 100,000
+executions in nine seconds without a reported crash or timeout, reaching
+2,130 counters and 637 corpus entries.
+
+Three temporary LLVM-validated inputs added dynamic indexing of a
+record array, a constant invalid shift under select and freeze, and a
+private atomic update with compare-exchange. Seed 179 completed another
+100,000 executions in 12 seconds on the augmented working corpus, reaching
+2,267 counters and 683 entries without a reported crash or timeout.
+The final mutation length limits for seeds 178 and 179 were 435 and 443
+bytes respectively. The short runs give little evidence about large modules.

@@ -87,6 +87,19 @@ def evaluate(sha, runs, jobs):
     return results
 
 
+def candidate_digest(sha, run_id):
+    items = [a for a in pages(f"runs/{run_id}/artifacts", "artifacts")
+             if a["name"] == f"remelt-linux-x86_64-{sha}"]
+    if len(items) != 1:
+        raise ValueError("missing or ambiguous candidate artifact")
+    item = items[0]
+    if item["expired"] is not False or item["size_in_bytes"] <= 0:
+        raise ValueError("candidate artifact is empty or expired")
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", item["digest"]):
+        raise ValueError("invalid artifact digest")
+    return item["digest"]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sha", help="full 40-character Git commit ID")
@@ -101,6 +114,12 @@ def main():
     try:
         runs = list(pages("runs", "workflow_runs", head_sha=sha, branch="main"))
         results = evaluate(sha, runs, jobs)
+        ids, errors = results["candidate"]
+        if not errors:
+            try:
+                print("Candidate ZIP digest", candidate_digest(sha, ids[0]))
+            except ValueError as exc:
+                errors.append(str(exc))
     except (OSError, ValueError, KeyError, TypeError) as exc:
         print(f"Evidence incomplete: {exc}", file=sys.stderr)
         return 2

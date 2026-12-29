@@ -1,4 +1,4 @@
-# Scalar LLVM frontend
+# LLVM assembly frontend
 
 Remelt consumes line-oriented LLVM assembly from Clang. Start with valid IR,
 little-endian storage and a 64-bit default pointer layout. For independent LLVM
@@ -12,7 +12,13 @@ execution model needs. It is not a general replacement for the LLVM verifier.
   entry block takes the next unnamed slot after the numbered arguments.
 - Use opaque `ptr`, `void` results, scalar `i1` through `i64`, `float` and `double`. Storage supports
   pointers, float, double and i1/i8/i16/i32/i64 elements. Single-dimensional stack arrays
-  support a zero base index and one variable element index.
+  use a zero base index before element selection. An array of named records
+  also permits further field projection. See [record layout](#literal-and-named-struct-layout).
+- [First-class record values](aggregates.md) have a separate contract from
+  storage layout. The frontend supports flat literal insertion and extraction,
+  signed and unsigned overflow pairs, and private compare-exchange results.
+  [Fixed integer vectors](vectors.md) lower to scalar lanes. The ordinary
+  function ABI still accepts only scalar arguments and scalar or void results.
 - Pass scalar float and double values as their unsigned bit patterns. Decimal
   literals must be finite and include a decimal point. A float must narrow
   exactly from the parsed binary64 value. Hexadecimal constants use LLVM's
@@ -28,7 +34,8 @@ execution model needs. It is not a general replacement for the LLVM verifier.
   integer and pointer comparisons, integer extension and truncation, select,
   phi, alloca, load, store, GEP, direct and local indirect calls, branches, switch and returns. The scalar
   LLVM minimum, maximum, unsigned saturating addition and unsigned saturating
-  subtraction intrinsics lower to binary ops. Nonvolatile memcpy, memmove and
+  subtraction intrinsics lower to binary ops. [Atomic operations](atomics.md)
+  assume private single-thread guest memory. Nonvolatile memcpy, memmove and
   memset intrinsics accept default-address-space pointers and integer lengths.
 - A switch may span multiple lines. The validator checks the original edge
   multiplicities and requires equal phi values on parallel edges. Lowering
@@ -55,10 +62,10 @@ execution model needs. It is not a general replacement for the LLVM verifier.
   Stack slots stay allocated until return. This assumes valid lifetime use.
   Declarations are informational. Metadata, source paths and attribute groups
   are omitted. Common Clang flags such as `nsw` do not cause dynamic checks.
-  The intended scope is defined executions satisfying those promises. Poison
-  propagation, ABI interoperability and arbitrary pointer representations are
-  outside this contract.
-- Explicit undef values outside scalar `freeze` and scalar PHI inputs, volatile accesses and [unsupported atomic forms](atomics.md), inline
+  The intended scope is defined executions satisfying those promises.
+  [Poison tracking](#explicit-phi-poison) is partial. General ABI interoperability
+  and arbitrary pointer representations are outside this contract.
+- Explicit undef values outside scalar `freeze`, PHI and `select` inputs, volatile accesses and [unsupported atomic forms](atomics.md), inline
   assembly, external mutable storage, native callbacks, unreachable blocks and
   vector operations outside the [fixed integer subset](vectors.md) are among the unsupported inputs. Rejecting a module before
   emission keeps unsupported operations visible.
@@ -132,7 +139,7 @@ insertion on line 10,368. Fixed vector lowering accepted both modules. The
 `LZ4_compress_fast_extState`, before global decoding. In a separate probe,
 LLVM 19 accepted the same -O0 type and global declarations plus an i32
 load from the `%union.anon { i32 1 }` constant. The interpreter returned 1.
-The -O0 configuration still exceeds the block limit.
+With the revised limits, [all six Clang levels](optimization-levels.md) passed validation.
 
 ## Literal and named struct layout
 
@@ -197,10 +204,12 @@ checks these values without requiring pointer-to-integer support in Remelt.
 ## Limits
 
 The parser accepts at most 8 MiB per module, 64 KiB per line, 1,024 definitions,
-65,536 body lines including labels and 256 bytes per identifier. Each function
-is limited to 256 arguments, 1,024 blocks and 16,384 registers including arguments.
+131,072 total body lines including labels and 256 bytes per identifier. Each function
+is limited to 65,536 body lines, 256 arguments, 4,096 blocks and 16,384 registers including arguments.
 Each switch is limited to 512 cases. Lowered blocks must fit the same budget.
-These are implementation budgets. They do not imply an execution time limit.
+Vector, aggregate, atomic and selected GEP expansions share a module allowance
+of 65,536 extra prefix instructions. Register limits also apply to temporary
+values and poison shadows. These are implementation budgets. They do not imply an execution time limit.
 
 ## Experiments
 
@@ -221,8 +230,11 @@ This is a parser observation, not a correctness claim for the probe.
 
 ## Explicit PHI poison
 
-A scalar PHI incoming `undef` is independently refined to all-zero bits
-(integer zero, floating positive zero or null pointer). This chooses one
+Each scalar PHI incoming `undef` and each literal `undef` operand of a
+scalar `select` is independently refined to all-zero bits (integer zero,
+floating positive zero or null pointer). An undefined select condition
+therefore chooses the false arm. This permits the [Clang -O1 LZ4
+module](optimization-levels.md) to pass frontend validation. This chooses one
 permitted result. It does not model nondeterministic choices or imply
 equivalence to a native run that observes a different undefined value.
 Explicit poison follows a separate path.

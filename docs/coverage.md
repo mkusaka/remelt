@@ -121,11 +121,63 @@ additional context to be valid standalone LLVM programs.
 - Execution assumes valid IR and satisfied semantic promises. Some attributes
   and flags, including `nsw`, `nuw`, `exact` and `inbounds`, are consumed
   without checking their preconditions. A scalar `freeze` preserves a concrete operand
-  and selects zero for literal `poison` and `undef`. Scalar PHI inputs
-  refine `undef` to zero and also accept explicit poison. The [shadow model](frontend.md#explicit-phi-poison) tracks it through selected scalar operations. Reaching the `unreachable`
+  and selects zero for literal `poison` and `undef`. Scalar PHI and select inputs
+  refine `undef` to zero. PHI inputs and select arms also accept explicit poison. The [shadow model](frontend.md#explicit-phi-poison) tracks it through selected scalar operations. Reaching the `unreachable`
   terminator raises a runtime error. General deferred poison semantics
   remain outside the contract. Oversized constant and variable integer
   shift counts create deferred poison. Division by zero still traps eagerly.
 - Instruction diagnostics normally identify a line. Graph and module errors
   can lack one. Runtime errors such as exhaustion and uninitialized reads are
   distinct from translation errors. Successful parsing is not LLVM verification.
+
+## Independent fixture comparison
+
+Run the [comparison script](../scripts/opcode_fixtures.py) from a trusted
+checkout on Linux with Python 3, matching LLVM 19 tools, mold and Rust.
+Use Ohm locally. The script invokes the Cargo frontend on PATH with
+`--offline --locked`. All build outputs use a temporary directory.
+Set `CLANG` and `LLVM_AS` for versioned executable names.
+
+```bash
+python3 -B scripts/test_opcode_fixtures.py
+python3 -B scripts/opcode_fixtures.py
+```
+
+The script uses the literal match arms in [contract.rs](../tests/contract.rs).
+It checks both fixture sets against the inventory, assembles the 53 positive
+examples and builds a native Clang -O2 executable. It also emits two Rust
+programs with default and `--opt` translation, then builds both with rustc.
+Each of the three executables must print one matching name and expected
+return value per positive row, in order. Negative fragments stay in the
+Rust rejection tests. Run the contract test separately for their diagnostics.
+
+The reader accepts only the current literal tuple and string syntax.
+A change in syntax, a missing or duplicate fixture, a new or reclassified
+opcode or a mismatched output fails the check. Before updating the table
+digest, verify the LLVM definitions using [the drift check](drift.md)
+and review which forms are supported. The digest uses the numeric table
+rows in document order with a final LF after each row.
+
+```bash
+grep '^| [0-9]' docs/coverage.md | sha256sum
+```
+
+## Inventory recheck
+
+On 2026-12-29 the SHA-256-verified LLVM 19.1.7 inventory matched all 65 IDs,
+names and families. The fixture keys in `tests/contract.rs` matched the two
+status sets exactly. The rejection tests verified all 12 unsupported opcode
+diagnostics. The operand tests also include undefined vector and function
+pointer registers. Their rejection does not exclude valid vector arithmetic
+or local indirect calls.
+
+A separate Linux x86-64 experiment placed each of the 53 positive bodies
+in a distinct i8-returning function, plus the helper used by the call case.
+The four memory rows share a body. LLVM 19.1.7 assembled the combined
+module. Native Clang -O2 and compiled Remelt `--opt` output independently
+matched all 53 expected returns. The unreachable fixture takes its safe
+edge. These checks establish the fixture outcomes only.
+
+The checked-in script subsequently passed all 53 rows in each of the three
+modes with LLVM 19.1.7, Ohm 1.100.0-18 and mold 2.37.1 on x86-64 Linux.
+All five offline tests of the reader and comparison checks passed.

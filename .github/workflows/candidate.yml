@@ -40,6 +40,7 @@ jobs:
         run: |
           cargo test --locked --offline
           bash scripts/release-check.sh candidate
+          bash scripts/consumer-check.sh candidate
           cd candidate
           sha256sum --check SHA256SUMS
       - name: Sign build provenance for the exact archive
