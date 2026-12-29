@@ -1,0 +1,51 @@
+name: Signed Linux candidate
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    env:
+      RUSTFLAGS: -C link-arg=-fuse-ld=mold
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the release toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y mold clang-19 llvm-19
+          dirname "$(readlink -f "$(command -v llvm-link-19)")" >> "$GITHUB_PATH"
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+      - name: Check sources and independently reproduce the archive
+        run: |
+          cargo test --locked --offline
+          bash scripts/release-check.sh candidate
+          cd candidate
+          sha256sum --check SHA256SUMS
+      - name: Sign build provenance for the exact archive
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: candidate/remelt.tar.gz
+      - name: Retain candidate files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: remelt-linux-x86_64-${{ github.sha }}
+          path: |
+            candidate/remelt.tar.gz
+            candidate/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0

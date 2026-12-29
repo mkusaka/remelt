@@ -67,3 +67,28 @@ matched on the same local toolchain. The version probe returned
 
 No binary was published. These digests record the experiment and are not
 signatures or checksums for a distributed release.
+
+## Signed Linux candidates
+
+The manual [candidate workflow](../.github/workflows/candidate.yml) accepts
+the main branch only. It uses official Rust 1.100.1 and mold on Ubuntu 24.04.
+After tests, two independent builds must match, including their tarballs.
+GitHub Actions signs build provenance for the exact inner tarball using
+OIDC. The workflow keeps the tarball and SHA256SUMS as a workflow artifact
+for 14 days. It does not create a GitHub release or publish a crate.
+
+Choose a reviewed revision that has passed the release gates. Run the
+workflow on main and confirm its commit matches that revision. Download
+the artifact, unpack the outer ZIP and verify the inner file before use.
+
+```sh
+sha256sum --check SHA256SUMS
+gh attestation verify remelt.tar.gz --repo mkusaka/remelt \
+  --signer-workflow mkusaka/remelt/.github/workflows/candidate.yml \
+  --source-ref refs/heads/main --source-digest "$REVIEWED_COMMIT"
+```
+
+Use the independently reviewed full commit ID for REVIEWED_COMMIT.
+The attestation binds the artifact to its build. It does not imply full
+LLVM compatibility, proof of semantic equivalence or approval for deployment.
+A configured workflow is not evidence of an executed signing run.
