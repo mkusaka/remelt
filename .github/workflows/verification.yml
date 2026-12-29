@@ -71,10 +71,14 @@ jobs:
           cargo install --locked --version 0.69.0 kani-verifier
           cargo kani setup
           set -eo pipefail
-          cargo kani --lib 2>&1 | tee "$RUNNER_TEMP/kani-results"
+          cargo kani --lib --output-format terse 2>&1 | tee "$RUNNER_TEMP/kani-results"
           for suite in generated shift promotion vector commit buffer; do
             bash "scripts/prove-$suite.sh" 2>&1 | tee -a "$RUNNER_TEMP/kani-results"
           done
+      - name: Verify recursive evaluator and reconcile Kani results
+        if: matrix.check == 'kani'
+        run: |
+          set -eo pipefail
           cat /sys/fs/cgroup/memory.max || true
           /usr/bin/time -f "Peak memory %M KiB" bash scripts/prove-interpreter.sh 2>&1 | tee -a "$RUNNER_TEMP/kani-results"
           python3 scripts/check-proof-results.py kani "$RUNNER_TEMP/kani-results"

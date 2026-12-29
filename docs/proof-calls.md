@@ -108,3 +108,10 @@ path exploration and an explicit virtual memory cap of 1,900,000 KiB
 exhausted that local budget. CI runs the ordinary solver without this
 cap and reports peak resident memory. Only a successful verification
 job on the corresponding commit is evidence for this harness.
+
+The first two hosted runs with unwind 10 spent more than 14 minutes
+in the Kani step. The dedicated replay uses unwind 4 because this input
+enters two frames and has no control-flow back edge. The bound also
+applies to library code. Insufficient unwinding fails verification.
+The harness keeps the original evaluator, all u64 budgets, both trap
+assertions and ordinary destructor execution.

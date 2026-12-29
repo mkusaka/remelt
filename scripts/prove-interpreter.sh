@@ -10,7 +10,7 @@ cd "$work"
 cat >> src/interpreter.rs <<'RS'
 
 #[kani::proof]
-#[kani::unwind(10)]
+#[kani::unwind(4)]
 fn recursive_call_boundary() {
     let module = Module {
         globals: vec![],
