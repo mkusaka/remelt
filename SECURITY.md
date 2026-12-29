@@ -39,3 +39,23 @@ Compiler tools need access to the configured toolchain environment. The CLI
 kills and waits for the direct child on timeout. These controls do not bound
 process startup, filesystem latency, process trees, CPU time or resident memory.
 They do not restrict filesystem or network access. Use OS isolation separately.
+
+## Experimental Linux runner
+
+On a compatible x86-64 Linux host with a merged userland, Bubblewrap,
+util-linux and GNU coreutils, build a trusted release CLI first. Run
+`bash scripts/isolated-run.sh examples/triangular.ll triangular 100`.
+The wrapper accepts only the interpreter path for one regular assembly
+file. It mounts the CLI, input and system library trees read-only, requests
+fresh namespaces including network and PID, clears the guest environment,
+and drops capabilities. The limits are 512 MiB of address space, 10 CPU
+seconds, 15 seconds of elapsed time with a two-second kill grace period,
+64 file descriptors and one million fuel units. Keep the CLI path, PATH,
+input location and installed system libraries under trusted control.
+
+The development host denied network namespace setup. The launcher returned
+failure without executing outside the namespace. Do not weaken the namespace
+policy to bypass this failure. Positive execution needs validation on a
+compatible host. This optional wrapper does not cover bitcode, compilation,
+generated libraries or the verify command. It has no independent isolation
+review. Continue to use trusted inputs.
