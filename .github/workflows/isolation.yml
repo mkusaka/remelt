@@ -9,6 +9,7 @@ on:
       - docs/proofs.json
       - scripts/isolated-run.sh
       - scripts/container-run.sh
+      - scripts/container-compile.sh
       - .github/workflows/isolation.yml
 
 permissions:
@@ -28,7 +29,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           docker version
-          sudo apt-get install -y mold
+          sudo apt-get install -y mold llvm-19 clang-19
           rustup toolchain install stable --profile minimal
           rustup default stable
       - name: Exercise success and rejection in the interpreter launcher
@@ -37,3 +38,16 @@ jobs:
           test "$(bash scripts/container-run.sh examples/triangular.ll triangular 100)" = 5050
           if bash scripts/container-run.sh examples/triangular.ll missing; then exit 1; fi
           if bash scripts/container-run.sh Cargo.toml main; then exit 1; fi
+      - name: Compile and compare within a bounded offline container
+        run: |
+          tool=scripts/container-compile.sh
+          printf '%s\n' 'unsigned scale(unsigned x) { return x * 3u; }' > probe.c
+          llvm-as-19 examples/triangular.ll -o probe.bc
+          test "$(bash "$tool" verify probe.c scale 14)" = 42
+          test "$(bash "$tool" verify probe.bc triangular 100)" = 5050
+          test "$(bash "$tool" run examples/triangular.ll triangular 100)" = 5050
+          bash "$tool" emit probe.c > probe.rs
+          rustc --edition=2024 -Funsafe-code --crate-type lib probe.rs
+          if bash "$tool" verify probe.bc missing; then exit 1; fi
+          if bash "$tool" run probe.bc triangular 9999999; then exit 1; fi
+          if bash "$tool" check Cargo.toml; then exit 1; fi

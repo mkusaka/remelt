@@ -77,3 +77,34 @@ ten CPU seconds and a 20-second client timeout. The wrapper removes its
 container and temporary image on exit. A trusted daemon and functioning
 kernel resource controllers are prerequisites. The CI job checks the actual
 answer and two rejected requests. This is not an independent isolation audit.
+
+### Compilation and differential execution in a container
+
+On a trusted x86-64 Ubuntu 24.04 host with a local Docker daemon, a
+merged userland, GCC, mold, Clang and LLVM 19 and a rustc sysroot,
+build the release binary first. Use one of the following commands.
+
+```sh
+bash scripts/container-compile.sh check module.ll
+bash scripts/container-compile.sh emit module.c > generated.rs
+bash scripts/container-compile.sh run module.bc main
+bash scripts/container-compile.sh verify examples/triangular.ll triangular 100
+```
+
+The launcher accepts one regular file up to 8 MiB. C input is compiled at
+-O1, with no project headers mounted. The verify path runs the interpreter
+and checks optimized generated Rust with rustc and mold inside the same
+container. Treat all output, including diagnostics and emitted code, as
+untrusted. A successful concrete comparison applies to the supplied
+arguments. Review generated artifacts before storing or running them.
+
+The container has no network connection to the host or other services.
+It runs as an unprivileged numeric user with no capabilities, a read-only
+root, a 512 MiB scratch filesystem and a 3 GiB memory limit. It has two
+CPUs of quota, up to 128 tasks and a 240-second client deadline. The
+launcher mounts system compiler directories and the Rust library tree
+read-only. Those directories must contain no secrets. The host kernel,
+daemon, compiler toolchain and filesystem configuration remain trusted.
+Use a dedicated disposable worker for untrusted workloads. The smaller
+interpreter-only image reduces the visible toolchain surface when
+compilation is unnecessary. Neither path has an independent isolation audit.
