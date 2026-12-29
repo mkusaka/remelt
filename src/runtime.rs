@@ -1,7 +1,7 @@
 // Included verbatim in generated Rust. Guest addresses never reach the host as pointers.
 const MEMORY_LIMIT: usize = 16 * 1024 * 1024;
 const ALLOCATION_LIMIT: usize = 65536;
-// Lower allocation IDs belong to dynamic storage. Globals are immutable,
+// Lower allocation IDs belong to dynamic storage. Globals are partitioned,
 // dense in declaration order and independent of stack marks and host buffers.
 const GLOBAL_BASE: u32 = 0x8000_0000;
 pub(crate) type Trap<T> = Result<T, &'static str>;
@@ -107,7 +107,7 @@ impl Machine {
     }
 
     fn heap_index(&self, ptr: u64) -> Trap<usize> {
-        if ptr as u32 != 0 {
+        if ptr as u32 != 0 || ptr >> 63 != 0 {
             return Err("interior heap pointer");
         }
         self.heap
@@ -179,7 +179,7 @@ impl Machine {
 
     fn locate(&self, ptr: u64, n: usize) -> Trap<(usize, std::ops::Range<usize>)> {
         let id = (ptr >> 32) as u32;
-        if id >= GLOBAL_BASE {
+        if readonly_id(id) {
             return Err("read-only global");
         }
         let offset = ptr as u32 as usize;
@@ -216,7 +216,7 @@ impl Machine {
         self.charge(count)?;
         let n = usize::try_from(count).map_err(|_| "out of bounds")?;
         let (d, dst) = self.locate(dest, n)?;
-        if (src >> 32) as u32 >= GLOBAL_BASE {
+        if readonly_id((src >> 32) as u32) {
             let bytes = Self::global_slice(&self.globals, src, n)?;
             for (slot, &byte) in self.storage[d].bytes[dst].iter_mut().zip(bytes) {
                 *slot = Some(byte);
@@ -251,7 +251,7 @@ impl Machine {
 
     pub(crate) fn load(&mut self, ptr: u64, width: u32) -> Trap<u64> {
         let mut buf = [0; 8];
-        if (ptr >> 32) as u32 >= GLOBAL_BASE {
+        if readonly_id((ptr >> 32) as u32) {
             let n = width.div_ceil(8) as usize;
             let source = Self::global_slice(&self.globals, ptr, n)?;
             buf.get_mut(..n)
@@ -276,6 +276,28 @@ impl Machine {
         {
             *out = Some(byte);
         }
+        Ok(())
+    }
+}
+
+fn readonly_id(id: u32) -> bool {
+    (GLOBAL_BASE..0xc000_0000).contains(&id)
+}
+
+impl Machine {
+    pub(crate) fn install_writable(&mut self, slot: u32, data: &[u8]) -> Trap<()> {
+        let id = 0xc000_0000u32.checked_add(slot).ok_or("global id limit")?;
+        if self.heap.contains_key(&id) {
+            return Err("duplicate writable global");
+        }
+        self.check_allocation(data.len())?;
+        self.charge(data.len() as u64)?;
+        self.heap.insert(id, self.storage.len());
+        self.storage.push(Allocation {
+            id,
+            bytes: data.iter().copied().map(Some).collect(),
+        });
+        self.live += data.len();
         Ok(())
     }
 }

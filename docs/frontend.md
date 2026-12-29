@@ -59,8 +59,8 @@ execution model needs. It is not a general replacement for the LLVM verifier.
   propagation, ABI interoperability and arbitrary pointer representations are
   outside this contract.
 - Explicit undef values outside scalar `freeze`, volatile and atomic accesses, inline
-  assembly, mutable global storage, indirect calls, blocks without a path from entry and vector
-  operations are among the unsupported inputs. Rejecting a module before
+  assembly, external mutable storage, indirect calls, unreachable blocks and
+  vector operations outside the [fixed integer subset](vectors.md) are among the unsupported inputs. Rejecting a module before
   emission keeps unsupported operations visible.
 
 ## Allocation calls
@@ -87,9 +87,9 @@ and AArch64 Linux and macOS. It rejects Windows LLP64 and 32-bit size
 arguments. This check is specific to these shims and is not an ABI classifier.
 Only direct, default C calling convention calls use the guest allocator.
 
-## Read-only globals
+## Module globals
 
-The module can contain 1,024 private or internal constants totaling
+The module can contain 1,024 private or internal global definitions totaling
 at most 1 MiB of decoded bytes. The budget includes `zeroinitializer` arrays.
 Supported array elements are i8, i16, i32 and i64, with little-endian storage.
 Each initializer must match the declared length and element type exactly.
@@ -110,19 +110,29 @@ constant. The explicit field type must equal the declared type and the entire
 record size must equal the field width in bytes. The record shares the same
 decoded size budget as arrays. For example, `%Word = type { i32 }` permits
 `@one = private constant %Word { i32 1 }`. This does not permit general
-aggregate initializers, relocations, scalar globals or mutable objects.
+aggregate initializers or relocations.
+
+The same initializer forms support private and internal writable storage
+with the `global` keyword. Both forms also support scalar i8, i16, i32 and
+i64 integer literals or zero initializers. Immutable arrays and writable
+objects each have their own declaration-order ID range. A writable global
+survives all nested calls of one invocation. A fresh top-level invocation
+starts from the initializer, including after a trap. Loading or writing a
+global never gives the guest a host address. Passing a global to guest
+free or realloc fails. Only the buffer API commits output across invocations.
+Do not assume process-wide mutable state or linkage to a native C global.
 
 For LZ4 1.10.0 the earlier 512-block cap stopped
 `LZ4_compress_fast_continue`. With the larger budget and named record
 resolution, the Clang 19 -O2 and -Os modules passed layout resolution.
 Guest address support advances both past the cast at line 46. The default
--O2 build now stops at a vector load on line 277 and -Os at a vector
-insertion on line 10,368. The
+-O2 build next stopped at a vector load on line 277 and -Os at a vector
+insertion on line 10,368. Fixed vector lowering accepted both modules. The
 -O0 module stopped at line 10,315 during block collection in
 `LZ4_compress_fast_extState`, before global decoding. In a separate probe,
 LLVM 19 accepted the same -O0 type and global declarations plus an i32
 load from the `%union.anon { i32 1 }` constant. The interpreter returned 1.
-These three configurations still need additional support.
+The -O0 configuration still exceeds the block limit.
 
 ## Literal and named struct layout
 

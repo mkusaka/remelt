@@ -51,6 +51,18 @@ fn accepted(op: &str) -> (&'static str, u64) {
             "%v = fpext float 2.5 to double\n%r = fptoui double %v to i8\nret i8 %r",
             2,
         ),
+        "extractelement" => (
+            "%r = extractelement <2 x i8> <i8 5, i8 7>, i32 1\nret i8 %r",
+            7,
+        ),
+        "insertelement" => (
+            "%v = insertelement <2 x i8> poison, i8 42, i64 0\n%r = extractelement <2 x i8> %v, i64 0\nret i8 %r",
+            42,
+        ),
+        "shufflevector" => (
+            "%v = shufflevector <2 x i8> zeroinitializer, <2 x i8> <i8 1, i8 2>, <2 x i32> <i32 3, i32 0>\n%r = extractelement <2 x i8> %v, i32 0\nret i8 %r",
+            2,
+        ),
         "ptrtoint" => (
             "%r = ptrtoint ptr null to i64\n%b = trunc i64 %r to i8\nret i8 %b",
             0,
@@ -125,11 +137,6 @@ fn rejected(op: &str) -> &'static str {
         "cleanuppad" => "%r = cleanuppad within none []",
         "catchpad" => "%r = catchpad within %scope []",
         "va_arg" => "%r = va_arg ptr %p, i32",
-        "extractelement" => "%r = extractelement <2 x i32> %v, i32 0",
-        "insertelement" => "%r = insertelement <2 x i32> %v, i32 1, i32 0",
-        "shufflevector" => {
-            "%r = shufflevector <2 x i32> %v, <2 x i32> %v, <2 x i32> zeroinitializer"
-        }
         "extractvalue" => "%r = extractvalue {i8,i8} %p, 0",
         "insertvalue" => "%r = insertvalue {i8,i8} %p, i8 1, 0",
         "landingpad" => "%r = landingpad {ptr,i32} cleanup",
@@ -189,7 +196,7 @@ fn documented_llvm19_inventory() {
         }
     }
     assert_eq!(ids, (1..=67).filter(|id| !matches!(id, 58 | 59)).collect());
-    assert_eq!(supported, 45);
+    assert_eq!(supported, 48);
 }
 
 #[test]

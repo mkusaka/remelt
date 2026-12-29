@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - scripts/isolated-run.sh
+      - scripts/container-run.sh
       - .github/workflows/isolation.yml
 
 permissions:
@@ -21,15 +22,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install distribution Bubblewrap and mold
+      - name: Check Docker and install mold
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y bubblewrap mold
+          docker version
+          sudo apt-get install -y mold
           rustup toolchain install stable --profile minimal
           rustup default stable
       - name: Exercise success and rejection in the interpreter launcher
         run: |
           cargo build --offline --locked --release
-          test "$(bash scripts/isolated-run.sh examples/triangular.ll triangular 100)" = 5050
-          if bash scripts/isolated-run.sh examples/triangular.ll missing; then exit 1; fi
-          if bash scripts/isolated-run.sh Cargo.toml main; then exit 1; fi
+          test "$(bash scripts/container-run.sh examples/triangular.ll triangular 100)" = 5050
+          if bash scripts/container-run.sh examples/triangular.ll missing; then exit 1; fi
+          if bash scripts/container-run.sh Cargo.toml main; then exit 1; fi

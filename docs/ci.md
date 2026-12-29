@@ -202,7 +202,7 @@ The workflow excludes only these exact cargo-mutants 27.1.0 names.
 - `src/runtime.rs:234:35: replace < with <= in Machine::copy` compares
   allocation indices after the equal-index case has branched away.
   For distinct indices both conditions select the same slice split.
-- `src/runtime.rs:300:38: replace | with ^ in pack` combines an address
+- `src/runtime.rs:322:38: replace | with ^ in pack` combines an address
   masked to its high half and a zero-extended 32-bit offset. With no
   overlapping bits, OR and XOR always give the same value.
 

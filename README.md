@@ -75,6 +75,7 @@ Use `remelt verify INPUT --opt -- FUNCTION ARG` for one concrete differential ch
 - [LLVM drift monitoring](docs/drift.md)
 - [Translation and compilation cost](docs/performance.md)
 - [Release gates and decisions](docs/roadmap.md)
+- [Compatibility policy](docs/compatibility.md)
 - [Frontend and compatibility limits](docs/frontend.md)
 - [LLVM 19 opcode inventory](docs/coverage.md)
 - [Floating-point behavior](docs/floats.md)

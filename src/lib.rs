@@ -5,6 +5,7 @@ pub mod parser;
 mod poison;
 #[derive(Debug, Clone)]
 pub struct Module {
+    pub writable: Vec<Vec<u8>>,
     pub globals: Vec<Vec<u8>>,
     pub functions: Vec<Function>,
 }

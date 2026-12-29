@@ -123,6 +123,7 @@ pub fn generate(module: &Module) -> Result<String, String> {
         .next()
         .expect("runtime prefix");
     if module.globals.is_empty()
+        && module.writable.is_empty()
         && !module.functions.is_empty()
         && module.functions.len() <= 128
         && module.functions.iter().all(|f| {
@@ -147,16 +148,26 @@ pub fn generate(module: &Module) -> Result<String, String> {
     {
         return finish_pure(scalar_module(s, module)?, runtime);
     }
-    if module.globals.is_empty() && dag::emit(&mut s, module)? {
+    if module.globals.is_empty() && module.writable.is_empty() && dag::emit(&mut s, module)? {
         s.push_str(PURE_DAG_API);
         return finish_pure(s, runtime);
     }
     s.push_str(runtime);
     s.push_str(include_str!("buffer.rs"));
     s.push_str("fn install(m: &mut Machine) -> Trap<()> {\n");
-    for bytes in &module.globals {
+    for (slot, bytes) in module.globals.iter().map(|x| (None, x)).chain(
+        module
+            .writable
+            .iter()
+            .enumerate()
+            .map(|(i, x)| (Some(i), x)),
+    ) {
         // Escape every byte, including source paths, quotes and control bytes.
-        s.push_str("m.install_global(b\"");
+        if let Some(i) = slot {
+            write!(s, "m.install_writable({i},b\"").unwrap();
+        } else {
+            s.push_str("m.install_global(b\"");
+        }
         for byte in bytes {
             write!(s, "\\x{byte:02x}").unwrap();
         }
@@ -166,7 +177,7 @@ pub fn generate(module: &Module) -> Result<String, String> {
         }
     }
     s.push_str("Ok(())}\n");
-    if !module.globals.is_empty() {
+    if !module.globals.is_empty() || !module.writable.is_empty() {
         s.push_str("fn direct(_: &str,_: &[u64],_: &mut u64) -> Option<Trap<u64>> {None}\n");
     }
     s.push_str(PRELUDE);

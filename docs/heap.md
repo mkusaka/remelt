@@ -3,7 +3,8 @@
 Dynamic allocations belong to one execution of the generated library or the
 interpreter. Each allocation has an opaque, monotonically assigned 32-bit ID
 in the lower half of the ID space. The low 32 address bits are a byte offset.
-The upper half of the ID space remains reserved for read-only globals. Guest
+The upper half of the ID space remains reserved for module globals. The third quarter contains read-only
+records and the last quarter contains writable records. Guest
 addresses cannot be passed to host allocation APIs.
 
 ## Lifetime and initialization

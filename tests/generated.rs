@@ -8,6 +8,7 @@ use std::{env, fs};
 fn standalone_safe_rust_handles_calls_and_parallel_phi() {
     let m = Module {
         globals: vec![],
+        writable: vec![],
         functions: vec![
             Function {
                 name: "swap".into(),
@@ -197,6 +198,7 @@ fn main() {
 fn bulk_memory_preserves_byte_state_and_charges_fuel() {
     let module = Module {
         globals: vec![],
+        writable: vec![],
         functions: vec![Function {
             name: "bulk".into(),
             args: vec![8],
@@ -525,4 +527,45 @@ fn large_dispatch_crosses_groups_and_returns_to_continuations() {
     }"#,
     );
     build_and_run(&code, "chunked");
+}
+
+#[test]
+fn writable_state_is_shared_by_calls_and_reset_between_runs() {
+    let source = r#"
+@counter = internal global i32 39, align 4
+@seed = private constant i8 1
+@bytes = private global [8 x i8] zeroinitializer
+define void @increment() {
+  %v = load i32, ptr @counter
+  %n = add i32 %v, 1
+  store i32 %n, ptr @counter
+  ret void
+}
+define i32 @counter_value() {
+  call void @increment()
+  call void @increment()
+  %c = load i32, ptr @counter
+  %b = load i8, ptr @seed
+  store i8 %b, ptr @bytes
+  %r = load i8, ptr @bytes
+  %x = zext i8 %r to i32
+  %y = add i32 %c, %x
+  ret i32 %y
+}
+"#;
+    let m = remelt::parser::parse(source).unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            remelt::interpreter::run(&m, "counter_value", &[], 30),
+            Ok(42)
+        );
+    }
+    let mut code = generate(&m).unwrap();
+    code.push_str(
+        r#"fn main(){for _ in 0..2 {
+        assert_eq!(run("counter_value",&[],30),Ok(42));
+        assert_eq!(run("counter_value",&[],29),Err("out of fuel".into()));
+    }}"#,
+    );
+    build_and_run(&code, "writable");
 }

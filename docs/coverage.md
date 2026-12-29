@@ -4,7 +4,7 @@ This inventory follows the [LLVM 19.1.7 instruction definitions](https://github.
 IDs 58 and 59 are internal pass placeholders, leaving 65 assembly opcodes.
 The table uses assembly spellings. `subset` means at least one covered form
 has an executable example. `reject` means the frontend rejects the opcode
-itself. The totals (45 and 20) measure syntax categories, not program coverage
+itself. The totals (48 and 17) measure syntax categories, not program coverage
 or proof of semantic equivalence.
 
 Run `cargo test --locked --test contract` with the selected frontend. The test
@@ -75,9 +75,9 @@ additional context to be valid standalone LLVM programs.
 | 56 | `call` | subset | other |
 | 57 | `select` | subset | other |
 | 60 | `va_arg` | reject | other |
-| 61 | `extractelement` | reject | other |
-| 62 | `insertelement` | reject | other |
-| 63 | `shufflevector` | reject | other |
+| 61 | `extractelement` | subset | other |
+| 62 | `insertelement` | subset | other |
+| 63 | `shufflevector` | subset | other |
 | 64 | `extractvalue` | reject | other |
 | 65 | `insertvalue` | reject | other |
 | 66 | `landingpad` | reject | other |
@@ -88,7 +88,7 @@ additional context to be valid standalone LLVM programs.
 - Scalar integer registers cover i1 through i64. Binary arithmetic masks to
   width. Signed and unsigned predicates use distinct comparisons. Integer
   extension and truncation require a change of width in the right direction.
-  Vector forms are outside the contract.
+  Selected [fixed integer vector forms](vectors.md) lower to scalar operations.
 - Scalar float and double operate on raw 32-bit and 64-bit register bits.
   Floating comparisons cover all 16 standard predicates. Bitcast supports
   equal-width integer and floating pairs. Fast-math flags, constrained

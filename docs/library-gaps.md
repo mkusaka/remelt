@@ -32,8 +32,8 @@ done
 | adler32.c | -O2 | 4 | Accepted |
 | adler32.c | -Os | 5 | Accepted |
 | lz4.c | -O0 | 69 | Line 10315, 1,025th block exceeds limit |
-| lz4.c | -O2 | 53 | Vector load unsupported |
-| lz4.c | -Os | 54 | Vector insertion unsupported |
+| lz4.c | -O2 | 53 | Accepted with lane lowering |
+| lz4.c | -Os | 54 | Accepted with lane lowering |
 
 The first zlib -O2 run rejected a PHI containing `poison` on line 67.
 After adding shadow flags to track explicit poison through PHI edges, the
@@ -61,8 +61,8 @@ all three modules progressed beyond that string.
 
 After extending guest token casts, pointer comparisons and unsigned
 saturation, both -O2 and -Os with `-fno-vectorize -fno-slp-vectorize`
-translated the full LLVM assembly to Rust. Default vectorized input is
-still rejected. Guest addresses have their own representation and
+translated the full LLVM assembly to Rust. After [vector lowering](vectors.md), both default
+configurations also passed the frontend. Guest addresses have their own representation and
 ordering across separate allocations remains unsupported.
 
 These diagnostics identify only the first stop. Other unsupported constructs

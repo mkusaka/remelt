@@ -120,3 +120,15 @@ fn byte_and_slot_limits_include_heap_and_resize_deltas() {
     }
     assert_eq!(m.heap_alloc(0, false), Err("memory limit"));
 }
+
+#[test]
+fn writable_globals_count_toward_heap_resize_and_stack_limits() {
+    let mut m = Machine::new(2 * LIMIT);
+    m.install_writable(0, &[1, 2, 3]).unwrap();
+    let p = m.heap_alloc(1, true).unwrap();
+    assert_eq!(m.alloc(LIMIT - 3), Err("memory limit"));
+    assert_eq!(m.heap_resize(p, LIMIT - 2), Err("memory limit"));
+    assert_eq!(m.load(p, 8), Ok(0));
+    m.heap_free(p).unwrap();
+    assert_eq!(m.heap_alloc(LIMIT - 2, false), Err("memory limit"));
+}

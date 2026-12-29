@@ -59,3 +59,21 @@ policy to bypass this failure. Positive execution needs validation on a
 compatible host. This optional wrapper does not cover bitcode, compilation,
 generated libraries or the verify command. It has no independent isolation
 review. Continue to use trusted inputs.
+
+### Container runner on CI
+
+The hosted runner also refused Bubblewrap loopback setup. The Linux CI
+check therefore uses `bash scripts/container-run.sh MODULE.ll FUNCTION`
+with a trusted local Docker daemon on x86-64 Ubuntu. This is an explicit
+alternative launcher. Neither launcher retries a failed run outside its
+isolation boundary. Docker access is privileged. Never expose its socket
+or credentials to the guest.
+
+The local image contains only the trusted remelt binary and four runtime
+libraries. A read-only mount supplies a bounded input snapshot. The container
+runs as UID and GID 65534 with no added capabilities, no new privileges,
+no external network, read-only root, eight processes, 512 MiB of memory,
+ten CPU seconds and a 20-second client timeout. The wrapper removes its
+container and temporary image on exit. A trusted daemon and functioning
+kernel resource controllers are prerequisites. The CI job checks the actual
+answer and two rejected requests. This is not an independent isolation audit.

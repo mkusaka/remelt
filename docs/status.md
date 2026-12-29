@@ -11,17 +11,17 @@ Run the linked checks on the candidate revision before releasing.
 | M2 | SSA validation, freeze, PHI, select and variable-shift poison tracking | General deferred poison and undef semantics |
 | M3 | Initialization and range checks, allocation IDs, [Clang layout oracle](../tests/layout_properties.rs) | Complete target layouts, alias and provenance rules |
 | M4 | [Standalone source and dependency-free crate](cli.md), native comparison | Expand semantic checks with each supported feature |
-| M5 | [LLVM 19 opcode tests](coverage.md) cover 45 subsets and 20 rejections | Unsupported categories and additional operand forms |
-| M6 | Linking, slice I/O, read-only globals, [heap](heap.md), intrinsics and abs shims | Mutable globals, indirect calls and host interfaces |
+| M5 | [LLVM 19 opcode tests](coverage.md) cover 48 subsets and 17 rejections | Unsupported categories and additional operand forms |
+| M6 | Linking, slice I/O, private and internal globals, [heap](heap.md), intrinsics and abs shims | External mutable state, indirect calls and host interfaces |
 | M7 | [Scalar and buffer checks](final-regression.md), [zlib Adler](library-gaps.md), [musl atoi](atoi.md) and [LZ4 round trips](lz4-roundtrip.md) and [Lua VM shifts](compat-vm.md) | Full upstream library test suites |
 | M8 | [Property, fuzz, mutation and coverage evidence](ci.md) | Branch and full mutation scores, longer fuzz campaigns |
 | M9 | [Scoped Kani and Verus checks](proofs.json) | General rewrite and translation proofs |
 | M10 | [Explicit trust boundary and budgets](../SECURITY.md) | Independent isolation review, full process budgets and sandbox mode |
 | M11 | Unsigned range simplification, constant folding, private stack slot promotion | Proven alias, range and escape analyses |
-| M12 | [Fixed-arity entry points](../tests/generated.rs) for scalar, acyclic and bounded-size loop fast paths | SIMD and representative performance gates |
-| M13 | [Translation and compiler costs](performance.md), [performance recheck](recheck.md) | Incremental build and larger corpus measurements |
+| M12 | [Fixed-arity entry points](../tests/generated.rs) for scalar, acyclic and bounded-size loop fast paths | Native SIMD performance and representative benchmarks |
+| M13 | [Translation and compiler costs](performance.md), [performance recheck](recheck.md) | Cross-module caching and larger corpus measurements |
 | M14 | [Platform](portability.md) and [LLVM drift](drift.md) workflows | Confirm hosted cross-platform results and upstream suites |
-| M15 | [Linux two-build check](../scripts/release-check.sh) compares CLI binaries and tar archives and emits SHA-256 checksums | Verify signed candidate, review open gates and define stable API |
+| M15 | [Linux two-build check](../scripts/release-check.sh) compares CLI binaries and tar archives and emits SHA-256 checksums | Verify signed candidate, review open gates and [compatibility policy](compatibility.md) |
 
 ## Local validation snapshot
 

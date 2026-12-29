@@ -78,3 +78,36 @@ fn globals_and_stack_share_allocation_and_byte_budgets() {
     assert_eq!(m.install_global(&[]), Err("memory limit"));
     assert_eq!(m.alloc(0), Err("memory limit"));
 }
+
+#[test]
+fn writable_globals_survive_calls_and_never_become_heap_objects() {
+    let mut m = Machine::new(32);
+    let first = 0xc000_0000_0000_0000;
+    let second = first + (1 << 32);
+    m.install_writable(0, &[1, 2]).unwrap();
+    m.install_writable(1, &[4, 5]).unwrap();
+    assert_eq!(
+        m.install_writable(1, &[0]),
+        Err("duplicate writable global")
+    );
+    assert!(m.install_writable(u32::MAX, &[]).is_err());
+    assert_eq!(m.load(first, 16), Ok(513));
+    assert_eq!(m.load(second, 8), Ok(4));
+    assert!(m.heap_free(first).is_err());
+    assert!(m.heap_resize(second, 2).is_err());
+    let mark = m.mark();
+    let p = m.alloc(2).unwrap();
+    assert_eq!(p, 1 << 32);
+    m.copy(p, first, 2, false).unwrap();
+    m.copy(second, p, 2, false).unwrap();
+    m.restore(mark);
+    assert_eq!(m.load(second, 16), Ok(513));
+    m.store(second, 8, 6).unwrap();
+    assert_eq!(m.load(first, 8), Ok(1));
+    assert_eq!(m.load(second, 8), Ok(6));
+    assert_eq!(m.charge(24), Ok(()));
+    assert!(m.charge(1).is_err());
+    let mut budget = Machine::new(0);
+    assert_eq!(budget.install_writable(0, &[1]), Err("out of fuel"));
+    assert!(budget.load(first, 8).is_err());
+}

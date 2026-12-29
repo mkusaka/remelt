@@ -9,8 +9,8 @@ in either mode. All outputs stay in a temporary directory.
 The native oracle compiles the complete C file at -O2. It compresses each
 input with `LZ4_compress_default`, decompresses with `LZ4_decompress_safe` and
 checks the length and bytes before writing the fixture. The translated
-build uses -Os with `-fno-vectorize -fno-slp-vectorize`. Both vectorizers
-must stay off for this configuration. Two small IR entry points appended
+build uses -Os with `-fno-vectorize -fno-slp-vectorize`. Set `LZ4_VECTORIZE=1` to
+use Clang’s ordinary -Os vectorization settings. Two small IR entry points appended
 to the original module split the guest buffer into source, compressed and
 decoded regions. Remelt checks and emits the complete 56-function module.
 
@@ -44,5 +44,8 @@ The full Rust compilation took 157.04 seconds on a busy host and reported
 568,256 KiB peak RSS via Python's `resource.getrusage(RUSAGE_CHILDREN)`
 around the rustc command. This single observation excludes C compilation,
 translation and execution. It does not set a performance threshold.
-This experiment does not cover the vector instructions produced by
-default Clang optimization.
+The timings above use the scalar Clang configuration. For a separate
+whole-module check with [fixed vectors](vectors.md), run
+`LZ4_VECTORIZE=1 bash scripts/compat-lz4-roundtrip.sh --whole`.
+A successful round trip does not imply the compressor called every function
+containing vector instructions.

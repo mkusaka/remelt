@@ -1,5 +1,7 @@
 //! Line-oriented frontend for Clang's textual, opaque-pointer IR.
 use crate::*;
+#[path = "vector.rs"]
+mod vector;
 use std::collections::{BTreeMap, BTreeSet};
 
 type Parsed<T> = Result<T, String>;
@@ -656,7 +658,7 @@ fn constant_global<'a>(
     line: &'a str,
     budget: usize,
     types: &BTreeMap<&str, Storage>,
-) -> Parsed<(&'a str, Vec<u8>)> {
+) -> Parsed<(&'a str, Vec<u8>, bool)> {
     let mut c = Cursor(line);
     let name = c.name('@')?;
     c.expect("=")?;
@@ -666,7 +668,10 @@ fn constant_global<'a>(
     if !c.take("unnamed_addr") {
         c.take("local_unnamed_addr");
     }
-    c.expect("constant")?;
+    let writable = c.take("global");
+    if !writable {
+        c.expect("constant")?;
+    }
     let data = if c.0.trim_start().starts_with('%') {
         let record = types
             .get(c.name('%')?)
@@ -690,7 +695,25 @@ fn constant_global<'a>(
         c.expect("}")?;
         value.to_le_bytes()[..size].to_vec()
     } else {
-        constant_array(&mut c, budget)?
+        if c.0.trim_start().starts_with('i') {
+            let ty = c.ty()?;
+            let w = ty.integer()?;
+            if !matches!(w, 8 | 16 | 32 | 64) {
+                return Err("unsupported global width".into());
+            }
+            let n = ty.bytes()?;
+            if n > budget {
+                return Err("global byte budget exceeded".into());
+            }
+            let bits = if c.take("zeroinitializer") {
+                0
+            } else {
+                int_literal(c.next()?, w)?
+            };
+            bits.to_le_bytes()[..n].to_vec()
+        } else {
+            constant_array(&mut c, budget)?
+        }
     };
     let mut aligned = false;
     while c.take(",") {
@@ -708,7 +731,7 @@ fn constant_global<'a>(
         }
     }
     c.end()?;
-    Ok((name, data))
+    Ok((name, data, writable))
 }
 
 fn strip_comment(line: &str) -> &str {
@@ -732,6 +755,9 @@ struct Use {
 }
 
 struct Decoder<'a, 'b> {
+    vectors: BTreeMap<usize, vector::Vector>,
+    vector_prefix: Vec<Inst>,
+    vector_budget: &'b mut usize,
     field_base: Option<Inst>,
     lp64: bool,
     globals: &'b BTreeMap<&'a str, usize>,
@@ -1001,6 +1027,9 @@ impl Decoder<'_, '_> {
         let op = c.next()?;
         if dst.is_some() && matches!(op, "ret" | "br" | "store" | "unreachable") {
             return Err("void instruction has a result".into());
+        }
+        if c.0.trim_start().starts_with('<') {
+            return self.vector_inst(op, c, dst);
         }
         let ins = match op {
             "unreachable" => Inst::Unreachable,
@@ -1567,6 +1596,11 @@ impl Decoder<'_, '_> {
                 if term != (pos + 1 == lines.len()) {
                     return Err(format!("line {n}: expected one final terminator"));
                 }
+                *self.vector_budget = self
+                    .vector_budget
+                    .checked_sub(self.vector_prefix.len())
+                    .ok_or_else(|| format!("line {n}: vector expansion budget exceeded"))?;
+                out.append(&mut self.vector_prefix);
                 if let Some(base) = self.field_base.take() {
                     out.push(base);
                 }
@@ -1740,14 +1774,24 @@ pub fn parse(input: &str) -> Parsed<Module> {
         records.resolve(name, 1)?;
     }
     let types = records.resolved;
+    let mut writable = Vec::new();
     for (n, line) in global_lines {
-        let (name, data) =
+        let (name, data, mutable) =
             constant_global(line, budget, &types).map_err(|e| format!("line {n}: global: {e}"))?;
-        if global_ids.insert(name, globals.len()).is_some() {
+        let index = if mutable {
+            0x4000_0000 + writable.len()
+        } else {
+            globals.len()
+        };
+        if global_ids.insert(name, index).is_some() {
             return Err(format!("line {n}: duplicate global"));
         }
         budget -= data.len();
-        globals.push(data);
+        if mutable {
+            writable.push(data)
+        } else {
+            globals.push(data)
+        }
     }
     let mut signatures = BTreeMap::new();
     for (i, body) in bodies.iter().enumerate() {
@@ -1759,6 +1803,7 @@ pub fn parse(input: &str) -> Parsed<Module> {
         }
     }
     let mut functions = Vec::new();
+    let mut vector_budget = 65536;
     for body in &bodies {
         let mut defs = vec![None; body.registers.len()];
         for (i, &(_, ty)) in body.sig.args.iter().enumerate() {
@@ -1766,6 +1811,9 @@ pub fn parse(input: &str) -> Parsed<Module> {
         }
         functions.push(
             Decoder {
+                vector_prefix: Vec::new(),
+                vector_budget: &mut vector_budget,
+                vectors: BTreeMap::new(),
                 field_base: None,
                 lp64,
                 globals: &global_ids,
@@ -1782,7 +1830,11 @@ pub fn parse(input: &str) -> Parsed<Module> {
             .decode()?,
         );
     }
-    Ok(Module { globals, functions })
+    Ok(Module {
+        globals,
+        writable,
+        functions,
+    })
 }
 
 #[cfg(test)]
@@ -1812,12 +1864,12 @@ define ptr @get() {
     }
 
     #[test]
-    fn reject_malformed_or_mutable_globals() {
+    fn reject_malformed_or_external_globals() {
         for declaration in [
             "global [1 x i8] [i8 1]",
-            "internal global [1 x i8] [i8 1]",
+            "internal global [1 x i8] [i8 1, i8 2]",
             "external constant [1 x i8]",
-            "private constant i32 1",
+            "private constant i32 undef",
             "private constant [2 x i8] [i8 3]",
             "private constant [1 x i8] [i8 3, i8 4]",
             "private constant [1 x i8] [i16 3]",

@@ -54,7 +54,12 @@ int main(void) {
 C
 "$CLANG" -O2 -fuse-ld=mold oracle.c lz4.c -o native
 ./native > answers
-"$CLANG" -Os -fno-vectorize -fno-slp-vectorize -S -emit-llvm lz4.c -o module.ll
+case ${LZ4_VECTORIZE:-0} in
+    0) flags=(-fno-vectorize -fno-slp-vectorize) ;;
+    1) flags=() ;;
+    *) echo "LZ4_VECTORIZE must be 0 or 1" >&2; exit 2 ;;
+esac
+"$CLANG" -Os "${flags[@]}" -S -emit-llvm lz4.c -o module.ll
 cat >> module.ll <<'IR'
 define i32 @compress_block(ptr %p, i32 %n) {
   %src = getelementptr i8, ptr %p, i64 64
@@ -112,3 +117,28 @@ fn main() {
 RS
 rustc --edition=2024 -C link-arg=-fuse-ld=mold -Dwarnings generated.rs -o check
 ./check
+
+# The normal compression path need not trigger the dictionary reset loop.
+if [[ ${LZ4_VECTORIZE:-0} == 1 ]]; then
+    "${LLVM_EXTRACT:-llvm-extract}" --func=LZ4_renormDictT -S module.ll -o renorm.ll
+    grep -q '@llvm.usub.sat.v4i32' renorm.ll
+    "$remelt" emit renorm.ll -o renorm.rs
+    cat >> renorm.rs <<'RS'
+fn main() {
+    let mut data = vec![0;16416];
+    let current = 0x8000_0000u32;
+    data[16400..16404].copy_from_slice(&current.to_le_bytes());
+    for (i,lane) in data[..16384].chunks_exact_mut(4).enumerate() {
+        lane.copy_from_slice(&(current - 65536 + i as u32 - 2048).to_le_bytes());
+    }
+    run_with_buffer("LZ4_renormDictT",&mut data,&[1],1000000).unwrap();
+    for (i,lane) in data[..16384].chunks_exact(4).enumerate() {
+        assert_eq!(lane,(i as u32).saturating_sub(2048).to_le_bytes());
+    }
+    assert_eq!(data[16400..16404],65536u32.to_le_bytes());
+    println!("4096 saturated lanes matched");
+}
+RS
+    rustc --edition=2024 -Dwarnings -C link-arg=-fuse-ld=mold renorm.rs -o renorm
+    ./renorm
+fi

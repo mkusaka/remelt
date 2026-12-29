@@ -17,6 +17,9 @@ fn eval(module: &Module, id: usize, args: &[u64], m: &mut Machine, depth: usize)
         for bytes in &module.globals {
             m.install_global(bytes)?
         }
+        for (i, bytes) in module.writable.iter().enumerate() {
+            m.install_writable(i as u32, bytes)?;
+        }
     }
     let f = &module.functions[id];
     if args.len() != f.args.len() {
