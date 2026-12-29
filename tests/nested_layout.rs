@@ -132,3 +132,40 @@ fn global_record_rejects_layout_and_initializer_mismatches() {
             .contains("global byte budget exceeded")
     );
 }
+
+#[test]
+fn dynamic_array_of_records_uses_padded_stride_and_field_alignment() {
+    let m = parser::parse(
+        r#"
+%Outer = type { i8, [3 x %Item], i32 }
+%Item = type { i32, [3 x i16] }
+define i16 @probe(i64 %i, i32 %j) {
+  %p = alloca %Outer
+  %cell = getelementptr %Outer, ptr %p, i64 0, i32 1, i64 %i, i32 1, i32 %j
+  store i16 321, ptr %cell
+  %known = getelementptr i8, ptr %p, i64 36
+  %result = load i16, ptr %known
+  ret i16 %result
+}
+define i16 @array(i64 %i, i32 %j) {
+  %p = alloca [3 x %Item]
+  %cell = getelementptr [3 x %Item], ptr %p, i64 0, i64 %i, i32 1, i32 %j
+  store i16 123, ptr %cell
+  %known = getelementptr i8, ptr %p, i64 32
+  %result = load i16, ptr %known
+  ret i16 %result
+}
+"#,
+    )
+    .unwrap();
+    assert!(matches!(m.functions[0].blocks[0][0], Inst::Alloca(_, 44)));
+    assert!(matches!(m.functions[1].blocks[0][0], Inst::Alloca(_, 36)));
+    assert_eq!(interpreter::run(&m, "probe", &[2, 2], 100), Ok(321));
+    assert_eq!(interpreter::run(&m, "array", &[2, 2], 100), Ok(123));
+    assert!(interpreter::run(&m, "array", &[3, 0], 100).is_err());
+    for ty in ["[0 x %A]", "[1 x %Missing]", "[1 x %B]", "[16777216 x %A]"] {
+        let ir =
+            format!("%A = type {{ i32 }}\n%B = type {{ {ty} }}\ndefine void @f() {{\nret void\n}}");
+        assert!(parser::parse(&ir).is_err(), "{ty}");
+    }
+}

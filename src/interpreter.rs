@@ -78,6 +78,18 @@ fn eval(module: &Module, id: usize, args: &[u64], m: &mut Machine, depth: usize)
                 Load(d, w, p) => regs[*d] = m.load(r(p), *w)?,
                 Store(w, v, p) => m.store(r(p), *w, r(v))?,
                 Gep(d, p, s, w, i) => regs[*d] = gep(r(p), *s, *w, r(i))?,
+                Indirect(d, ptr, targets, vs) => {
+                    let fid = targets
+                        .iter()
+                        .copied()
+                        .find(|&id| crate::function_token(id) == r(ptr))
+                        .ok_or("invalid indirect target")?;
+                    let vals: Vec<_> = vs.iter().map(r).collect();
+                    let result = eval(module, fid, &vals, m, depth + 1)?;
+                    if let Some(dst) = d {
+                        regs[*dst] = result;
+                    }
+                }
                 Call(d, fid, vs) => {
                     let vals: Vec<_> = vs.iter().map(r).collect();
                     let ret = eval(module, *fid, &vals, m, depth + 1)?;

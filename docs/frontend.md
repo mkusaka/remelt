@@ -26,7 +26,7 @@ execution model needs. It is not a general replacement for the LLVM verifier.
   that requires separate multiply and add operations.
 - Supported operations cover integer arithmetic and shifts, bitwise operations,
   integer and pointer comparisons, integer extension and truncation, select,
-  phi, alloca, load, store, GEP, direct calls, branches, switch and returns. The scalar
+  phi, alloca, load, store, GEP, direct and local indirect calls, branches, switch and returns. The scalar
   LLVM minimum, maximum, unsigned saturating addition and unsigned saturating
   subtraction intrinsics lower to binary ops. Nonvolatile memcpy, memmove and
   memset intrinsics accept default-address-space pointers and integer lengths.
@@ -58,8 +58,8 @@ execution model needs. It is not a general replacement for the LLVM verifier.
   The intended scope is defined executions satisfying those promises. Poison
   propagation, ABI interoperability and arbitrary pointer representations are
   outside this contract.
-- Explicit undef values outside scalar `freeze`, volatile and atomic accesses, inline
-  assembly, external mutable storage, indirect calls, unreachable blocks and
+- Explicit undef values outside scalar `freeze` and scalar PHI inputs, volatile accesses and [unsupported atomic forms](atomics.md), inline
+  assembly, external mutable storage, native callbacks, unreachable blocks and
   vector operations outside the [fixed integer subset](vectors.md) are among the unsupported inputs. Rejecting a module before
   emission keeps unsupported operations visible.
 
@@ -146,11 +146,20 @@ supplied, struct i64 fields require an explicit `i64:64` ABI alignment.
 Conflicting alignment and default pointer directives are rejected for these
 structs. This is a narrow check rather than a full LLVM DataLayout parser.
 
-Field selection requires a zero base index and a constant in-range i32
-field number. The frontend lowers the selection to a byte offset. A single
-index without field selection strides by the padded aggregate size. Packed
-and empty structs, arrays of aggregates, inline nested literals and direct
-aggregate loads, stores or returns are outside the subset.
+A signed constant or dynamic first index strides by the padded record
+size. With field selection, a nonzero or variable first index consumes an
+extra temporary and GEP before the constant in-range i32 field offset.
+For example, `getelementptr { i32, i8 }, ptr %p, i64 %i, i32 1` selects
+the byte at offset 8 × i + 4. Each intermediate displacement must fit the
+guest offset representation. A contiguous buffer can thus hold several
+records. Fixed arrays of named records are supported both as standalone
+storage and as fields of another named record. Their stride includes
+the element's tail padding and their alignment is the record's alignment.
+A standalone array still requires a zero first index before dynamic
+element selection. After indexing the array, field selection can continue
+into the selected record. An array of records must be nonempty.
+Packed or empty structs, inline nested literals and direct aggregate loads,
+stores or returns are also outside the subset.
 
 Named structs additionally permit other named structs and nonempty fixed
 arrays of supported scalars as fields. Alignment is the maximum field
@@ -212,6 +221,12 @@ This is a parser observation, not a correctness claim for the probe.
 
 ## Explicit PHI poison
 
+A scalar PHI incoming `undef` is independently refined to all-zero bits
+(integer zero, floating positive zero or null pointer). This chooses one
+permitted result. It does not model nondeterministic choices or imply
+equivalence to a native run that observes a different undefined value.
+Explicit poison follows a separate path.
+
 The initial frontend rejected a poison arm even when its value was never
 observed. Clang 19 emits such arms for unrolled loops in zlib. The lowering
 now follows the PHI dependency graph, including cycles. For each affected
@@ -228,10 +243,19 @@ no effect. A variable shift with an oversized count sets the shadow and
 substitutes a safe count for evaluation. This permits the speculative
 shift in optimized Lua to be discarded by a later select.
 
+An immediate count at least as large as the operand width poisons
+`shl`, `lshr` and `ashr`. The count is read as an unsigned bit pattern.
+The frontend replaces the invalid operation with an explicit poison
+selection before building shadow dependencies. This avoids executing
+an invalid host shift. An unchosen arm can now be discarded, a freeze
+can choose zero, and returning or storing the poisoned result traps.
+[Shift tests](../tests/poison.rs) check the defined observations with
+LLVM and native Clang. They compare a frozen value with itself because
+the particular value chosen by a native compiler is unspecified.
+
 Branches, stores, calls, returns and operations without deferred handling
 guard flagged operands before use. This remains conservative for poison
-whose effects could be discarded later. Immediate invalid shifts can still
-trap eagerly. Arithmetic flags and general undef semantics remain outside
+whose effects could be discarded later. Arithmetic flags and general undef semantics remain outside
 the supported subset. Shadow instructions count towards register and fuel
 budgets. See the [zlib experiment](library-gaps.md).
 
@@ -254,3 +278,24 @@ Integer arithmetic can change the allocation ID and does not carry provenance.
 The IDs provide no isolation between guest objects. Native address values,
 relative placement of different objects, address-dependent hashing and the
 alignment of an arbitrary native caller's buffer have no equivalence guarantee.
+
+## Local callback dispatch
+
+A pointer operand naming a defined function becomes a guest token.
+A call through a register checks the token against locally defined
+functions with matching parameter types, return type and calling
+convention (C or fastcc). A call site can have at most 64 matching
+functions. A mismatched signature, a null address or an unknown token
+cannot invoke host code. Calls use the same bounded frame stack and
+fuel rules as direct calls.
+
+The function IDs start at 0xb0000000 in the upper address word.
+They do not designate data allocations. Tokens are predictable and
+are not capabilities. The contract assumes a valid target and satisfied
+LLVM calling attributes. There is no support for foreign callbacks,
+varargs, loading a native address or dynamic symbol resolution.
+
+The generated tests compile a C function pointer selection with Clang
+at -O0, execute the same assembly natively and compare 512 results with
+the interpreter and generated Rust. Additional tests cover missing
+targets, incompatible equal-width types and exhaustion on return.

@@ -8,13 +8,22 @@ use crate::{
 pub(crate) fn lower(blocks: &mut [Vec<Inst>], mut regs: usize) -> Result<usize, String> {
     let mut queue = vec![];
     let mut links = vec![Vec::new(); regs];
-    for inst in blocks.iter().flatten() {
+    for inst in blocks.iter_mut().flatten() {
+        // An invalid constant count always poisons the result. Represent it
+        // using the ordinary select lowering so no backend evaluates the
+        // shift, even when the payload itself comes from a register.
+        if let Bin(d, op, w, _, Imm(n)) = inst
+            && matches!(op.as_str(), "shl" | "lshr" | "ashr")
+            && *n >= u64::from(*w)
+        {
+            *inst = Select(*d, Imm(1), Poison, Imm(0));
+        }
         let mut link = |dst: usize, value: Val| match value {
             Poison => queue.push(dst),
             Reg(r) => links[r].push(dst),
             _ => (),
         };
-        match inst {
+        match &*inst {
             Phi(d, arms) => {
                 for &(_, v) in arms {
                     link(*d, v)
@@ -180,6 +189,12 @@ pub(crate) fn lower(blocks: &mut [Vec<Inst>], mut regs: usize) -> Result<usize, 
                 | Cast(_, _, _, a, _)
                 | Cond(a, _, _)
                 | Ret(Some(a)) => guard(*a),
+                Indirect(_, ptr, _, args) => {
+                    guard(*ptr);
+                    for arg in args {
+                        guard(*arg)
+                    }
+                }
                 Call(_, _, args) => {
                     for a in args {
                         guard(*a)

@@ -102,15 +102,6 @@ impl Decoder<'_, '_> {
             .collect())
     }
 
-    fn lane_reg(&mut self) -> Parsed<usize> {
-        let id = self.defs.len();
-        if id >= 16384 {
-            return Err("vector exceeds register budget".into());
-        }
-        self.defs.push(None);
-        Ok(id)
-    }
-
     pub(super) fn vector_inst(
         &mut self,
         op: &str,
@@ -132,8 +123,8 @@ impl Decoder<'_, '_> {
                     let p = if i == 0 {
                         base
                     } else {
-                        let tmp = self.lane_reg()?;
-                        self.vector_prefix.push(Inst::Gep(
+                        let tmp = self.temp_reg()?;
+                        self.lowered_prefix.push(Inst::Gep(
                             tmp,
                             base,
                             (w / 8) as usize,
@@ -143,11 +134,11 @@ impl Decoder<'_, '_> {
                         Val::Reg(tmp)
                     };
                     if op == "load" {
-                        let tmp = self.lane_reg()?;
-                        self.vector_prefix.push(Inst::Load(tmp, w, p));
+                        let tmp = self.temp_reg()?;
+                        self.lowered_prefix.push(Inst::Load(tmp, w, p));
                         lanes.push(Some(Val::Reg(tmp)));
                     } else {
-                        self.vector_prefix
+                        self.lowered_prefix
                             .push(Inst::Store(w, concrete(lanes[i])?, p));
                     }
                 }
@@ -220,8 +211,8 @@ impl Decoder<'_, '_> {
                     c.expect(")")?;
                 }
                 for (x, y) in left.into_iter().zip(right) {
-                    let tmp = self.lane_reg()?;
-                    self.vector_prefix.push(Inst::Bin(
+                    let tmp = self.temp_reg()?;
+                    self.lowered_prefix.push(Inst::Bin(
                         tmp,
                         kind.into(),
                         w,
@@ -238,6 +229,6 @@ impl Decoder<'_, '_> {
             let id = self.define(dst, Ty::Void)?;
             self.vectors.insert(id, Vector { shape, lanes });
         }
-        Ok(self.vector_prefix.pop().unwrap_or(Inst::Nop))
+        Ok(self.lowered_prefix.pop().unwrap_or(Inst::Nop))
     }
 }

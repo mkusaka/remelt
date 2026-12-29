@@ -65,8 +65,10 @@ Use `remelt verify INPUT --opt -- FUNCTION ARG` for one concrete differential ch
 
 ## Design and evidence
 
-- [Full scalar LZ4 compression and decompression](docs/lz4-roundtrip.md)
+- [Whole-module scalar and vectorized LZ4](docs/lz4-roundtrip.md)
+- [Upstream jsmn parser suite](docs/jsmn.md)
 - [Lua VM shifts](docs/compat-vm.md)
+- [Stack VM dispatch and recursive calls](docs/compat-stack-vm.md)
 
 - [CLI and standalone crate generation](docs/cli.md)
 - [Upstream regression measurements](docs/final-regression.md)
@@ -77,6 +79,15 @@ Use `remelt verify INPUT --opt -- FUNCTION ARG` for one concrete differential ch
 - [Release gates and decisions](docs/roadmap.md)
 - [Compatibility policy](docs/compatibility.md)
 - [Frontend and compatibility limits](docs/frontend.md)
+- [Fixed integer vectors](docs/vectors.md)
+- [Aggregate values and overflow intrinsics](docs/aggregates.md)
+- [Single-thread guest atomic instructions](docs/atomics.md)
+- [Independent invocation tests](docs/loom.md)
+- [Extended fuzz campaign](docs/fuzz-extension.md)
+- [Bounded entry inlining](docs/entry-inlining.md)
+- [Native and generated performance](docs/post-vector-performance.md)
+- [Speculative shifts and optimization proof](docs/shift-proof.md)
+- [Two-slot promotion verification](docs/promotion-proof.md)
 - [LLVM 19 opcode inventory](docs/coverage.md)
 - [Floating-point behavior](docs/floats.md)
 - [Portability checks](docs/portability.md)

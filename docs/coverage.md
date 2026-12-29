@@ -4,7 +4,7 @@ This inventory follows the [LLVM 19.1.7 instruction definitions](https://github.
 IDs 58 and 59 are internal pass placeholders, leaving 65 assembly opcodes.
 The table uses assembly spellings. `subset` means at least one covered form
 has an executable example. `reject` means the frontend rejects the opcode
-itself. The totals (48 and 17) measure syntax categories, not program coverage
+itself. The totals (53 and 12) measure syntax categories, not program coverage
 or proof of semantic equivalence.
 
 Run `cargo test --locked --test contract` with the selected frontend. The test
@@ -51,9 +51,9 @@ additional context to be valid standalone LLVM programs.
 | 32 | `load` | subset | memory |
 | 33 | `store` | subset | memory |
 | 34 | `getelementptr` | subset | memory |
-| 35 | `fence` | reject | memory |
-| 36 | `cmpxchg` | reject | memory |
-| 37 | `atomicrmw` | reject | memory |
+| 35 | `fence` | subset | memory |
+| 36 | `cmpxchg` | subset | memory |
+| 37 | `atomicrmw` | subset | memory |
 | 38 | `trunc` | subset | cast |
 | 39 | `zext` | subset | cast |
 | 40 | `sext` | subset | cast |
@@ -78,8 +78,8 @@ additional context to be valid standalone LLVM programs.
 | 61 | `extractelement` | subset | other |
 | 62 | `insertelement` | subset | other |
 | 63 | `shufflevector` | subset | other |
-| 64 | `extractvalue` | reject | other |
-| 65 | `insertvalue` | reject | other |
+| 64 | `extractvalue` | subset | other |
+| 65 | `insertvalue` | subset | other |
 | 66 | `landingpad` | reject | other |
 | 67 | `freeze` | subset | other |
 
@@ -88,6 +88,7 @@ additional context to be valid standalone LLVM programs.
 - Scalar integer registers cover i1 through i64. Binary arithmetic masks to
   width. Signed and unsigned predicates use distinct comparisons. Integer
   extension and truncation require a change of width in the right direction.
+  [Flat records and integer overflow pairs](aggregates.md) support constant field indices.
   Selected [fixed integer vector forms](vectors.md) lower to scalar operations.
 - Scalar float and double operate on raw 32-bit and 64-bit register bits.
   Floating comparisons cover all 16 standard predicates. Bitcast supports
@@ -107,11 +108,11 @@ additional context to be valid standalone LLVM programs.
   Unsigned ordering requires matching allocation IDs. Identity bitcasts are accepted.
   `ptrtoint` and `inttoptr` preserve 64-bit guest addresses. See the
   [address contract](frontend.md#guest-addresses). General provenance, aliasing and
-  alignment promises are not verified. Atomic and volatile access is rejected.
+  alignment promises are not verified. See [private-memory atomic operations](atomics.md). Volatile access is rejected.
 - Calls resolve by name after module linking, with exact argument and return
   types for defined functions. Recognized intrinsic families and C absolute
   value shims and [heap operations](heap.md) are listed in [the frontend contract](frontend.md). Declaration
-  lines do not authorize arbitrary native calls. Indirect calls, varargs and
+  lines do not authorize arbitrary native calls. Local indirect calls require a matching guest function token. Varargs and
   exception handling have no execution model.
 - Control flow requires reachable blocks with explicit terminators and no
   edge back to entry. The decoder checks dominance and incoming phi edges.
@@ -120,12 +121,11 @@ additional context to be valid standalone LLVM programs.
 - Execution assumes valid IR and satisfied semantic promises. Some attributes
   and flags, including `nsw`, `nuw`, `exact` and `inbounds`, are consumed
   without checking their preconditions. A scalar `freeze` preserves a concrete operand
-  and selects zero for literal `poison` and `undef`. PHI inputs also accept explicit
-  poison. The [shadow model](frontend.md#explicit-phi-poison) tracks it through selected scalar operations. Reaching the `unreachable`
+  and selects zero for literal `poison` and `undef`. Scalar PHI inputs
+  refine `undef` to zero and also accept explicit poison. The [shadow model](frontend.md#explicit-phi-poison) tracks it through selected scalar operations. Reaching the `unreachable`
   terminator raises a runtime error. General deferred poison semantics
-  remain outside the contract. For example an oversized
-  constant shift can trap immediately even if its result would never be selected.
-  Such executions are outside the equivalence claim.
+  remain outside the contract. Oversized constant and variable integer
+  shift counts create deferred poison. Division by zero still traps eagerly.
 - Instruction diagnostics normally identify a line. Graph and module errors
   can lack one. Runtime errors such as exhaustion and uninitialized reads are
   distinct from translation errors. Successful parsing is not LLVM verification.

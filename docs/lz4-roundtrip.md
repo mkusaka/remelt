@@ -49,3 +49,14 @@ whole-module check with [fixed vectors](vectors.md), run
 `LZ4_VECTORIZE=1 bash scripts/compat-lz4-roundtrip.sh --whole`.
 A successful round trip does not imply the compressor called every function
 containing vector instructions.
+
+## Default vectorization
+
+The additional Clang 19 -Os run kept both loop and SLP vectorization
+enabled. The full generated Rust module passed all 57 native comparisons.
+A separate call into the extracted dictionary renormalization helper
+checked 4,096 lanes and the resulting offset. This adds direct execution
+evidence for the saturating vector operation. Both checks used the saved
+LLVM and native answers from the same input revision. No result for a
+different ISA, scalable vectors or the complete upstream test suite is
+implied.

@@ -92,3 +92,14 @@ Use the independently reviewed full commit ID for REVIEWED_COMMIT.
 The attestation binds the artifact to its build. It does not imply full
 LLVM compatibility, proof of semantic equivalence or approval for deployment.
 A configured workflow is not evidence of an executed signing run.
+
+## First hosted attestation
+
+The [candidate run](https://github.com/mkusaka/remelt/actions/runs/52484577516)
+for [7e19dda](https://github.com/mkusaka/remelt/commit/7e19dda8e6a0d9a3fcbb17de6ef69f0aac42668b)
+passed the build, attestation verification and artifact upload. The
+GitHub artifact wrapper digest was
+`da790cb3d6d8261de7550a665dde86749061741a10d0af63b076ebc612763b78`.
+Do not compare that digest to the inner tarball. Use the archive checks
+above for the signed subject. This candidate predates vector lowering
+and writable globals. It is not a signature for later commits.

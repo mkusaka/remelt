@@ -93,6 +93,10 @@ fn edge(out: &mut String, f: &Function, b: usize, t: usize, rank: &[usize]) -> R
 }
 
 pub(super) fn emit(out: &mut String, module: &Module) -> Result<bool, String> {
+    // Keep small symbol tables visible to callers with a constant name.
+    if module.functions.len() <= 4 {
+        out.push_str("#[inline(always)]\n");
+    }
     out.push_str(
         "fn direct(name:&str,args:&[u64],fuel:&mut u64)->Option<Trap<u64>>{match name {\n",
     );
@@ -112,6 +116,14 @@ pub(super) fn emit(out: &mut String, module: &Module) -> Result<bool, String> {
             "let mut remaining = fuel; dag{id}(args, &mut remaining) }}"
         )
         .unwrap();
+        // Bound duplication while exposing arity and fuel to the optimizer.
+        if module.functions.len() <= 4
+            && !plan.cyclic
+            && f.blocks.len() <= 16
+            && f.blocks.iter().map(Vec::len).sum::<usize>() <= 96
+        {
+            out.push_str("#[inline(always)]\n");
+        }
         writeln!(out,"fn dag{id}(args:&[u64],fuel:&mut u64)->Trap<u64>{{if args.len()!={}{{return Err(\"argument count\")}} let mut r=[0u64;{}];let mut pc=0usize;",f.args.len(),f.regs).unwrap();
         for (i, w) in f.args.iter().enumerate() {
             writeln!(out, "r[{i}]=args[{i}]&mask({w});").unwrap();

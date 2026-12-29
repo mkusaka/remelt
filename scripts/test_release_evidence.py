@@ -1,0 +1,65 @@
+"""Offline fixtures for the release evidence checker."""
+
+import importlib.util
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location("evidence", Path(__file__).with_name("release-evidence.py"))
+ev = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ev)
+SHA = "a" * 40
+OK = dict(status="completed", conclusion="success")
+
+
+class Evidence(unittest.TestCase):
+    def setUp(self):
+        self.runs = []
+        self.jobs = {}
+        for i, (gate, names) in enumerate(ev.GATES.items(), 1):
+            self.runs.append(dict(OK, id=i, head_sha=SHA, head_branch="main",
+                                  event="push", path=f".github/workflows/{gate}.yml"))
+            self.jobs[i] = [dict(OK, name=name, head_sha=SHA, run_id=i,
+                                 steps=[dict(OK, name=s) for s in ev.ATTESTATION])
+                            for name in names]
+
+    def blocked(self):
+        result = ev.evaluate(SHA, self.runs, self.jobs.__getitem__)
+        return {gate for gate, (_, errors) in result.items() if errors}
+
+    def test_complete(self):
+        self.assertEqual(self.blocked(), set())
+
+    def test_exact_commit_branch_and_event(self):
+        self.runs[0]["head_sha"] = "b" * 40
+        self.runs[1]["head_branch"] = "fork"
+        self.runs[2]["event"] = "pull_request"
+        self.assertEqual(self.blocked(), {"ci", "verification", "drift"})
+
+    def test_cancelled_requires_newer_replacement(self):
+        self.runs.append(dict(self.runs[0], id=0, conclusion="cancelled"))
+        self.assertEqual(self.blocked(), set())
+        self.runs[-1]["id"] = 100
+        self.assertEqual(self.blocked(), {"ci"})
+        self.runs[-1].update(id=0, conclusion="failure")
+        self.assertEqual(self.blocked(), {"ci"})
+
+    def test_skips_missing_jobs_and_wrong_revision(self):
+        self.jobs[4].pop()
+        self.jobs[5][0]["head_sha"] = "b" * 40
+        self.jobs[2][0]["conclusion"] = "skipped"
+        self.assertEqual(self.blocked(), {"llvm", "portability", "verification"})
+
+    def test_attestation_step_and_pending(self):
+        self.jobs[7][0]["steps"][0]["conclusion"] = "skipped"
+        self.runs[0].update(status="queued", conclusion=None)
+        self.assertEqual(self.blocked(), {"candidate", "ci"})
+
+    def test_pagination(self):
+        pages = [dict(total_count=101, jobs=list(range(100))), dict(total_count=101, jobs=[100])]
+        with patch.object(ev, "get", side_effect=pages):
+            self.assertEqual(list(ev.pages("runs/1/jobs", "jobs")), list(range(101)))
+
+
+if __name__ == "__main__":
+    unittest.main()

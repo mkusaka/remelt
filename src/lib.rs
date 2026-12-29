@@ -47,6 +47,7 @@ pub enum Inst {
     Store(u32, Val, Val),
     Gep(usize, Val, usize, u32, Val),
     Call(Option<usize>, usize, Vec<Val>),
+    Indirect(Option<usize>, Val, Vec<usize>, Vec<Val>),
     Br(usize),
     Cond(Val, usize, usize),
     Ret(Option<Val>),
@@ -65,3 +66,8 @@ mod runtime;
 mod global_tests;
 #[cfg(test)]
 mod heap_tests;
+
+// Function IDs occupy a separate range between data constants and writable globals.
+pub(crate) fn function_token(id: usize) -> u64 {
+    (0xb000_0000u64 + id as u64) << 32
+}

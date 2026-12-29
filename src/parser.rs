@@ -1,5 +1,9 @@
 //! Line-oriented frontend for Clang's textual, opaque-pointer IR.
 use crate::*;
+#[path = "aggregate.rs"]
+mod aggregate;
+#[path = "atomic.rs"]
+mod atomic;
 #[path = "vector.rs"]
 mod vector;
 use std::collections::{BTreeMap, BTreeSet};
@@ -169,7 +173,7 @@ impl Ty {
 #[derive(Clone)]
 struct Storage {
     size: usize,
-    element: Option<usize>,
+    element: Option<(usize, Option<String>)>,
     align: usize,
     depth: u8,
     fields: Vec<(usize, Member)>,
@@ -179,6 +183,7 @@ struct Storage {
 enum Member {
     Scalar(Ty),
     Array(usize),
+    RecordArray(String),
     Named(String),
 }
 
@@ -262,13 +267,25 @@ impl<'a> Records<'a> {
                     .parse::<usize>()
                     .map_err(|_| "invalid array field length")?;
                 c.expect("x")?;
-                let (_, elem) = c.scalar_field(self.layout)?;
+                let (elem, align, kind) = if c.0.trim_start().starts_with('%') {
+                    let name = c.name('%')?;
+                    self.resolve(name, depth + 1)?;
+                    let nested = &self.resolved[name];
+                    record.depth = record.depth.max(nested.depth + 1);
+                    if record.depth > 16 {
+                        return Err("named struct nesting limit".into());
+                    }
+                    (nested.size, nested.align, Member::RecordArray(name.into()))
+                } else {
+                    let (_, elem) = c.scalar_field(self.layout)?;
+                    (elem, elem, Member::Array(elem))
+                };
                 c.expect("]")?;
                 let size = count
                     .checked_mul(elem)
                     .filter(|&n| n > 0 && n <= 16 * 1024 * 1024)
                     .ok_or("array field size outside permitted range")?;
-                record.push_field(size, elem, Member::Array(elem))?;
+                record.push_field(size, align, kind)?;
             } else {
                 let (ty, bytes) = c.scalar_field(self.layout)?;
                 record.push_field(bytes, bytes, Member::Scalar(ty))?;
@@ -359,10 +376,14 @@ impl Cursor<'_> {
                 .map(Cow::Borrowed)
                 .ok_or_else(|| "unknown named struct".into());
         }
-        self.storage(layout).map(Cow::Owned)
+        self.storage(layout, types).map(Cow::Owned)
     }
 
-    fn storage(&mut self, layout: StructLayout) -> Parsed<Storage> {
+    fn storage(
+        &mut self,
+        layout: StructLayout,
+        types: &BTreeMap<&str, Storage>,
+    ) -> Parsed<Storage> {
         if self.take("{") {
             if !layout.natural {
                 return Err("unsupported struct data layout".into());
@@ -384,7 +405,18 @@ impl Cursor<'_> {
                 .parse::<usize>()
                 .map_err(|_| "invalid array length")?;
             self.expect("x")?;
-            let elem = self.ty()?.bytes()?;
+            let (elem, name) = if self.0.trim_start().starts_with('%') {
+                if count == 0 {
+                    return Err("empty array of records".into());
+                }
+                let name = self.name('%')?;
+                (
+                    types.get(name).ok_or("unknown array record")?.size,
+                    Some(name.to_owned()),
+                )
+            } else {
+                (self.ty()?.bytes()?, None)
+            };
             self.expect("]")?;
             let size = count
                 .checked_mul(elem)
@@ -392,7 +424,7 @@ impl Cursor<'_> {
                 .ok_or("array too large")?;
             Ok(Storage {
                 size,
-                element: Some(elem),
+                element: Some((elem, name)),
                 ..Storage::empty_record()
             })
         } else {
@@ -414,6 +446,7 @@ impl Cursor<'_> {
 }
 
 struct Signature<'a> {
+    fast: bool,
     name: &'a str,
     args: Vec<(&'a str, Ty)>,
     ret: Ty,
@@ -422,6 +455,7 @@ struct Signature<'a> {
 fn header(line: &str) -> Parsed<Signature<'_>> {
     let mut c = Cursor(line);
     c.expect("define")?;
+    let mut fast = false;
     while matches!(
         c.peek(),
         Some(
@@ -441,7 +475,7 @@ fn header(line: &str) -> Parsed<Signature<'_>> {
                 | "linkonce"
         )
     ) {
-        c.next()?;
+        fast |= c.next()? == "fastcc";
     }
     c.attributes()?;
     let ret = c.ret_ty()?;
@@ -465,7 +499,12 @@ fn header(line: &str) -> Parsed<Signature<'_>> {
     if !c.0.trim_end().ends_with('{') || c.0.contains('}') {
         return Err("expected opening brace on definition line".into());
     }
-    Ok(Signature { name, args, ret })
+    Ok(Signature {
+        name,
+        args,
+        ret,
+        fast,
+    })
 }
 
 type Source<'a> = (usize, &'a str);
@@ -755,9 +794,10 @@ struct Use {
 }
 
 struct Decoder<'a, 'b> {
+    records: BTreeMap<usize, aggregate::Record>,
     vectors: BTreeMap<usize, vector::Vector>,
-    vector_prefix: Vec<Inst>,
-    vector_budget: &'b mut usize,
+    lowered_prefix: Vec<Inst>,
+    expansion_budget: &'b mut usize,
     field_base: Option<Inst>,
     lp64: bool,
     globals: &'b BTreeMap<&'a str, usize>,
@@ -773,6 +813,15 @@ struct Decoder<'a, 'b> {
 }
 
 impl Decoder<'_, '_> {
+    fn temp_reg(&mut self) -> Parsed<usize> {
+        let id = self.defs.len();
+        if id >= 16384 {
+            return Err("lowering exceeds register budget".into());
+        }
+        self.defs.push(None);
+        Ok(id)
+    }
+
     fn reg(&self, c: &mut Cursor<'_>) -> Parsed<usize> {
         self.body
             .registers
@@ -803,6 +852,9 @@ impl Decoder<'_, '_> {
         }
         if ty == Ty::Ptr && c.0.trim_start().starts_with('@') {
             let name = c.name('@')?;
+            if let Some(&(id, _)) = self.signatures.get(name) {
+                return Ok(Val::Imm(crate::function_token(id)));
+            }
             let id = *self.globals.get(name).ok_or("unknown global")?;
             return Ok(Val::Imm((0x8000_0000u64 + id as u64) << 32));
         }
@@ -890,6 +942,33 @@ impl Decoder<'_, '_> {
                 Member::Scalar(_) => return Err("scalar field cannot be indexed".into()),
                 Member::Named(name) => {
                     record = self.types.get(name.as_str()).ok_or("unknown field type")?
+                }
+                Member::RecordArray(name) => {
+                    record = self
+                        .types
+                        .get(name.as_str())
+                        .ok_or("unknown array record")?;
+                    let (ty, index) = self.typed(c)?;
+                    let width = ty.integer()?;
+                    if offset != 0 {
+                        let tmp = self.temp_reg()?;
+                        self.lowered_prefix.push(Inst::Gep(
+                            tmp,
+                            *base,
+                            1,
+                            64,
+                            Val::Imm(offset as u64),
+                        ));
+                        *base = Val::Reg(tmp);
+                        offset = 0;
+                    }
+                    if !c.take(",") {
+                        return Ok((record.size, ty, index));
+                    }
+                    let tmp = self.temp_reg()?;
+                    self.lowered_prefix
+                        .push(Inst::Gep(tmp, *base, record.size, width, index));
+                    *base = Val::Reg(tmp);
                 }
                 Member::Array(bytes) => {
                     let (ty, index) = self.typed(c)?;
@@ -1025,11 +1104,19 @@ impl Decoder<'_, '_> {
             }
         }
         let op = c.next()?;
-        if dst.is_some() && matches!(op, "ret" | "br" | "store" | "unreachable") {
+        if dst.is_some() && matches!(op, "ret" | "br" | "store" | "fence" | "unreachable") {
             return Err("void instruction has a result".into());
+        }
+        if matches!(op, "fence" | "cmpxchg" | "atomicrmw")
+            || (matches!(op, "load" | "store") && c.take("atomic"))
+        {
+            return self.atomic_inst(op, c, dst);
         }
         if c.0.trim_start().starts_with('<') {
             return self.vector_inst(op, c, dst);
+        }
+        if matches!(op, "insertvalue" | "extractvalue") || (op == "call" && c.peek() == Some("{")) {
+            return self.aggregate_inst(op, c, dst);
         }
         let ins = match op {
             "unreachable" => Inst::Unreachable,
@@ -1197,6 +1284,10 @@ impl Decoder<'_, '_> {
                     c.expect("[")?;
                     let v = if c.take("poison") {
                         Val::Poison
+                    } else if c.take("undef") {
+                        // Refine each explicit undefined incoming operand to the
+                        // all-zero bit pattern, independently of its other uses.
+                        Val::Imm(0)
                     } else {
                         self.value(&mut c, t)?
                     };
@@ -1247,19 +1338,35 @@ impl Decoder<'_, '_> {
                 c.expect(",")?;
                 let (mut t, mut i) = self.typed(&mut c)?;
                 if c.take(",") {
-                    t.integer()?;
-                    if i != Val::Imm(0) {
-                        return Err(if storage.element.is_some() {
-                            "expected zero array base index"
-                        } else {
-                            "expected zero aggregate base index"
+                    let base_width = t.integer()?;
+                    if let Some((elem, name)) = &storage.element {
+                        if i != Val::Imm(0) {
+                            return Err("expected zero array base index".into());
                         }
-                        .into());
-                    }
-                    if let Some(elem) = storage.element {
-                        stride = elem;
+                        stride = *elem;
                         (t, i) = self.typed(&mut c)?;
+                        if let Some(name) = name
+                            && c.take(",")
+                        {
+                            let record = self
+                                .types
+                                .get(name.as_str())
+                                .ok_or("unknown array record")?;
+                            let tmp = self.temp_reg()?;
+                            self.lowered_prefix
+                                .push(Inst::Gep(tmp, p, stride, t.integer()?, i));
+                            p = Val::Reg(tmp);
+                            (stride, t, i) = self.project(&mut c, record, &mut p)?;
+                        }
                     } else {
+                        if i != Val::Imm(0) {
+                            // The first index steps over whole records, including
+                            // their tail padding, before any field projection.
+                            let tmp = self.temp_reg()?;
+                            self.lowered_prefix
+                                .push(Inst::Gep(tmp, p, stride, base_width, i));
+                            p = Val::Reg(tmp);
+                        }
                         (stride, t, i) = self.project(&mut c, &storage, &mut p)?;
                     }
                 }
@@ -1272,6 +1379,52 @@ impl Decoder<'_, '_> {
                 }
                 c.attributes()?;
                 let ret = c.ret_ty()?;
+                if c.0.trim_start().starts_with('%') {
+                    let callee = self.value(&mut c, Ty::Ptr)?;
+                    c.expect("(")?;
+                    let mut args = Vec::new();
+                    let mut types = Vec::new();
+                    if !c.take(")") {
+                        loop {
+                            if args.len() >= 256 {
+                                return Err("too many indirect arguments".into());
+                            }
+                            let ty = c.ty()?;
+                            c.attributes()?;
+                            args.push(self.value(&mut c, ty)?);
+                            types.push(ty);
+                            if c.take(")") {
+                                break;
+                            }
+                            c.expect(",")?;
+                        }
+                    }
+                    if c.0.trim_start().starts_with('#') {
+                        c.next()?;
+                    }
+                    c.end()?;
+                    let mut targets = vec![];
+                    for &(id, sig) in self.signatures.values() {
+                        if sig.fast == fast
+                            && sig.ret == ret
+                            && sig.args.iter().map(|a| a.1).eq(types.iter().copied())
+                        {
+                            targets.push(id);
+                            if targets.len() > 64 {
+                                return Err("too many matching indirect targets".into());
+                            }
+                        }
+                    }
+                    if targets.is_empty() {
+                        return Err("no matching indirect target".into());
+                    }
+                    if ret != Ty::Void {
+                        self.define(dst, ret)?;
+                    } else if dst.is_some() {
+                        return Err("void call has result".into());
+                    }
+                    return Ok(Inst::Indirect(dst, callee, targets, args));
+                }
                 let name = c.name('@')?;
                 if !self.signatures.contains_key(name)
                     && matches!(name, "malloc" | "calloc" | "realloc" | "free")
@@ -1596,11 +1749,11 @@ impl Decoder<'_, '_> {
                 if term != (pos + 1 == lines.len()) {
                     return Err(format!("line {n}: expected one final terminator"));
                 }
-                *self.vector_budget = self
-                    .vector_budget
-                    .checked_sub(self.vector_prefix.len())
-                    .ok_or_else(|| format!("line {n}: vector expansion budget exceeded"))?;
-                out.append(&mut self.vector_prefix);
+                *self.expansion_budget = self
+                    .expansion_budget
+                    .checked_sub(self.lowered_prefix.len())
+                    .ok_or_else(|| format!("line {n}: scalar expansion budget exceeded"))?;
+                out.append(&mut self.lowered_prefix);
                 if let Some(base) = self.field_base.take() {
                     out.push(base);
                 }
@@ -1803,7 +1956,7 @@ pub fn parse(input: &str) -> Parsed<Module> {
         }
     }
     let mut functions = Vec::new();
-    let mut vector_budget = 65536;
+    let mut expansion_budget = 65536;
     for body in &bodies {
         let mut defs = vec![None; body.registers.len()];
         for (i, &(_, ty)) in body.sig.args.iter().enumerate() {
@@ -1811,8 +1964,9 @@ pub fn parse(input: &str) -> Parsed<Module> {
         }
         functions.push(
             Decoder {
-                vector_prefix: Vec::new(),
-                vector_budget: &mut vector_budget,
+                lowered_prefix: Vec::new(),
+                expansion_budget: &mut expansion_budget,
+                records: BTreeMap::new(),
                 vectors: BTreeMap::new(),
                 field_base: None,
                 lp64,

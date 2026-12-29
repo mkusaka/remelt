@@ -569,3 +569,130 @@ define i32 @counter_value() {
     );
     build_and_run(&code, "writable");
 }
+
+#[test]
+fn local_callbacks_use_exact_signature_and_checked_guest_ids() {
+    let source = r#"
+define i32 @plus(i32 %x) {
+ %r = add i32 %x, 1
+ ret i32 %r
+}
+define i32 @half(i32 %x) {
+ %r = lshr i32 %x, 1
+ ret i32 %r
+}
+define float @other(float %x) {
+ ret float %x
+}
+define i32 @callback(i1 %inc, i32 %x) {
+ %slot = alloca ptr
+ %which = select i1 %inc, ptr @plus, ptr @half
+ store ptr %which, ptr %slot
+ %fp = load ptr, ptr %slot
+ %r = call i32 %fp(i32 %x)
+ ret i32 %r
+}
+define i32 @wrong(i1 %null) {
+ %fp = select i1 %null, ptr null, ptr @other
+ %r = call i32 %fp(i32 5)
+ ret i32 %r
+}
+"#;
+    let m = remelt::parser::parse(source).unwrap();
+    for (i, answer) in [(0, 10), (1, 22)] {
+        assert_eq!(
+            remelt::interpreter::run(&m, "callback", &[i, 21], 8),
+            Ok(answer)
+        );
+        assert_eq!(
+            remelt::interpreter::run(&m, "wrong", &[i], 8),
+            Err("invalid indirect target".into())
+        );
+    }
+    let mut code = generate(&m).unwrap();
+    code.push_str(
+        r#"fn main(){
+        assert_eq!(run("callback",&[0,21],8),Ok(10));
+        assert_eq!(run("callback",&[1,21],8),Ok(22));
+        assert_eq!(run("callback",&[1,21],7),Err("out of fuel".into()));
+        for i in 0..2 {assert_eq!(run("wrong",&[i],8),Err("invalid indirect target".into()));}
+    }"#,
+    );
+    build_and_run(&code, "callback");
+}
+
+#[test]
+fn clang_callback_matches_native_bits() {
+    let dir = env::temp_dir().join(format!("remelt-callback-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    fs::write(
+        dir.join("callback.c"),
+        r#"
+static unsigned incr(unsigned n) {return n+1;}
+static unsigned half(unsigned n) {return n>>1;}
+unsigned apply(unsigned n,unsigned flag){
+    unsigned (*op)(unsigned) = flag ? incr : half;
+    return op(n);
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("driver.c"),
+        r#"
+#include <stdio.h>
+unsigned apply(unsigned,unsigned);
+int main(void) {
+    unsigned x = ~0u;
+    for (int i=0; i<256; i++) {
+        for(unsigned f=0;f<2;f++) printf("%u %u %u\n",x,f,apply(x,f));
+        x=x*1664525u+1013904223u;
+    }
+}
+"#,
+    )
+    .unwrap();
+    let clang = |args: &[&str]| {
+        assert!(
+            Command::new("clang")
+                .current_dir(&dir)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        )
+    };
+    clang(&["-S", "-emit-llvm", "-O0", "callback.c", "-o", "case.ll"]);
+    clang(&["-fuse-ld=mold", "case.ll", "driver.c", "-o", "native"]);
+    let cases = Command::new(dir.join("native")).output().unwrap();
+    assert!(cases.status.success());
+    let source = fs::read_to_string(dir.join("case.ll")).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    let module = remelt::parser::parse(&source).unwrap();
+    assert!(
+        module
+            .functions
+            .iter()
+            .flat_map(|f| f.blocks.iter().flatten())
+            .any(|i| matches!(i, Indirect(..)))
+    );
+    let mut code = generate(&module).unwrap();
+    let results = String::from_utf8(cases.stdout).unwrap();
+    assert_eq!(results.lines().count(), 512);
+    for row in results.lines() {
+        let nums: Vec<u64> = row.split_whitespace().map(|n| n.parse().unwrap()).collect();
+        assert_eq!(
+            remelt::interpreter::run(&module, "apply", &nums[..2], 1000),
+            Ok(nums[2])
+        );
+    }
+    code.push_str(&format!(
+        r#"fn main(){{
+        for row in {results:?}.lines() {{
+            let nums:Vec<u64>=row.split_whitespace().map(|n|n.parse().unwrap()).collect();
+            assert_eq!(run("apply",&nums[..2],1000),Ok(nums[2]));
+        }}
+    }}"#
+    ));
+    build_and_run(&code, "nativecallback");
+}

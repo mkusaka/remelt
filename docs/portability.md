@@ -1,7 +1,8 @@
 # Native portability checks
 
-The [Portability workflow](../.github/workflows/portability.yml) runs manually
-and on Thursdays at 04:41 UTC. It does not run on pushes or pull requests.
+The [Portability workflow](../.github/workflows/portability.yml) runs manually,
+through workflow calls and on Thursdays at 04:41 UTC. Main pushes that
+change the workflow or release evidence checker also run this matrix.
 Each matrix job uses the official Rust 1.100.1 toolchain and bundled Cargo,
 selects its target explicitly and runs the tests natively.
 
@@ -25,5 +26,6 @@ optimization invariants. They do not call Clang or LLVM utilities. They do
 not establish foreign ABI compatibility, bitcode support or generated binary
 performance on these platforms.
 
-The initial local Linux x86-64 run passed 29 tests. The three hosted targets
-require independent workflow results before claiming platform support.
+The initial local Linux x86-64 run passed 29 tests. [All three native jobs](https://github.com/mkusaka/remelt/actions/runs/52483208383)
+passed on commit 4f90cd3. This result covers the selected suite and target
+combinations at that revision.

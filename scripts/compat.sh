@@ -26,43 +26,101 @@ long long year_probe(long long year) {
 }
 C
 
-if [[ ${1:-} == --bench ]]; then
+if [[ ${1:-} == --bench || ${1:-} == --bench-direct ]]; then
+    samples=7
+    repeats=1
+    if [[ $1 == --bench-direct ]]; then
+        samples=1
+        repeats=50
+    fi
     cat > timing.c <<'C'
 #include <stdio.h>
 #include <time.h>
 long long year_probe(long long);
 int main(void) {
-    for (int sample = 0; sample < 7; ++sample) {
+    for (int sample = 0; sample < SAMPLES; ++sample) {
         struct timespec a, b;
         unsigned long long checksum = 0;
         clock_gettime(CLOCK_MONOTONIC, &a);
-        for (int year = -10000; year <= 10000; ++year)
-            checksum += (unsigned long long)year_probe(year);
+        for (int i=0; i<REPEATS; ++i)
+            for (int year = -10000; year <= 10000; ++year)
+                checksum += (unsigned long long)year_probe(year);
         clock_gettime(CLOCK_MONOTONIC, &b);
         long long nanos = (b.tv_sec-a.tv_sec)*1000000000LL + b.tv_nsec-a.tv_nsec;
         printf("%llu %lld\n", checksum, nanos);
     }
 }
 C
-    clang -O2 -fuse-ld=mold case.c timing.c -o ctime_probe
+    clang -O2 -fuse-ld=mold -DSAMPLES="$samples" -DREPEATS="$repeats" case.c timing.c -o ctime_probe
     clang -O2 -S -emit-llvm case.c -o input.ll
     "$remelt" emit input.ll --opt -o emitted.rs
-    rustc --edition=2024 --crate-type=lib -O emitted.rs
+    rustc --edition=2024 --crate-type=lib -O --emit=link,asm emitted.rs
     cat > timing.rs <<'RS'
 #![forbid(unsafe_code)]
 fn main() {
-    for _ in 0..7 {
+    #[cfg(direct)]
+    assert_eq!(emitted::NAME_1, "year_probe");
+    for _ in 0..SAMPLES {
         let mut checksum = 0u64;
         let start = std::time::Instant::now();
-        for year in -10000i64..=10000 {
-            let result = emitted::run("year_probe", &[year as u64], 1000).unwrap();
-            checksum = checksum.wrapping_add(result);
+        for _ in 0..REPEATS {
+            for year in -10000i64..=10000 {
+                #[cfg(direct)]
+                let result = emitted::entry_1(&[year as u64], 1000).unwrap();
+                #[cfg(not(direct))]
+                let result = emitted::run("year_probe", &[year as u64], 1000).unwrap();
+                checksum = checksum.wrapping_add(result);
+            }
         }
         println!("{checksum} {}", start.elapsed().as_nanos());
     }
 }
 RS
-    rustc --edition=2024 -O -C link-arg=-fuse-ld=mold --extern emitted=libemitted.rlib timing.rs -o rtime_probe
+    printf 'const SAMPLES: usize = %d; const REPEATS: usize = %d;\n' "$samples" "$repeats" >> timing.rs
+    consumer=(rustc --edition=2024 -O -C link-arg=-fuse-ld=mold --extern emitted=libemitted.rlib timing.rs)
+    "${consumer[@]}" --emit=link=rtime_probe,asm=dynamic.s
+    if [[ $1 == --bench-direct ]]; then
+        "${consumer[@]}" --cfg direct --emit=link=direct_probe,asm=direct.s
+        for file in dynamic.s direct.s emitted.s; do
+            echo "Selected symbol references in $file"
+            grep -E '^[[:space:]]+(call|jmp|bl|mov|lea|ldr|adrp)[[:alnum:]]*[[:space:]].*emitted.*(run|dag1|entry_1)' "$file" || true
+        done
+        # Rotate process order and compare the complete checksums in each round.
+        python3 - "$repeats" <<'PYTHON'
+import os
+import statistics
+import sys
+import tempfile
+
+calls = 20001 * int(sys.argv[1])
+names = ["ctime_probe", "rtime_probe", "direct_probe"]
+cpu = [[] for _ in names]
+wall = [[] for _ in names]
+checksum = None
+for i in range(9):
+    for j in range(3):
+        k = (i + j) % 3
+        with tempfile.TemporaryFile() as output:
+            path = "./" + names[k]
+            actions = [(os.POSIX_SPAWN_DUP2, output.fileno(), 1)]
+            pid = os.posix_spawn(path, [path], os.environ, file_actions=actions)
+            _, status, usage = os.wait4(pid, 0)
+            if status:
+                sys.exit(f"{path} failed")
+            output.seek(0)
+            value, elapsed = map(int, output.read().split())
+        if checksum is not None and value != checksum:
+            sys.exit("checksum mismatch")
+        checksum = value
+        wall[k].append(elapsed / calls)
+        cpu[k].append((usage.ru_utime + usage.ru_stime) * 1e9 / calls)
+for data, label in [(wall, "wall"), (cpu, "process CPU")]:
+    for name, samples in zip(names, data):
+        print(f"{name} {label} ns/call median {statistics.median(samples):.2f}"
+              f" range {min(samples):.2f} to {max(samples):.2f}")
+PYTHON
+        exit 0
+    fi
     ./ctime_probe > native.samples
     ./rtime_probe > generated.samples
     cmp <(cut -d' ' -f1 native.samples) <(cut -d' ' -f1 generated.samples)

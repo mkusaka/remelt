@@ -1,7 +1,8 @@
 # Clang and LLVM version matrix
 
 Dispatch [LLVM version matrix](../.github/workflows/llvm.yml) or inspect its
-weekly run on Wednesday at 04:31 UTC. Each independent Ubuntu 24.04 x86-64
+weekly run on Wednesday at 04:31 UTC. Main pushes touching the workflow
+or release evidence checker also run this matrix. Each Ubuntu 24.04 x86-64
 job installs the matching major versions from the Ubuntu archive, with
 mold and official Rust 1.100.1. No external apt repository is added.
 
@@ -12,9 +13,9 @@ Availability does not establish that the corresponding tests pass.
 
 | Major | Clang package | LLVM package | Hosted execution |
 | --- | --- | --- | --- |
-| 18 | [clang-18](https://packages.ubuntu.com/noble-updates/clang-18) | [llvm-18](https://packages.ubuntu.com/noble-updates/llvm-18) | Pending |
-| 19 | [clang-19](https://packages.ubuntu.com/noble-updates/clang-19) | [llvm-19](https://packages.ubuntu.com/noble-updates/llvm-19) | Pending |
-| 20 | [clang-20](https://packages.ubuntu.com/noble-updates/clang-20) | [llvm-20](https://packages.ubuntu.com/noble-updates/llvm-20) | Pending |
+| 18 | [clang-18](https://packages.ubuntu.com/noble-updates/clang-18) | [llvm-18](https://packages.ubuntu.com/noble-updates/llvm-18) | [18.1.3, 12 passed](https://github.com/mkusaka/remelt/actions/runs/52483208377/job/162362699038) |
+| 19 | [clang-19](https://packages.ubuntu.com/noble-updates/clang-19) | [llvm-19](https://packages.ubuntu.com/noble-updates/llvm-19) | [19.1.1, 12 passed](https://github.com/mkusaka/remelt/actions/runs/52483208377/job/162362699740) |
+| 20 | [clang-20](https://packages.ubuntu.com/noble-updates/clang-20) | [llvm-20](https://packages.ubuntu.com/noble-updates/llvm-20) | [20.1.2, 12 passed](https://github.com/mkusaka/remelt/actions/runs/52483208377/job/162362699455) |
 
 The workflow selects Clang, llvm-as, llvm-dis and llvm-link from the same
 versioned tool directory. It verifies executable identity and each major
@@ -45,4 +46,5 @@ compatibility or test linking bitcode from different compiler releases.
 The initial local x86-64 Linux run passed all 12 tests across these six
 targets using Ohm 1.100.0-18, Debian Clang and LLVM 19.1.7 and mold 2.37.1.
 The matching-tool checks also passed against that installation. Local
-results for 18 and 20 and hosted Ubuntu results remain unconfirmed.
+results for 18 and 20 remain unconfirmed. The hosted results above apply
+to commit 4f90cd3 and use official Cargo on Ubuntu.

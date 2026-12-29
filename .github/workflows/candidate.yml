@@ -5,6 +5,7 @@ on:
   push:
     branches: [main]
     paths:
+      - scripts/release-evidence.py
       - .github/workflows/candidate.yml
       - scripts/package.py
       - scripts/release-check.sh

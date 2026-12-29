@@ -123,6 +123,17 @@ fn main() {
             }
         }
     }
+    // A runtime-selected name must still reach both the fast branch body
+    // and the fallback in the mixed module.
+    for i in 0..64 {
+        let (name, args, expected): (&str, &[u64], _) = match std::hint::black_box(i % 4) {
+            0 => ("choose", &[1,6,2], Ok(3)),
+            1 => ("narrow", &[6,2], Ok(3)),
+            2 => ("choose", &[1,6], Err("argument count".to_owned())),
+            _ => ("missing", &[], Err("unknown function".to_owned())),
+        };
+        assert_eq!(mixed::run(name,args,3), expected);
+    }
     assert!(scalar::run("constant",&[1],100).is_err());
     assert!(dag::run("choose",&[0,1],100).is_err());
     assert!(mixed::run("choose",&[1,2,3,4],100).is_err());

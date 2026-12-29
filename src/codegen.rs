@@ -35,9 +35,14 @@ impl Frame {
     }
 }
 
+#[inline]
 pub fn run(name: &str, args: &[u64], fuel: u64) -> Result<u64, String> {
     let mut remaining=fuel;
     if let Some(value)=direct(name,args,&mut remaining){return value.map_err(String::from)}
+    dispatch(name,args,fuel)
+}
+
+fn dispatch(name:&str,args:&[u64],fuel:u64)->Result<u64,String>{
     execute(name, args, &mut Machine::new(fuel)).map_err(String::from)
 }
 
@@ -71,6 +76,7 @@ const END: &str = r#"
 // first allocation token, budget accounting and error ordering of with_buffer
 // without materializing any guest memory.
 const PURE_DAG_API: &str = r#"
+#[inline]
 pub fn run(name:&str,args:&[u64],mut fuel:u64)->Result<u64,String>{
     direct(name,args,&mut fuel).unwrap_or(Err("unknown function")).map_err(String::from)
 }
@@ -289,19 +295,30 @@ pub fn generate(module: &Module) -> Result<String, String> {
                         expr(c)
                     ),
                     Phi(..) => return Err("late phi".into()),
-                    Call(dest, target, ref args) => {
+                    Call(dest, _, ref args) | Indirect(dest,_,_,ref args) => {
+                        let target=match inst {
+                            Call(_,id,_)=>*id,
+                            Indirect(_,_,targets,_)=>*targets.first().ok_or("empty indirect target list")?,
+                            _=>unreachable!(),
+                        };
                         let callee = module.functions.get(target).ok_or("invalid callee")?;
                         if args.len() != callee.args.len() {
                             return Err("arity mismatch".into());
                         }
                         let resume = pos + 1;
                         s.push_str("if callers.len() >= 63 { return Err(\"call depth\"); }\n");
-                        writeln!(
-                            s,
-                            "let mut child = Frame::new({target}, {}, m.mark());",
-                            callee.regs
-                        )
-                        .unwrap();
+                        if let Indirect(_,ptr,targets,_)=inst {
+                            writeln!(s,"let (id,count)=match {} {{",expr(*ptr)).unwrap();
+                            for &id in targets {
+                                let f=module.functions.get(id).ok_or("invalid indirect callee")?;
+                                writeln!(s,"{}u64=>({id},{}),",crate::function_token(id),f.regs).unwrap();
+                            }
+                            s.push_str(r#"_=>return Err("invalid indirect target"),};
+let mut child=Frame::new(id,count,m.mark());
+"#);
+                        } else {
+                            writeln!(s,"let mut child = Frame::new({target}, {}, m.mark());",callee.regs).unwrap();
+                        }
                         for (i, (&a, w)) in args.iter().zip(&callee.args).enumerate() {
                             writeln!(s, "child.regs[{i}] = {} & mask({w});", expr(a)).unwrap();
                         }
@@ -462,6 +479,9 @@ fn entry_header(out: &mut String, id: usize, f: &crate::Function) {
 
 // Small straight-line modules need no heap frame, call stack or block dispatch.
 fn scalar_module(mut s: String, module: &Module) -> Result<String, String> {
+    if module.functions.len() <= 4 {
+        s.push_str("#[inline]\n");
+    }
     s.push_str(
         r#"
 pub fn run(name:&str,args:&[u64],fuel:u64) -> Result<u64,String> {

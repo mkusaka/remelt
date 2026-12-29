@@ -5,6 +5,7 @@ on:
   push:
     branches: [main]
     paths:
+      - scripts/release-evidence.py
       - .github/workflows/llvm.yml
   workflow_dispatch:
   schedule:

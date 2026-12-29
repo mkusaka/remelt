@@ -11,7 +11,7 @@ tools and the separate fuzz workspace use third-party packages.
 | --- | --- | --- |
 | CI | Main, pull requests and manual runs | Stable Rust formatting, Clippy, nextest, doctests, release build and deterministic runtime mutations |
 | Extended verification | Main on selected runtime, code generation, harness, fuzz, compatibility script or extended workflow changes, Mondays at 03:17 UTC, and manual runs | Four verification jobs and the upstream suite |
-| Upstream compatibility | Every extended run, changes to its own workflow on main, manual or reusable runs | Three musl scripts, compiler-rt parity, extracted LZ4 sizing and zlib Adler-32 with Clang 19 and mold |
+| Upstream compatibility | Every extended run, changes to its own workflow on main, manual or reusable runs | Three musl scripts, compiler-rt parity, LZ4 sizing and round trips, Lua VM shifts and zlib Adler-32 with Clang 19 and mold |
 | Kani | Extended | Mask, signed interpretation, byte extension, wrapping arithmetic, shifts, unary operations, fuel accounting and four-byte pointer offsets in the actual runtime |
 | Verus | Extended | The extracted address packing expression preserves both the allocation ID and the offset |
 | libFuzzer | Extended | Five minutes of UTF-8 parser and code generator inputs, seeded with loop, memory, layout, global, heap and poison cases |
@@ -127,6 +127,10 @@ The expanded six-seed corpus also completed 100,000 local libFuzzer runs
 with seed 312, a 16,384-byte input limit and ten-second timeout. No crashes
 or timeouts were observed in this Ohm release build.
 
+See the additional [shift proof](shift-proof.md) for the width bound and
+deferred oversized shift case. It compares two actual Rust emissions
+against an independent checked arithmetic expression.
+
 ## Focused source coverage
 
 The 2026-12-29 measurement on [b2a893a](https://github.com/mkusaka/remelt/commit/b2a893afe4b018afa8c6295dfaadd5fd370cedf7)
@@ -230,3 +234,53 @@ to ID generation, allocation, release, restore, lookup and heap operations.
 The selection matched `Machine::(new_id|allocate|heap_|release|restore|locate)`
 and omitted synthetic `with Trap::` return replacements. This narrower
 check does not supply a full mutation score for the heap revision.
+
+## Coverage after vector lowering
+
+An isolated copy of [0b89316](https://github.com/mkusaka/remelt/commit/0b89316d90f18a0d1c20cacdf6f88e4fe716a9ee)
+used the same local instrumentation with the additional files
+`src/vector.rs` and `src/driver/process.rs`. Across the thirteen files
+3,365 of 3,482 lines were exercised (96.64%), along with 220 of 225
+functions (97.78%) and 4,426 of 4,872 regions (90.85%). The runtime
+covered 415 of 417 lines. No branch count was reported. This is a new
+denominator. It predates the aggregate and callback implementation.
+
+[Regular CI](https://github.com/mkusaka/remelt/actions/runs/52485546888)
+passed the 113 tests and 17 deterministic mutations on that revision.
+The [upstream job](https://github.com/mkusaka/remelt/actions/runs/52485547145/job/162370494213)
+also passed, including the whole scalar LZ4 round trip and Lua shifts.
+Those jobs do not substitute for the other matrix checks.
+
+## Same-revision release checks
+
+Run `python3 scripts/release-evidence.py FULL_COMMIT_SHA` with the full
+40-character SHA of a main commit. This read-only check uses unauthenticated
+public GitHub Actions endpoints. It checks CI, extended verification including
+upstream compatibility, the LLVM and portability matrices, instruction drift,
+Linux isolation and the signed candidate. Main pushes changing the checker
+trigger all seven workflows. Rerun missing workflows manually on main only
+while it still points to the exact commit under review.
+
+Each gate requires its named jobs to succeed, including every matrix target.
+Only a newer run of the same workflow on that SHA can supersede a cancellation.
+Independent failed runs still count. For reruns the checker reads GitHub's
+latest attempt. It requires successful signing, verification and retention
+steps on the candidate job. It does not download artifacts, validate their
+current availability, verify their signatures independently or publish them.
+Exit status 0 means all configured checks passed, 1 lists outstanding gates
+and 2 reports malformed input or unavailable evidence. Public API rate limits
+can interrupt repeated checks. Run the offline fixtures with
+`python3 -B scripts/test_release_evidence.py`.
+
+[Native portability](https://github.com/mkusaka/remelt/actions/runs/52483208383)
+passed on Windows x64, Linux ARM64 and macOS ARM64 at 4f90cd3.
+[Linux isolation](https://github.com/mkusaka/remelt/actions/runs/52485547069)
+passed the Docker launcher acceptance and rejection checks at 0b89316.
+These results apply to different revisions and cannot jointly satisfy a
+single release check.
+
+[Extended verification at 0b89316](https://github.com/mkusaka/remelt/actions/runs/52485547145)
+completed 7,771,708 fuzz executions in 301 seconds. Kani passed nine
+runtime and three emitted-program harnesses. The newer promotion and
+shift checks are additional targets. The [local fuzz results](fuzz-extension.md)
+use an expanded seed set.

@@ -51,6 +51,20 @@ fn accepted(op: &str) -> (&'static str, u64) {
             "%v = fpext float 2.5 to double\n%r = fptoui double %v to i8\nret i8 %r",
             2,
         ),
+        "fence" => ("fence seq_cst\nret i8 7", 7),
+        "atomicrmw" => (
+            "%p = alloca i8\nstore atomic i8 2, ptr %p release, align 1\n%old = atomicrmw add ptr %p, i8 3 monotonic\n%r = load atomic i8, ptr %p acquire, align 1\nret i8 %r",
+            5,
+        ),
+        "cmpxchg" => (
+            "%p = alloca i8\nstore i8 9, ptr %p\n%pair = cmpxchg ptr %p, i8 9, i8 4 seq_cst acquire\n%old = extractvalue {i8,i1} %pair, 0\nret i8 %old",
+            9,
+        ),
+        "extractvalue" => ("%r = extractvalue {i32,i8} {i32 1,i8 5}, 1\nret i8 %r", 5),
+        "insertvalue" => (
+            "%v = insertvalue {i8,i1} poison, i8 42, 0\n%r = extractvalue {i8,i1} %v, 0\nret i8 %r",
+            42,
+        ),
         "extractelement" => (
             "%r = extractelement <2 x i8> <i8 5, i8 7>, i32 1\nret i8 %r",
             7,
@@ -130,15 +144,10 @@ fn rejected(op: &str) -> &'static str {
         "catchret" => "catchret from %pad to label %next",
         "catchswitch" => "%r = catchswitch within none [label %exit] unwind to caller",
         "callbr" => "callbr void asm sideeffect \"\", \"!i\"() to label %a [label %b]",
-        "fence" => "fence seq_cst",
-        "cmpxchg" => "%r = cmpxchg ptr %p, i32 1, i32 2 seq_cst seq_cst",
-        "atomicrmw" => "%r = atomicrmw add ptr %p, i32 1 seq_cst",
         "addrspacecast" => "%r = addrspacecast ptr null to ptr addrspace(1)",
         "cleanuppad" => "%r = cleanuppad within none []",
         "catchpad" => "%r = catchpad within %scope []",
         "va_arg" => "%r = va_arg ptr %p, i32",
-        "extractvalue" => "%r = extractvalue {i8,i8} %p, 0",
-        "insertvalue" => "%r = insertvalue {i8,i8} %p, i8 1, 0",
         "landingpad" => "%r = landingpad {ptr,i32} cleanup",
 
         _ => panic!("no rejection example for {op}"),
@@ -196,7 +205,7 @@ fn documented_llvm19_inventory() {
         }
     }
     assert_eq!(ids, (1..=67).filter(|id| !matches!(id, 58 | 59)).collect());
-    assert_eq!(supported, 48);
+    assert_eq!(supported, 53);
 }
 
 #[test]
@@ -219,7 +228,7 @@ fn operand_and_target_boundaries() {
         "fneg half 1.0",
         "add <2 x i8> %x, %y",
         "load volatile i8, ptr null",
-        "load atomic i8, ptr null monotonic, align 1",
+        "load atomic i8, ptr null release, align 1",
         "add i8 poison, 1",
         "add i8 undef, 1",
         "call i8 %fp()",
@@ -243,7 +252,7 @@ fn runtime_traps_survive_folding() {
     for (expr, error) in [
         ("udiv i8 1, 0", "division by zero"),
         ("sdiv i8 -128, -1", "invalid signed division"),
-        ("shl i8 1, 8", "invalid shift"),
+        ("shl i8 1, 8", "poison consumed"),
     ] {
         let ir = format!("define i8 @f() {{\n%r = {expr}\nret i8 %r\n}}");
         let mut m = parser::parse(&ir).unwrap();

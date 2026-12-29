@@ -34,11 +34,12 @@ pub fn fold(module: &mut Module) -> usize {
 // any read lacks a preceding write of the same width.
 pub fn promote(module: &mut Module) -> usize {
     use crate::Val::Reg;
-    if module
-        .functions
-        .iter()
-        .any(|f| f.blocks.len() != 1 || f.blocks[0].iter().any(|i| matches!(i, Call(..))))
-    {
+    if module.functions.iter().any(|f| {
+        f.blocks.len() != 1
+            || f.blocks[0]
+                .iter()
+                .any(|i| matches!(i, Call(..) | Indirect(..)))
+    }) {
         return 0;
     }
     let mut count = 0;

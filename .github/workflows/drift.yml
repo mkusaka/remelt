@@ -5,6 +5,7 @@ on:
   push:
     branches: [main]
     paths:
+      - scripts/release-evidence.py
       - .github/workflows/drift.yml
       - scripts/check-llvm.py
   workflow_dispatch:

@@ -305,7 +305,7 @@ impl Machine {
 pub(crate) fn mask(w: u32) -> u64 {
     u64::MAX.checked_shr(64u32.saturating_sub(w)).unwrap_or(0)
 }
-
+#[inline]
 pub(crate) fn signed(v: u64, w: u32) -> i64 {
     let shift = 64 - w.clamp(1, 64);
     ((v << shift) as i64) >> shift

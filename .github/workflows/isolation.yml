@@ -5,6 +5,7 @@ on:
   push:
     branches: [main]
     paths:
+      - scripts/release-evidence.py
       - scripts/isolated-run.sh
       - scripts/container-run.sh
       - .github/workflows/isolation.yml

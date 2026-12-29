@@ -56,7 +56,7 @@ define i32 @read() {{
 fn reject_nonconstant_fields_and_nonstandard_layouts() {
     for indices in [
         "i32 0, i32 %n",
-        "i32 1, i32 0",
+        "i32 1, i32 2",
         "i32 0, i64 1",
         "i32 0, i32 2",
         "i32 0, i32 -1",
@@ -137,5 +137,68 @@ fn named_type_errors_report_definition_or_use_line() {
         let ir = format!("{definition}\ndefine void @f() {{\n%p = alloca %A\nret void\n}}");
         let err = parser::parse(&ir).unwrap_err();
         assert!(err.starts_with(expected), "{err}");
+    }
+}
+
+#[test]
+fn dynamic_record_stride_precedes_nested_projection() {
+    let ir = r#"
+%Inner = type { i8, [3 x i16] }
+%Outer = type { i64, %Inner, i8 }
+define i16 @pick(ptr %p, i16 %step, i64 %lane) {
+  %next = getelementptr %Outer, ptr %p, i32 1
+  %q = getelementptr %Outer, ptr %next, i16 %step, i32 1, i32 1, i64 %lane
+  %v = load i16, ptr %q
+  ret i16 %v
+}
+define i8 @literal(ptr %p) {
+  %q = getelementptr { i32, i8 }, ptr %p, i64 1, i32 1
+  %v = load i8, ptr %q
+  ret i8 %v
+}
+"#;
+    let m = parser::parse(ir).unwrap();
+    let mut data = std::array::from_fn::<u8, 72, _>(|i| i as u8);
+    for (step, base) in [(65535, 0usize), (0, 24), (1, 48)] {
+        for lane in 0..3 {
+            let offset = base + 10 + 2 * lane;
+            let value = u16::from_le_bytes([data[offset], data[offset + 1]]);
+            assert_eq!(
+                interpreter::run_with_buffer(&m, "pick", &mut data, &[step, lane as u64], 200),
+                Ok(value.into())
+            );
+        }
+    }
+    assert!(interpreter::run_with_buffer(&m, "pick", &mut data, &[2, 0], 200).is_err());
+    assert_eq!(
+        interpreter::run_with_buffer(&m, "literal", &mut data, &[], 200),
+        Ok(12)
+    );
+    codegen::generate(&m).unwrap();
+}
+
+#[test]
+fn phi_undef_refinement_preserves_other_incoming_values() {
+    let mut m = parser::parse(
+        r#"
+define i32 @pick(i1 %cond) {
+entry:
+  br i1 %cond, label %alt, label %merge
+alt:
+  br label %merge
+merge:
+  %v = phi i32 [undef, %entry], [39, %alt]
+  %r = add i32 %v, 3
+  ret i32 %r
+}
+"#,
+    )
+    .unwrap();
+    for optimized in [false, true] {
+        if optimized {
+            opt::fold(&mut m);
+        }
+        assert_eq!(interpreter::run(&m, "pick", &[0], 10), Ok(3));
+        assert_eq!(interpreter::run(&m, "pick", &[1], 10), Ok(42));
     }
 }

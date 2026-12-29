@@ -4,14 +4,9 @@ on:
   push:
     branches: [main]
     paths:
-      - src/runtime.rs
-      - src/proofs.rs
-      - src/codegen.rs
-      - src/dag.rs
-      - src/parser.rs
-      - src/poison.rs
-      - src/opt.rs
-      - scripts/prove-generated.sh
+      - scripts/release-evidence.py
+      - src/**
+      - scripts/prove-*.sh
       - scripts/compat*.sh
       - proofs/**
       - fuzz/**
@@ -25,7 +20,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: extended-${{ github.ref }}
+  group: extended-${{ github.sha }}
   cancel-in-progress: true
 
 jobs:
@@ -69,6 +64,8 @@ jobs:
           cargo kani setup
           cargo kani --lib
           bash scripts/prove-generated.sh
+          bash scripts/prove-shift.sh
+          bash scripts/prove-promotion.sh
       - name: Exercise parser and code generator
         if: matrix.check == 'fuzz'
         run: |

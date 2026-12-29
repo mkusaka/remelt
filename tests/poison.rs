@@ -13,6 +13,30 @@ define i8 @propagate(i1 %bad, i1 %keep) {
   ret i8 %stable
 }
 
+define i8 @constant_choice(i1 %take) {
+  %bad = shl i8 1, 8
+  %sum = add i8 %bad, 9
+  %r = select i1 %take, i8 %sum, i8 29
+  ret i8 %r
+}
+
+define i8 @constant_freeze(i8 %x) {
+  %bad = ashr i8 %x, -1
+  %r = freeze i8 %bad
+  ret i8 %r
+}
+
+define i8 @constant_dead() {
+  %bad = lshr i64 1, 64
+  ret i8 13
+}
+
+define i8 @constant_store(ptr %out) {
+  %bad = lshr i8 1, 9
+  store i8 %bad, ptr %out
+  ret i8 42
+}
+
 define i8 @safe_shift(i8 %n) {
   %big = icmp uge i8 %n, 8
   %v = shl i8 1, %n
@@ -169,6 +193,10 @@ fn interpreted_and_compiled_poison_guards() {
         ("propagate", &[0, 1], Ok(16)),
         ("propagate", &[1, 1], Ok(0)),
         ("propagate", &[1, 0], Ok(42)),
+        ("constant_choice", &[0], Ok(29)),
+        ("constant_choice", &[1], trap),
+        ("constant_freeze", &[128], Ok(0)),
+        ("constant_dead", &[], Ok(13)),
         ("safe_shift", &[7], Ok(128)),
         ("safe_shift", &[8], Ok(0)),
         ("safe_shift", &[255], Ok(0)),
@@ -216,10 +244,15 @@ fn interpreted_and_compiled_poison_guards() {
             interpreter::run_with_buffer(&module, "store_guard", &mut bytes, &[], 1000),
             trap.map_err(String::from)
         );
+        assert_eq!(
+            interpreter::run_with_buffer(&module, "constant_store", &mut bytes, &[], 1000),
+            trap.map_err(String::from)
+        );
         assert_eq!(bytes, [41]);
         source.push_str(r#"
             let mut bytes=[41u8];
             assert_eq!(run_with_buffer("store_guard",&mut bytes,&[],1000),Err("poison consumed".into()));
+            assert_eq!(run_with_buffer("constant_store",&mut bytes,&[],1000),Err("poison consumed".into()));
             assert_eq!(bytes,[41]);
         }
         "#);
@@ -263,4 +296,59 @@ fn shadow_registers_respect_the_lowering_budget() {
             .unwrap_err()
             .contains("too many registers after poison lowering")
     );
+}
+
+#[test]
+fn llvm_constant_shift_refinements_agree_on_defined_observations() {
+    let ir = r#"
+define i32 @main() {
+  %a = shl i32 1, 32
+  %b = lshr i32 42, -1
+  %c = ashr i32 -123, 99
+  %v = select i1 false, i32 %a, i32 17
+  %w = select i1 true, i32 %v, i32 %b
+  %f = freeze i32 %c
+  %zero = xor i32 %f, %f
+  %r = add i32 %zero, %w
+  ret i32 %r
+}
+"#;
+    let dir = env::temp_dir().join(format!("remelt-constant-shift-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let tmp = Temp(dir);
+    let dir = &tmp.0;
+    fs::write(dir.join("shift.ll"), ir).unwrap();
+    assert!(
+        Command::new("llvm-as")
+            .current_dir(dir)
+            .args(["shift.ll", "-o", "shift.bc"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let clang = env::var_os("CLANG").unwrap_or_else(|| "clang".into());
+    let mut cc = Command::new(clang);
+    if cfg!(target_os = "linux") {
+        cc.arg("-fuse-ld=mold");
+    }
+    assert!(
+        cc.current_dir(dir)
+            .args(["-O2", "shift.bc", "-o", "native"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let native = Command::new(dir.join("native"))
+        .status()
+        .unwrap()
+        .code()
+        .unwrap();
+    assert_eq!(native, 17);
+    let mut m = parser::parse(ir).unwrap();
+    for optimized in [false, true] {
+        if optimized {
+            opt::fold(&mut m);
+        }
+        assert_eq!(interpreter::run(&m, "main", &[], 100), Ok(native as u64));
+    }
 }

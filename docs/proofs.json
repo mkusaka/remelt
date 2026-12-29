@@ -59,6 +59,30 @@
       ]
     },
     {
+      "tool": "Kani 0.69.0",
+      "kind": "bounded_model_check",
+      "source": "scripts/prove-shift.sh",
+      "implementation": "Public entry_0 of both emitted shift fixtures",
+      "harness_blob_at_run": "74847bd964bd8e841f75e0828625d2928bffc9d4",
+      "assumptions": ["Scalar byte operands and a boolean flag. The comparison uses success and value without depending on trap strings."],
+      "last_run": { "status": "passed", "harnesses": 1, "failures": 0 },
+      "properties": [
+        { "name": "speculative_shift", "scope": "All u8 values and counts, both flags and arbitrary u64 fuel. Both emissions agree with checked shift, poison fallback and cost 12.", "unwind": 12 }
+      ]
+    },
+    {
+      "tool": "Kani 0.69.0",
+      "kind": "bounded_model_check",
+      "source": "scripts/prove-promotion.sh",
+      "implementation": "Optimized two-slot entry after promotion, compared to a pure expression",
+      "harness_blob_at_run": "7f40e3b5e4a1b293ad3d928bed33f0d2a112ae1b",
+      "assumptions": ["Two disjoint private slots, two u32 inputs, zero other memory and no calls. No general alias analysis proof."],
+      "last_run": { "status": "passed", "harnesses": 1, "failures": 0 },
+      "properties": [
+        { "name": "disjoint_local_slots", "scope": "All pairs of u32 inputs and arbitrary u64 fuel, success iff budget is at least 11 and value equals (x xor y) plus y modulo 2^32.", "unwind": 12 }
+      ]
+    },
+    {
       "tool": "Verus 0.2026.12.27.fb52791",
       "kind": "bit_vector_proof",
       "source": "proofs/pack.py",
