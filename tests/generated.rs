@@ -1,0 +1,180 @@
+#![forbid(unsafe_code)]
+
+use remelt::{Function, Inst::*, Module, Val::*, codegen::generate};
+use std::process::Command;
+use std::{env, fs};
+
+#[test]
+fn standalone_safe_rust_handles_calls_and_parallel_phi() {
+    let m = Module {
+        functions: vec![
+            Function {
+                name: "swap".into(),
+                args: vec![32, 32],
+                ret: 32,
+                regs: 9,
+                blocks: vec![
+                    vec![Br(1)],
+                    vec![
+                        Phi(2, vec![(0, Reg(0)), (1, Reg(3))]),
+                        Phi(3, vec![(0, Reg(1)), (1, Reg(2))]),
+                        Phi(4, vec![(0, Imm(0)), (1, Imm(1))]),
+                        Cond(Reg(4), 2, 1),
+                    ],
+                    vec![
+                        Alloca(5, 8),
+                        Gep(6, Reg(5), 4, 32, Imm(1)),
+                        Store(32, Reg(2), Reg(6)),
+                        Call(Some(7), 1, vec![Reg(6)]),
+                        Call(Some(8), 2, vec![Reg(7)]),
+                        Ret(Some(Reg(8))),
+                    ],
+                ],
+            },
+            Function {
+                name: "read".into(),
+                args: vec![64],
+                ret: 32,
+                regs: 2,
+                blocks: vec![vec![Load(1, 32, Reg(0)), Ret(Some(Reg(1)))]],
+            },
+            Function {
+                name: "inc".into(),
+                args: vec![32],
+                ret: 32,
+                regs: 2,
+                blocks: vec![vec![
+                    Bin(1, "add".into(), 32, Reg(0), Imm(1)),
+                    Ret(Some(Reg(1))),
+                ]],
+            },
+            Function {
+                name: "recurse".into(),
+                args: vec![],
+                ret: 0,
+                regs: 0,
+                blocks: vec![vec![Call(None, 3, vec![]), Ret(None)]],
+            },
+        ],
+    };
+    let mut code = generate(&m).unwrap();
+    code.push_str(
+        r#"
+fn main() {
+    assert_eq!(run("swap", &[5,41], 100), Ok(42));
+    assert_eq!(run("swap", &[5,41], 1).unwrap_err(), "out of fuel");
+    assert!(run("swap", &[5], 100).is_err());
+    assert!(run("read", &[0], 100).is_err());
+    assert!(run("recurse", &[], 10000).is_err());
+    assert!(run("unknown", &[], 100).is_err());
+    assert_eq!(run("inc", &[u64::MAX], 100), Ok(0));
+}
+"#,
+    );
+
+    build_and_run(&code, "dispatcher");
+}
+
+#[test]
+fn scalar_module_needs_no_guest_frames() {
+    let module = remelt::parser::parse(
+        r#"
+define i32 @affine(i32 %n) {
+  %a = mul i32 %n, 5
+  %b = add i32 %a, 11
+  ret i32 %b
+}
+define i64 @signed(i8 %x) {
+  %wide = sext i8 %x to i64
+  %negative = icmp slt i64 %wide, 0
+  %answer = select i1 %negative, i64 %wide, i64 0
+  ret i64 %answer
+}
+"#,
+    )
+    .unwrap();
+    let mut code = generate(&module).unwrap();
+    assert!(!code.contains("struct Frame"));
+    assert!(code.contains("let mut r = [0u64;"));
+    code.push_str(
+        r#"
+fn main() {
+    for n in 0..=65535 {
+        assert_eq!(run("affine", &[n], 3), Ok(n*5 + 11));
+    }
+    assert_eq!(run("affine", &[u64::MAX], 3), Ok(6));
+    assert_eq!(run("signed", &[255], 4), Ok(u64::MAX));
+    assert_eq!(run("signed", &[15], 4), Ok(0));
+    assert_eq!(run("signed", &[255], 3).unwrap_err(), "out of fuel");
+    assert!(run("affine", &[], 3).is_err());
+}
+"#,
+    );
+    build_and_run(&code, "scalar");
+}
+
+fn build_and_run(code: &str, suffix: &str) {
+    let dir = env::temp_dir().join(format!("remelt-generated-{suffix}-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let src = dir.join("output.rs");
+    let exe = dir.join(format!("output{}", env::consts::EXE_SUFFIX));
+    fs::write(&src, code).unwrap();
+    let mut compiler = Command::new("rustc");
+    if suffix.starts_with("bench-") {
+        compiler.arg("-O");
+    }
+    if cfg!(target_os = "linux") {
+        compiler.args(["-C", "link-arg=-fuse-ld=mold"]);
+    }
+    let built = compiler
+        .args(["--edition=2024", "-Dwarnings"])
+        .arg(src)
+        .arg("-o")
+        .arg(&exe)
+        .status()
+        .unwrap();
+    assert!(built.success());
+    let status = Command::new(&exe).status().unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(status.success());
+}
+
+/// Diagnostic only. A second function forces the general backend for the same kernel.
+#[test]
+#[ignore = "local release-mode benchmark"]
+fn affine_benchmark() {
+    for (label, extra) in [
+        ("scalar", ""),
+        (
+            "general",
+            "define void @frame() {\n %a = alloca i8\n ret void\n}\n",
+        ),
+    ] {
+        let ir = format!(
+            "define i32 @affine(i32 %n) {{\n %a = mul i32 %n, 5\n %b = add i32 %a, 11\n ret i32 %b\n}}\n{extra}"
+        );
+        let module = remelt::parser::parse(&ir).unwrap();
+        let mut code = generate(&module).unwrap();
+        code.push_str(
+            r#"
+fn main() {
+    use std::hint::black_box;
+    let mut timings = [0; 7];
+    for sample in &mut timings {
+        let start = std::time::Instant::now();
+        let mut total = 0u64;
+        for n in 0..1_000_000 {
+            total += run(black_box("affine"), &[black_box(n)], 3).unwrap();
+        }
+        *sample = start.elapsed().as_nanos();
+        assert_eq!(total, 2_500_008_500_000);
+    }
+    timings.sort_unstable();
+    println!("{} ns per call", timings[3] as f64 / 1_000_000.0);
+}
+"#,
+        );
+        println!("{label}");
+        build_and_run(&code, &format!("bench-{label}"));
+    }
+}

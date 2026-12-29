@@ -1,0 +1,90 @@
+//! Block interpreter. Only pass modules returned by the validating frontend.
+use crate::{Inst::*, Module, Val, runtime::*};
+
+pub fn run(module: &Module, name: &str, args: &[u64], fuel: u64) -> Result<u64, String> {
+    let id = module
+        .functions
+        .iter()
+        .position(|f| f.name == name)
+        .ok_or("unknown function")?;
+    eval(module, id, args, &mut Machine::new(fuel), 0).map_err(String::from)
+}
+fn eval(module: &Module, id: usize, args: &[u64], m: &mut Machine, depth: usize) -> Trap<u64> {
+    if depth >= 64 {
+        return Err("call depth");
+    }
+    let f = &module.functions[id];
+    if args.len() != f.args.len() {
+        return Err("argument count");
+    }
+    let mut regs = vec![0u64; f.regs];
+    for (i, (&a, &w)) in args.iter().zip(&f.args).enumerate() {
+        regs[i] = a & mask(w)
+    }
+    let mark = m.mark();
+    let mut prev = usize::MAX;
+    let mut pc = 0;
+    let mut phis = vec![];
+    'blocks: loop {
+        let block = &f.blocks[pc];
+        m.charge(block.len() as u64)?;
+        let mut start = 0;
+        for inst in block {
+            let Phi(dst, arms) = inst else { break };
+            let v = arms.iter().find(|(p, _)| *p == prev).ok_or("phi edge")?.1;
+            phis.push((*dst, read(&regs, v)));
+            start += 1;
+        }
+        for (d, v) in phis.drain(..) {
+            regs[d] = v;
+        }
+        for inst in &block[start..] {
+            let r = |v: &Val| read(&regs, *v);
+            match inst {
+                Bin(d, op, w, a, b) => regs[*d] = bin(op, *w, r(a), r(b))?,
+                Cmp(d, op, w, a, b) => regs[*d] = cmp(op, *w, r(a), r(b))?,
+                Cast(d, op, w, a, out) => regs[*d] = cast(op, *w, r(a), *out)?,
+                Select(d, c, a, b) => regs[*d] = if r(c) != 0 { r(a) } else { r(b) },
+                Alloca(d, n) => regs[*d] = m.alloc(*n as u64)?,
+                Load(d, w, p) => regs[*d] = m.load(r(p), *w)?,
+                Store(w, v, p) => m.store(r(p), *w, r(v))?,
+                Gep(d, p, s, w, i) => regs[*d] = gep(r(p), *s, *w, r(i))?,
+                Call(d, fid, vs) => {
+                    let vals: Vec<_> = vs.iter().map(r).collect();
+                    let ret = eval(module, *fid, &vals, m, depth + 1)?;
+                    if let Some(dst) = d {
+                        regs[*dst] = ret
+                    }
+                }
+                Br(_) | Cond(..) => {
+                    let next = match inst {
+                        Br(t) => *t,
+                        Cond(c, a, b) => {
+                            if r(c) != 0 {
+                                *a
+                            } else {
+                                *b
+                            }
+                        }
+                        _ => unreachable!(),
+                    };
+                    prev = pc;
+                    pc = next;
+                    continue 'blocks;
+                }
+                Ret(v) => {
+                    m.restore(mark);
+                    return Ok(v.as_ref().map(r).unwrap_or(0) & mask(f.ret));
+                }
+                Phi(..) => return Err("misplaced phi"),
+            }
+        }
+        return Err("missing terminator");
+    }
+}
+fn read(regs: &[u64], v: Val) -> u64 {
+    match v {
+        Val::Reg(i) => regs[i],
+        Val::Imm(x) => x,
+    }
+}

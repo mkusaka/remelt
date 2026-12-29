@@ -1,0 +1,43 @@
+#![forbid(unsafe_code)]
+pub mod codegen;
+pub mod parser;
+#[derive(Debug, Clone)]
+pub struct Module {
+    pub functions: Vec<Function>,
+}
+#[derive(Debug, Clone)]
+pub struct Function {
+    pub name: String,
+    pub args: Vec<u32>,
+    pub ret: u32,
+    pub regs: usize,
+    pub blocks: Vec<Vec<Inst>>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Val {
+    Reg(usize),
+    Imm(u64),
+}
+#[derive(Debug, Clone)]
+pub enum Inst {
+    Bin(usize, String, u32, Val, Val),
+    Cmp(usize, String, u32, Val, Val),
+    Cast(usize, String, u32, Val, u32),
+    Select(usize, Val, Val, Val),
+    Phi(usize, Vec<(usize, Val)>),
+    Alloca(usize, usize),
+    Load(usize, u32, Val),
+    Store(u32, Val, Val),
+    Gep(usize, Val, usize, u32, Val),
+    Call(Option<usize>, usize, Vec<Val>),
+    Br(usize),
+    Cond(Val, usize, usize),
+    Ret(Option<Val>),
+}
+pub mod interpreter;
+pub mod opt;
+#[cfg(kani)]
+mod proofs;
+#[cfg(test)]
+mod properties;
+mod runtime;
