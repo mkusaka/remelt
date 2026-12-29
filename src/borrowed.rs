@@ -20,21 +20,57 @@ fn view_load(bytes: &[u8], ptr: u64, width: u32) -> Trap<u64> {
 // Retain both transfer charges and their error order, even though all bytes
 // are initialized, cannot be modified and therefore need no physical copy.
 #[inline(always)]
-fn view_call(
+fn view_transfer(
     bytes: &[u8],
-    args: &[u64],
     mut fuel: u64,
-    execute: impl FnOnce(&[u8], &[u64], &mut u64) -> Trap<u64>,
+    execute: impl FnOnce(&mut u64) -> Trap<u64>,
 ) -> Trap<u64> {
-    if args.len() >= 65536 {
-        return Err("argument count");
-    }
     let size = bytes.len() as u64;
     fuel = fuel.checked_sub(size).ok_or("out of fuel")?;
     if bytes.len() > MEMORY_LIMIT {
         return Err("memory limit");
     }
-    let result = execute(bytes, args, &mut fuel)?;
+    let result = execute(&mut fuel)?;
     fuel.checked_sub(size).ok_or("out of fuel")?;
     Ok(result)
+}
+
+#[inline(always)]
+fn view_call(
+    bytes: &[u8],
+    args: &[u64],
+    fuel: u64,
+    execute: impl FnOnce(&[u8], u64, &[u64], &mut u64) -> Trap<u64>,
+) -> Trap<u64> {
+    if args.len() >= 65536 {
+        return Err("argument count");
+    }
+    view_transfer(bytes, fuel, |remaining| {
+        execute(bytes, 1u64 << 32, args, remaining)
+    })
+}
+
+#[inline(always)]
+fn view_region<const POINTER: bool>(
+    bytes: &[u8],
+    args: &[RegionArg],
+    fuel: u64,
+    execute: impl FnOnce(&[u8], u64, &[u64], &mut u64) -> Trap<u64>,
+) -> Trap<u64> {
+    let base = 1u64 << 32;
+    let size = bytes.len() as u64;
+    view_transfer(bytes, fuel, |remaining| {
+        let value = region_words(args, base, size, |words| {
+            // The first i64 can be an arbitrary scalar, null or an interior
+            // address. Only a guest load interprets its allocation and offset.
+            let (&first, rest) = words.split_first().ok_or("argument count")?;
+            execute(bytes, first, rest, remaining)
+        })?;
+        // Reject a foreign result before charging output fuel, like with_buffer.
+        if POINTER {
+            region_result(value, base, size)
+        } else {
+            Ok(value)
+        }
+    })
 }

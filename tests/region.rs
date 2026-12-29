@@ -266,3 +266,98 @@ fn variadic_only_modules_have_no_region_entry() {
     exercise::<false>("private", ir, cases);
     exercise::<true>("private-pointer", ir, cases);
 }
+
+#[test]
+fn immutable_regions_preserve_actual_addresses_and_scalar_words() {
+    let ir = r#"
+define i64 @probe(i64 %x, ptr %p) {
+  %byte = load i8, ptr %p
+  %wide = zext i8 %byte to i64
+  %out = xor i64 %x, %wide
+  ret i64 %out
+}
+define void @change(ptr %p) {
+  store i8 9, ptr %p
+  ret void
+}
+"#;
+    let code = codegen::generate(&parser::parse(ir).unwrap()).unwrap();
+    assert!(code.contains("direct_region::<POINTER>(name,bytes,args,fuel)"));
+    assert!(code.contains(r#""probe"=>Some(view_region::<POINTER>"#));
+    assert!(!code.contains(r#""change"=>Some(view_region"#));
+    exercise::<false>("scalar-first", ir, |check| {
+        let data = [53, 14, 112];
+        for raw in [0, 1, 1 << 32, u64::MAX] {
+            for (i, &byte) in data.iter().enumerate() {
+                let args = [Scalar(raw), Offset(i as u64)];
+                check(&data, &args, 10, Ok(raw ^ u64::from(byte)), &data);
+                check(&data, &args, 9, Err("out of fuel"), &data);
+            }
+        }
+        check(&data, &[], 10, Err("argument count"), &data);
+        check(
+            &data,
+            &[Scalar(1), Null],
+            7,
+            Err("invalid allocation"),
+            &data,
+        );
+        check(
+            &data,
+            &[Scalar(1), Offset(3)],
+            7,
+            Err("out of bounds"),
+            &data,
+        );
+        check(
+            &data,
+            &[Scalar(1), Offset(4)],
+            3,
+            Err("region offset"),
+            &data,
+        );
+        check(&data, &[Scalar(1), Offset(4)], 2, Err("out of fuel"), &data);
+    });
+}
+
+#[test]
+fn view_reads_both_offsets_in_the_original_region() {
+    let ir = r#"
+define i8 @probe(ptr %a, ptr %b) {
+  %x = load i8, ptr %a
+  %y = load i8, ptr %b
+  %z = sub i8 %x, %y
+  ret i8 %z
+}
+"#;
+    exercise::<false>("read-pair", ir, |check| {
+        let data = [3, 253, 90];
+        for (i, &x) in data.iter().enumerate() {
+            for (j, &y) in data.iter().enumerate() {
+                let args = [Offset(i as u64), Offset(j as u64)];
+                check(&data, &args, 10, Ok(x.wrapping_sub(y).into()), &data);
+            }
+        }
+        check(
+            &data,
+            &[Null, Offset(2)],
+            10,
+            Err("invalid allocation"),
+            &data,
+        );
+        check(
+            &data,
+            &[Offset(3), Offset(2)],
+            10,
+            Err("out of bounds"),
+            &data,
+        );
+        check(
+            &data,
+            &[Scalar((1u64 << 32) + 2), Offset(0)],
+            10,
+            Ok(87),
+            &data,
+        );
+    });
+}

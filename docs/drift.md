@@ -10,7 +10,9 @@ files. It writes diagnostics to the job log and does not modify the inventory.
    Exclude internal user instructions. Map `AtomicCmpXchg` to `cmpxchg` and
    `VAArg` to `va_arg`. A digest mismatch, malformed input or inventory
    mismatch fails the job. The Rust contract test checks support examples.
-2. Resolve upstream main once. Read both the instruction list and the version
+2. Resolve upstream main once via `git ls-remote --refs` over HTTPS.
+   A shared runner exhausted the anonymous REST quota during an earlier
+   check. The Git query avoids this dependency and requires no API token. Read both the instruction list and the version
    variables from that commit. Report added and removed definition names,
    ignoring renumbering. New names generate a warning. A maintainer must
    check the assembly grammar and semantics before adjusting support.

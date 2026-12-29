@@ -65,20 +65,6 @@ case ${LZ4_VECTORIZE:-0} in
     *) echo "LZ4_VECTORIZE must be 0 or 1" >&2; exit 2 ;;
 esac
 "$CLANG" -O"${LZ4_OPT:-s}" "${flags[@]}" -S -emit-llvm lz4.c -o module.ll
-cat >> module.ll <<'IR'
-define i32 @compress_block(ptr %p, i32 %n) {
-  %src = getelementptr i8, ptr %p, i64 64
-  %dst = getelementptr i8, ptr %p, i64 4160
-  %r = call i32 @LZ4_compress_default(ptr %src, ptr %dst, i32 %n, i32 8192)
-  ret i32 %r
-}
-define i32 @decode_block(ptr %p, i32 %m) {
-  %src = getelementptr i8, ptr %p, i64 4160
-  %dst = getelementptr i8, ptr %p, i64 12352
-  %r = call i32 @LZ4_decompress_safe(ptr %src, ptr %dst, i32 %m, i32 4096)
-  ret i32 %r
-}
-IR
 "$remelt" check module.ll
 "$remelt" emit module.ll -o whole.rs
 case ${1:-} in
@@ -95,26 +81,28 @@ fn main() {
     remelt::opt::fold(&mut module);
     exercise(&module);
 }
+use remelt::interpreter::RegionArg;
 fn exercise(module: &remelt::Module) {
     compare(|name, buf, args, fuel| {
-        remelt::interpreter::run_with_buffer(module, name, buf, args, fuel)
+        remelt::interpreter::run_with_region(module, name, buf, args, fuel)
     });
 }
 RS
         ;;
     "")
         "${LLVM_OPT:-opt}" -S -passes=internalize,globaldce \
-            -internalize-public-api-list=compress_block,decode_block module.ll -o reachable.ll
+            -internalize-public-api-list=LZ4_compress_default,LZ4_decompress_safe module.ll -o reachable.ll
         "$remelt" emit reachable.ll -o generated.rs
         ;;
     *) echo "Use --whole, --interpret or no arguments" >&2; exit 2 ;;
 esac
 if [[ ${1:-} != --interpret ]]; then
-    echo 'fn main() { compare(run_with_buffer); }' >> generated.rs
+    echo 'fn main() { compare(run_with_region); }' >> generated.rs
 fi
 cat >> generated.rs <<'RS'
-fn compare(run_with_buffer: impl Fn(&str,&mut [u8],&[u64],u64)->Result<u64,String>) {
+fn compare(run_with_region: impl Fn(&str,&mut [u8],&[RegionArg],u64)->Result<u64,String>) {
     use std::io::{BufRead, Read};
+    use RegionArg::{Offset, Scalar};
     let mut input = std::io::BufReader::new(std::fs::File::open("answers").unwrap());
     let mut count = 0;
     loop {
@@ -129,11 +117,17 @@ fn compare(run_with_buffer: impl Fn(&str,&mut [u8],&[u64],u64)->Result<u64,Strin
         input.read_exact(&mut packed).unwrap();
         let mut data = vec![0xa5;16448];
         data[64..64+n].copy_from_slice(&src);
-        let c = run_with_buffer("compress_block", &mut data, &[n as u64], 10_000_000);
+        let c = run_with_region(
+            "LZ4_compress_default", &mut data,
+            &[Offset(64), Offset(4160), Scalar(n as u64), Scalar(8192)], 10_000_000,
+        );
         assert_eq!(c, Ok(m as u64), "compression case {count}, {n} bytes");
         assert_eq!(&data[4160..4160+m], &packed, "packed case {count}");
         assert_eq!(&data[64..64+n], &src);
-        let d = run_with_buffer("decode_block", &mut data, &[m as u64], 10_000_000);
+        let d = run_with_region(
+            "LZ4_decompress_safe", &mut data,
+            &[Offset(4160), Offset(12352), Scalar(m as u64), Scalar(4096)], 10_000_000,
+        );
         assert_eq!(d, Ok(n as u64), "decode case {count}, {n} bytes");
         assert_eq!(&data[12352..12352+n], &src, "output case {count}");
         count+=1;

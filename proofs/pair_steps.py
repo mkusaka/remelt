@@ -56,8 +56,13 @@ def emit(compiler):
 def blocks(source):
     prefix, loop = source.split(LOOP)
     runtime = (ROOT / "src/runtime.rs").read_text().split("#[cfg(test)]")[0]
+    head = runtime.split("pub(crate) struct Machine", 1)[0]
+    helpers = runtime[runtime.index("pub(crate) fn mask("):]
+    index = (ROOT / "src/leaf_index.rs").read_text()
+    leaf = (ROOT / "src/leaf.rs").read_text()
     anchors = [
-        ROUTE, runtime,
+        ROUTE, head + "const STACK_SLOTS: usize = 3;\n" + index + leaf + helpers,
+        "regs: [u64; 25],", "regs: [0; 25],",
         'fn direct(name:&str,args:&[u64],fuel:&mut u64)->Option<Trap<u64>>{match name {\n_=>None,}}',
         'fn install(m: &mut Machine) -> Trap<()> {\nOk(())}',
         'pc: (id, 0, 0),',

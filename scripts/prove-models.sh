@@ -17,6 +17,7 @@ python3 proofs/optimize.py > "$work/optimize.rs"
 python3 proofs/recursive.py > "$work/recursive.rs"
 python3 proofs/labels.py > "$work/labels.rs"
 python3 proofs/variadic.py > "$work/variadic.rs"
+python3 proofs/leaf.py > "$work/leaf.rs"
 python3 proofs/position.py > "$work/position.rs"
 for model in "$work"/*.rs proofs/*.rs; do
     if [[ "$model" == proofs/atomic.rs || "$model" == proofs/intrinsics.rs ]]; then continue; fi

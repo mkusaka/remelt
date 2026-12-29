@@ -32,3 +32,12 @@ Together the eight emitted modules passed 860 record replays. The
 optimized builds use dynamic indexing of token records. These numbers
 refer to the parser invocations in the upstream suite, including repeated
 calls on partial input, and do not count distinct JSON documents.
+
+## Direct C calls
+
+Run `bash scripts/compat-jsmn-abi.sh` to replay the same native fixtures
+through the [generated C interface](compat-jsmn-abi.md). This second
+regression compiles `jsmn.h` directly and calls `remelt_region_call_jsmn_parse`
+with offsets for the parser, JSON input and tokens. Count-only calls use
+the null sentinel. Both default and optimized Remelt builds run at each
+Clang level.

@@ -45,7 +45,7 @@ models = {name for name in sources if name.startswith("proofs/") and name.endswi
 models.remove("proofs/atomic.rs")
 models.remove("proofs/intrinsics.rs")
 tracked = {s["source"] for s in inventory["suites"] if s["tool"].startswith("Verus")}
-if tracked != models | {"proofs/pack.py", "proofs/runtime.py", "proofs/limits.py", "proofs/dispatch.py", "proofs/address.py", "proofs/locate.py", "proofs/global.py", "proofs/parser.py", "proofs/optimize.py", "proofs/recursive.py", "proofs/labels.py", "proofs/variadic.py", "proofs/position.py"}:
+if tracked != models | {"proofs/pack.py", "proofs/runtime.py", "proofs/limits.py", "proofs/dispatch.py", "proofs/address.py", "proofs/locate.py", "proofs/global.py", "proofs/parser.py", "proofs/optimize.py", "proofs/recursive.py", "proofs/labels.py", "proofs/variadic.py", "proofs/position.py", "proofs/leaf.py"}:
     raise SystemExit("missing or extraneous Verus proof source")
 entries = {s["source"]: s for s in inventory["suites"]}
 if len(entries) != len(inventory["suites"]):

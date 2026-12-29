@@ -2,7 +2,7 @@
 
 import argparse
 import hashlib
-import json
+import subprocess
 from pathlib import Path
 import re
 from urllib.request import urlopen
@@ -83,8 +83,14 @@ def main():
     if root:
         sha = (root / "main").read_text(encoding="ascii").strip()
     else:
-        ref = download(f"https://api.github.com/repos/{REPO}/git/ref/heads/main")
-        sha = json.loads(ref)["object"]["sha"]
+        ref = subprocess.run(
+            ["git", "ls-remote", "--exit-code", "--refs",
+             f"https://github.com/{REPO}.git", "refs/heads/main"],
+            check=True, capture_output=True, text=True, timeout=45,
+        ).stdout
+        sha, _, branch = ref.rstrip("\n").partition("\t")
+        if branch != "refs/heads/main":
+            raise ValueError("expected one upstream main ref")
     if not re.fullmatch("[0-9a-f]{40}", sha):
         raise ValueError("expected upstream commit SHA")
     current = definitions(read(sha, DEFS))

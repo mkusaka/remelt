@@ -126,6 +126,10 @@ define i16 @peek(ptr %buf, ptr %p) {
   %val = load i16, ptr %p, align 1
   ret i16 %val
 }
+define ptr @after(ptr %p, ptr %result) {
+  %val = load i16, ptr %p, align 1
+  ret ptr %result
+}
 IR
 "$compiler" emit borrowed.ll -o borrowed.rs
 cat >> borrowed.rs <<'RS'
@@ -137,6 +141,26 @@ fn borrowed_word_checks_address_and_budget() {
     let ptr: u64 = kani::any();
     let fuel: u64 = kani::any();
     let result = direct_buffer("peek", &bytes, &[ptr], fuel).unwrap();
+    let args = [RegionArg::Offset(0), RegionArg::Scalar(ptr)];
+    assert_eq!(direct_region::<false>("peek", &bytes, &args, fuel), Some(result));
+    let ret: u64 = kani::any();
+    let args = [RegionArg::Scalar(ptr), RegionArg::Scalar(ret)];
+    let returned = direct_region::<true>("after", &bytes, &args, fuel).unwrap();
+    // The first word supplies the load address. Check a returned pointer
+    // after executing the load but before charging the three output bytes.
+    if fuel < 5 {
+        assert_eq!(returned, Err("out of fuel"));
+    } else if ptr >> 32 != 1 {
+        assert_eq!(returned, Err("invalid allocation"));
+    } else if ptr as u32 > 1 {
+        assert_eq!(returned, Err("out of bounds"));
+    } else if ret != 0 && (ret >> 32 != 1 || ret as u32 > 3) {
+        assert_eq!(returned, Err("region result"));
+    } else if fuel < 8 {
+        assert_eq!(returned, Err("out of fuel"));
+    } else {
+        assert_eq!(returned, Ok(if ret == 0 { u64::MAX } else { ret as u32 as u64 }));
+    }
     assert_eq!(buffer_0(&bytes, &[ptr], fuel), result);
     let id = ptr >> 32;
     let off = ptr as u32;

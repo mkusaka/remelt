@@ -95,3 +95,20 @@ The [translation checks](pair-proof.md) compare complete emitted functions
 from unedited Clang output over every byte pair. See the [verification
 contract](formal-verification.md) for the exact harnesses, including which
 properties are bounded, conditional or limited to one input module.
+
+### Production validation beyond the initial candidate
+
+The direct region API replaces the hand-written IR adapters for
+[LZ4](lz4-roundtrip.md). It also exercises [jsmn](compat-jsmn-abi.md)
+from a C consumer with null token pointers. Other direct checks cover
+[overlapping moves](c-abi.md), [vectorized copies](vectors.md), and
+[read-only comparisons](region-performance.md). The read-only path
+avoids duplicating the full input. General writes retain transactional
+staging. [Inline storage](leaf.md) specializes small leaf frames while
+keeping guest allocation and lifetime checks.
+
+The local development run passed 185 nextest cases. One timing-only
+benchmark was excluded. The [proof manifest](proofs.json) enumerates
+the required checks. A separate dispatcher job must pass in addition
+to those checks. Hosted validation requires all 16 jobs on the exact
+revision. Results from older candidates are historical evidence only.

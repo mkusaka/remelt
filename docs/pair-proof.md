@@ -48,16 +48,14 @@ among 534 checks for `pair_clang_translation`, with 12 unreachable.
 
 ## Dedicated dispatcher check
 
-A separate local experiment attempted to model-check the full -O0
-if/else dispatch, including three unpromoted allocations and their
-deallocation. Unwind 4 was insufficient for the name comparison in
-memcmp. CBMC exhausted local memory at bounds 5 and 8. Neither experiment
-is counted as a successful symbolic check. The checked-in script compares
-this path exhaustively at fixed fuel under native execution and both
-Remelt engines. Its Kani harness covers the three scalar translations
-identified above.
+The earlier general-storage version exhausted local memory while
+model-checking the -O0 if/else dispatcher at bounds 5 and 8. A bound
+of 4 was insufficient for the name comparison. The dispatcher now
+selects [inline storage](leaf.md) for this module. It still executes
+all three explicit allocations, byte reads and writes, both control
+flow alternatives and the final restore.
 
-Run `bash scripts/experiment-pair.sh` on a larger runner for the mandatory
+Run `bash scripts/experiment-pair.sh` for the mandatory
 unwind-5 check. It extracts the exact C source from the regular script,
 builds the explicit branch at -O0 and requires three guest byte slots.
 The script invokes Kani on the complete plain module with no replacement
@@ -100,7 +98,7 @@ contract for allocation, access, fuel charging and restoration. Matching
 the embedded runtime against the repository source detects drift in the
 emission. The checker does not symbolically execute the Rust allocator,
 prove the parser for arbitrary C or replace the separate full-machine
-experiment.
+check.
 
 In a local cross-check, the original dispatcher and a temporary acyclic
 schedule retaining the actual machine both matched the independent

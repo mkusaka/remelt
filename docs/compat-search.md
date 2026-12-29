@@ -49,8 +49,10 @@ The optimized search wrappers qualify at `-O2`. Unoptimized stack
 allocations and the string span's writable bit set retain the full machine.
 
 [The adapter](../src/borrowed.rs) checks the argument limit, input fuel
-and guest memory limit before the function checks its arity. The first
-guest argument remains the virtual token `1 << 32`. Every load checks that
+and guest memory limit before the function checks its arity. For the legacy
+buffer API the first argument remains the virtual token `1 << 32`.
+[Region calls](region-performance.md) use the same kernels with an
+explicit first word. Every load checks that
 the pointer names this allocation before validating the offset and width.
 A different high word, including a global ID, returns `invalid allocation`.
 A valid ID with an invalid range returns `out of bounds`. Each load reads
@@ -68,7 +70,11 @@ analysis. The generated Kani harness in
 [`scripts/prove-generated.sh`](../scripts/prove-generated.sh) checks an
 actual i16 entry on an arbitrary three-byte array, u64 token and u64 budget.
 It covers both valid offsets, incorrect IDs, invalid ranges, charge
-precedence and agreement of the fixed and dynamic entries. [The regression](../tests/generated.rs) compares the view
+precedence and agreement of the fixed, dynamic and region entries.
+A second emitted function loads through the first word, then returns
+an independently chosen pointer. Kani checks that the result belongs
+to the input allocation or is null, including when fuel would run out
+during the final transfer. [The regression](../tests/generated.rs) compares the view
 against the full machine for all five integer memory widths and tests
 fallback for a function with a store.
 

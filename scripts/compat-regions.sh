@@ -2,6 +2,7 @@
 # Exercise three unchanged musl translation units through one generated archive.
 set -euo pipefail
 umask 077
+script_dir=$(cd "$(dirname "$0")" && pwd)
 if [[ -n ${REMELT:-} ]]; then
     compiler=$(realpath "$REMELT")
 else
@@ -131,5 +132,29 @@ for level in 0 2; do
         strncmp.o memcmp.o memmove.o package/libremelt.a -pthread -ldl -lm -o consumer
     readelf -p .comment consumer | grep -q 'mold '
     ./consumer
+    if [[ ${1:-} == --bench && $level == 2 ]]; then
+        clang -std=c11 -O2 -Wall -Wextra -Werror -fuse-ld=mold -Ipackage "$script_dir/bench-region.c" \
+            strncmp.o memcmp.o memmove.o package/libremelt.a -pthread -ldl -lm -o bench
+        for _ in 1 2 3; do ./bench; done > samples
+        python3 - <<'PYTHON'
+from collections import defaultdict
+from statistics import median
+
+samples = defaultdict(list)
+with open("samples", encoding="ascii") as source:
+    for row in source:
+        n, size, mode, value = row.split()
+        samples[int(n), int(size), int(mode)].append(float(value))
+print("Median thread CPU ns/call (21 samples)")
+for n, size in ((64, 128), (64, 4096), (1024, 2048)):
+    rows = [samples[n, size, mode] for mode in range(9)]
+    if any(len(row) != 21 for row in rows):
+        raise SystemExit("incomplete region timings")
+    print(f"{n} bytes, {size}-byte region, whole host in+out {median(rows[8]):.2f}")
+    for i, name in enumerate(("memcmp", "strncmp", "disjoint memmove", "overlapping memmove")):
+        native, guest = map(median, rows[2*i:2*i+2])
+        print(f"{name}: native {native:.2f}, region {guest:.2f}")
+PYTHON
+    fi
     rm -rf package
 done

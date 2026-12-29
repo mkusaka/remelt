@@ -152,18 +152,28 @@ pub(super) fn emit(out: &mut String, module: &Module) -> Result<Backend, String>
     let complete = !borrowed && !items.is_empty() && items.len() == module.functions.len();
     if borrowed {
         out.push_str(include_str!("borrowed.rs"));
-        out.push_str("fn direct_buffer(name:&str,bytes:&[u8],args:&[u64],fuel:u64)->Option<Trap<u64>>{match name {\n");
-        for (id, f, plan) in &items {
-            if plan.borrowed {
-                writeln!(
-                    out,
-                    "{:?}=>Some(view_call(bytes,args,fuel,view{id})),",
-                    f.name
-                )
-                .unwrap();
+        for (signature, call) in [
+            (
+                "direct_buffer(name:&str,bytes:&[u8],args:&[u64]",
+                "view_call",
+            ),
+            (
+                "direct_region<const POINTER:bool>(name:&str,bytes:&[u8],args:&[RegionArg]",
+                "view_region::<POINTER>",
+            ),
+        ] {
+            writeln!(
+                out,
+                "fn {signature},fuel:u64)->Option<Trap<u64>>{{match name {{"
+            )
+            .unwrap();
+            for (id, f, plan) in &items {
+                if plan.borrowed {
+                    writeln!(out, "{:?}=>Some({call}(bytes,args,fuel,view{id})),", f.name).unwrap();
+                }
             }
+            out.push_str("_=>None,}}\n");
         }
-        out.push_str("_=>None,}}\n");
     }
     for (id, f, plan) in items {
         if plan.borrowed {
@@ -173,7 +183,7 @@ pub(super) fn emit(out: &mut String, module: &Module) -> Result<Backend, String>
             if f.blocks.len() <= 16 && f.blocks.iter().map(Vec::len).sum::<usize>() <= 96 {
                 out.push_str("#[inline(always)]\n");
             }
-            writeln!(out,"fn view{id}(bytes:&[u8],args:&[u64],fuel:&mut u64)->Trap<u64>{{if args.len()!={}{{return Err(\"argument count\")}} let mut r=[0u64;{}];r[0]=1u64<<32;",f.args.len()-1,f.regs).unwrap();
+            writeln!(out,"fn view{id}(bytes:&[u8],first:u64,args:&[u64],fuel:&mut u64)->Trap<u64>{{if args.len()!={}{{return Err(\"argument count\")}} let mut r=[0u64;{}];r[0]=first;",f.args.len()-1,f.regs).unwrap();
         } else {
             super::entry_header(out, id, f);
             writeln!(

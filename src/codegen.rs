@@ -6,6 +6,46 @@ use std::fmt::Write;
 
 const SOURCE_LIMIT: usize = 32 * 1024 * 1024;
 
+// A leaf can visit its entry at most once. Every allocation is in that
+// entry, so its live IDs form a dense interval above a possible host buffer.
+fn leaf_layout(module: &Module) -> Option<(usize, usize)> {
+    use Inst::*;
+    if !module.globals.is_empty() || !module.writable.is_empty() {
+        return None;
+    }
+    let mut slots = 0;
+    let mut regs = 0;
+    for f in &module.functions {
+        if f.variadic || f.regs > 128 {
+            return None;
+        }
+        regs = regs.max(f.regs);
+        let mut count = 0;
+        for (index, block) in f.blocks.iter().enumerate() {
+            for op in block {
+                match op {
+                    Alloca(_, n) if index == 0 && *n <= 8 => count += 1,
+                    Alloca(..)
+                    | Br(0)
+                    | Cond(_, 0, _)
+                    | Cond(_, _, 0)
+                    | Call(..)
+                    | Indirect(..)
+                    | Malloc(..)
+                    | Realloc(..)
+                    | Calloc(..)
+                    | Free(..)
+                    | Copy(..)
+                    | Fill(..) => return None,
+                    _ => {}
+                }
+            }
+        }
+        slots = slots.max(count);
+    }
+    (1..=8).contains(&slots).then_some((slots, regs))
+}
+
 fn expr(v: Val) -> String {
     match v {
         Val::Poison => unreachable!("frontend must lower poison"),
@@ -61,7 +101,9 @@ const EXECUTE: &str = r#"    with_buffer(bytes,args,fuel,|m,all|{
 }
 
 fn call_region<const POINTER:bool>(name:&str, bytes:&mut [u8], args:&[RegionArg], fuel:u64)->Result<u64,String>{
-    let size = bytes.len() as u64;
+"#;
+
+const REGION_EXECUTE: &str = r#"    let size = bytes.len() as u64;
     with_buffer(bytes, &[], fuel, |m, base| {
         let value = region_words(args, base[0], size, |words| execute(name, words, m))?;
         if POINTER {region_result(value, base[0], size)} else {Ok(value)}
@@ -254,8 +296,29 @@ pub fn run_with_buffer_at<const POS: usize>(_: &str, _: &mut [u8], _: &[u64], _:
         s.push_str(PURE_DAG_API);
         return finish_pure(s, runtime);
     }
-    s.push_str(runtime);
-    s.push_str(include_str!("buffer.rs"));
+    let leaf = leaf_layout(module);
+    if let Some((slots, _)) = leaf {
+        let (prefix, _) = runtime
+            .split_once("pub(crate) struct Machine")
+            .ok_or("missing runtime section")?;
+        let offset = runtime
+            .find("pub(crate) fn mask(")
+            .ok_or("missing runtime section")?;
+        s.push_str(prefix);
+        writeln!(s, "const STACK_SLOTS: usize = {slots};").unwrap();
+        s.push_str(include_str!("leaf_index.rs"));
+        s.push_str(include_str!("leaf.rs"));
+        s.push_str(&runtime[offset..]);
+        let (begin, end) = include_str!("buffer.rs")
+            .split_once("machine.alloc(size)?")
+            .ok_or("missing buffer allocation")?;
+        s.push_str(begin);
+        s.push_str("machine.alloc_buffer(size)?");
+        s.push_str(end);
+    } else {
+        s.push_str(runtime);
+        s.push_str(include_str!("buffer.rs"));
+    }
     s.push_str(include_str!("session.rs"));
     s.push_str(
         r#"
@@ -295,11 +358,23 @@ impl Default for Instance { fn default()->Self { Self::new() } }
     if !module.globals.is_empty() || !module.writable.is_empty() {
         s.push_str("fn direct(_: &str,_: &[u64],_: &mut u64) -> Option<Trap<u64>> {None}\n");
     }
-    s.push_str(PRELUDE);
+    if let Some((_, regs)) = leaf {
+        s.push_str(
+            &PRELUDE
+                .replace("regs: Vec<u64>,", &format!("regs: [u64; {regs}],"))
+                .replace("regs: vec![0; count],", &format!("regs: [0; {regs}],")),
+        );
+    } else {
+        s.push_str(PRELUDE);
+    }
     if matches!(backend, dag::Backend::WithViews) {
         s.push_str("    if POS == 0 { if let Some(value)=direct_buffer(name,bytes,args,fuel){return value.map_err(String::from)} }\n");
     }
     s.push_str(EXECUTE);
+    if matches!(backend, dag::Backend::WithViews) {
+        s.push_str("    if let Some(value)=direct_region::<POINTER>(name,bytes,args,fuel){return value.map_err(String::from)}\n");
+    }
+    s.push_str(REGION_EXECUTE);
     for (id, f) in module.functions.iter().enumerate() {
         if f.regs > 65536 || f.regs < f.args.len() {
             return Err("invalid register count".into());

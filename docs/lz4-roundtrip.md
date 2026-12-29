@@ -10,16 +10,17 @@ The native oracle compiles the complete C file at -O2. It compresses each
 input with `LZ4_compress_default`, decompresses with `LZ4_decompress_safe` and
 checks the length and bytes before writing the fixture. The translated
 build uses -Os with `-fno-vectorize -fno-slp-vectorize`. Set `LZ4_VECTORIZE=1` to
-use Clang’s ordinary -Os vectorization settings. Two small IR entry points appended
-to the original module split the guest buffer into source, compressed and
-decoded regions. Remelt checks and emits the complete 56-function module.
+use Clang’s ordinary -Os vectorization settings. The guest calls take byte offsets
+for the source, compressed and decoded regions. Remelt checks and emits
+the complete Clang module without appending any IR. The earlier measurements
+below used two extra IR adapters.
 
 By default, the script then runs LLVM `opt` with `internalize,globaldce`
-to retain the two wrappers and their three reachable LZ4 functions.
+to retain the two public entry points and their transitive dependencies.
 Set `LLVM_OPT=opt-19` for a versioned executable name. Pass `--whole` to compile
 the original emission instead. The script compiles the selected Rust
 source with warnings denied and runs it through
-`run_with_buffer` with a separate fuel budget for each call.
+`run_with_region` with a separate fuel budget for each call.
 
 The fixture combines 19 lengths from zero to 4,096 bytes with constant,
 periodic and deterministic pseudorandom data. The checks compare exact
@@ -71,7 +72,7 @@ the large generated Rust translation unit. For compiled comparisons use
 upstream files for offline checks.
 
 ```sh
-for level in 0 1; do
+for level in 0 1 2 3 s z; do
     LZ4_VECTORIZE=1 LZ4_OPT="$level" bash scripts/compat-lz4-roundtrip.sh --interpret
 done
 ```
@@ -84,3 +85,13 @@ does not grow the native stack with graph depth. Regression tests run
 a 4,096-block chain with exact and insufficient fuel, accept sixteen
 such functions at the module boundary and reject one more body line.
 The scalar fast path retains its own narrower eligibility limits.
+
+## Direct calls on unchanged Clang modules
+
+With Clang 19.1.7, the vectorization defaults and the direct region API,
+all six optimization levels matched 57 native round trips both before and
+after Remelt optimization (684 comparisons). The modules contained 69,
+53, 53, 52, 54 and 55 functions respectively. The -Os whole-module Rust
+binary also matched all 57 cases. The native compressed lengths and bytes
+are checked before decompression, so mutually cancelling errors in the
+encoder and decoder would still fail the test.

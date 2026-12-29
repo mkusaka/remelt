@@ -294,6 +294,9 @@ The region represents one allocation. The caller remains responsible
 for lengths, object layout and non-aliasing promises
 made by the original C function. As with buffer calls, budget
 two fuel units per byte of the whole region plus guest execution.
+[Read-only region calls](region-performance.md) can skip the physical
+copies while retaining both charges. Use `bash scripts/compat-regions.sh --bench`
+to time comparisons, writes and C staging transfers separately.
 
 The [upstream regression](../scripts/compat-regions.sh) links three
 unmodified musl translation units, `memcmp.c`, `strncmp.c` and `memmove.c`, at

@@ -245,7 +245,7 @@
         },
         {
           "name": "borrowed_word_checks_address_and_budget",
-          "scope": "Generated i16 little-endian borrowed load on three arbitrary bytes, arbitrary u64 pointer and fuel. Check ID, offset, input, block and output charges.",
+          "scope": "Generated i16 little-endian borrowed load on three arbitrary bytes, arbitrary u64 pointer, checked pointer result and fuel. Check ID, null, offset, both scalar positions, input, block and output charges.",
           "unwind": 24
         }
       ]
@@ -271,6 +271,18 @@
           "name": "recursive_call_boundary",
           "scope": "Extracted recursive dispatch and fuel path for one self-call at depth 62. Arbitrary u64 budget. Fuel trap below four units, depth trap otherwise.",
           "unwind": 14
+        }
+      ]
+    },
+    {
+      "tool": "Kani 0.69.0",
+      "kind": "bounded_model_check",
+      "source": "scripts/prove-leaf.sh",
+      "properties": [
+        {
+          "name": "inline_allocation_lifetime",
+          "scope": "Two one-byte leaf slots, arbitrary byte values and every u64 load token. Check full capacity rejection, fresh and stale IDs, uninitialized storage and independent writes after frame restoration.",
+          "unwind": 4
         }
       ]
     },
@@ -346,6 +358,20 @@
           "unwind": 16,
           "runs": 2
         }
+      ]
+    },
+    {
+      "tool": "Verus 0.2026.12.27.fb52791",
+      "kind": "extracted_expression_and_model",
+      "source": "proofs/leaf.py",
+      "contract": "docs/proof-memory.md",
+      "verified_obligations": 5,
+      "functions": [
+        "leaf_index",
+        "fresh",
+        "restored",
+        "buffer_disjoint",
+        "admission"
       ]
     },
     {
@@ -814,13 +840,13 @@
     "src/abi_signatures.rs": "2236f43beae2709994d641ee9db6d2aa31d85436e094bf7f225a20d0ae586a6a",
     "src/aggregate.rs": "edb936248bff018b7fee46a5d4074c4ddc4ba897b8b1bd9c8e6ef9142ada8933",
     "src/atomic.rs": "d7144bd7798e7d3f0ecff4a8c77a477bd21f7edb71141b8372db199c6e69abf1",
-    "src/borrowed.rs": "0a672597d48b4f44cf15855fb4885c63ac8fd0572bfc49fce2746e7407245a1a",
+    "src/borrowed.rs": "2be454230481ca707b6722129dc6c5654334c8ace34fcf268f45e8087af98f4b",
     "src/buffer.rs": "9ed9c8461339929ed867416e1b8c02cd0d0251ac60c03c0109e37750c70e4943",
     "src/buffer_position.rs": "0a67260cb596576a8c8f868d5ef511edee50c7b23bdb62b93dc7bc4a491dbbdc",
     "src/cleanup.rs": "06e4b1b32bf64cb1c8d35f5510097fdc0bee1570ba9c1583618290fee7f60e0b",
-    "src/codegen.rs": "8c74f986a692320e72e67ab046c8bc1396b02bafe95c97c0339f17b2070c8946",
+    "src/codegen.rs": "d4d55b52c495b6ff8e48e91ce2b2a845bda780cf8b2c58d674446f683a07ee88",
     "src/counted.rs": "f8692dabbfdad1661ecc8910fed00d724b23c323221c82aed2aec5faa9c77135",
-    "src/dag.rs": "6026de6f64aae34fd54d498d6791cf2d06593bc57aea445d052fe1cc65844e39",
+    "src/dag.rs": "c282ae082a84528b128085c7133effe7bb557e2975211f27cdeb42d18a0ba772",
     "src/dominance.rs": "db12e57a2764e8913b2a93f3d9afe5ea130974900fdcb799588932ebdbaa735c",
     "src/driver/abi.rs": "107b1aaeeb80a2472e1e54c75c397d4191d307d8995c52e4651d43474d98287c",
     "src/driver/abi_atomic.rs": "4f382f929b5abcd3fa4eee84cccd1fb825bae6e762ca947039330e366421c23b",
@@ -834,6 +860,8 @@
     "src/heap_tests.rs": "cef7c6788bb03d966dee506caf7724192d266dba96abe6880f0d41ab74b2c2e9",
     "src/interpreter.rs": "637a003f7587e716e3983154cfaf83c3fd151426c922a2da6e02746c96c2f05b",
     "src/intrinsics.rs": "205748a545414a820a10383bbd2a9e82decd57c9f447a66ed42bffd7c6a3ed0f",
+    "src/leaf.rs": "2cad0408a967457593766f1f9287d5ff02192b4200bab0fde6d70f3de8d85c65",
+    "src/leaf_index.rs": "cd5e7419be53feab3faaa04c19746aa83d91d938c261458a287733524e8d4d90",
     "src/lib.rs": "9401f126b3064d6a8b0af18c89999a4540ecf432a7c2a555fbda1b3c97226dde",
     "src/libc.rs": "e024adbf2d99b7dd87f5e885868d81f4dc9a922c11264c431ce6ee0de75728ff",
     "src/main.rs": "8fba2e60669c306e27049f1a2e76588ead7f9e7d8a49b98333b8ee232894ad64",
@@ -877,11 +905,12 @@
     "proofs/float.py": "59d839940e316191f597f8cea737092f04117319410251ae55a40a1cb50f7141",
     "proofs/global.py": "79c1a1e3a35d853f203b38b4481d623a89238267c6f0b16d8a07325c2f0eac68",
     "proofs/labels.py": "b4316d9c2b9216680689410b3d76d3b85c21fcaadc133f06765b92aab3945f22",
+    "proofs/leaf.py": "c07031c54c3cefe483c8616d09c927509aaf4611c626ab0f5ffc7fdb60785f0d",
     "proofs/limits.py": "03eb220ee3ad7b9945482aab446a7f958216a1b6c786c6de0bb81304eecb3b62",
     "proofs/locate.py": "647cd0c29f6adcc5e5172aa218eccf1b765d3b2ce26c15353839aea35b058a75",
     "proofs/optimize.py": "b8c21c505ed69bb4d31f2af177df0f0244a128a67cc2e18ab8551eea5b53f6f0",
     "proofs/pack.py": "ed4428e37051f4122a3f604abfd4afa877c0847ec9e050924b03bcc98960c01c",
-    "proofs/pair_steps.py": "9ca19c2fbc0695f5112423e1a4933907facb0610fe838d2c3c55c763d4528d5e",
+    "proofs/pair_steps.py": "dca2c3be94fd52edc4518e6fa7081d99b6c762ec6301dc7e1bbdd99684015319",
     "proofs/parser.py": "ad03e7d6d70b506a0d955bfb4a4b8dd12bbb098a6c1dbf46d05ddfd2529c1a27",
     "proofs/position.py": "5a0453ceadfc4a3db14f59d00e994842ab123625a600a06f987c19ded6172d64",
     "proofs/recursive.py": "7aeeee43a35359a7882f6843e5733585eb8e28d3fc27da52405903a95ce20022",
@@ -898,11 +927,12 @@
     "scripts/prove-c-pair.sh": "8bb824f5a96f3c0746da8ccaa536fb3028276b83d9af7a4fb050afbbb6be955c",
     "scripts/prove-commit.sh": "cde496dd28bfcab7d081d6fc91789e7d973f331776d3de5a059247617aff4b32",
     "scripts/prove-fields.sh": "70e4b053d714c9370d6ec463518b43ec9b27b06260bbae6a7085a9b200a48c3d",
-    "scripts/prove-generated.sh": "ffe7bbe28a78c82bf2900ff5e34fd3087e65fb15b30de37c295b966f506047f1",
+    "scripts/prove-generated.sh": "ded4ee24ea4600bc2848ffd08d9a0dc4e3b733fc98515f8cdd2e55b6edf23f3a",
     "scripts/prove-instance.sh": "fc9863e81c362d64baa3edd1118aa1527e84a2fa2ac67e428fe01f2bb0b3aaa5",
     "scripts/prove-interpreter.sh": "608bb527f291e670d1bd302fb2a3b65a2e2fa8d9f14039dbf3f3898fad5e091c",
     "scripts/prove-intrinsics.sh": "1e0ffc8fa794f2f11b0f6854bec4a311e36475594594eb26c91a1066450327c9",
-    "scripts/prove-models.sh": "31b563a4ce020dd7adcdb1b5b99964bde2d3a578ef3ab2e6bda7d738e94de35c",
+    "scripts/prove-leaf.sh": "b0731bd5e12a0757467d3684d4bc78b034e91e2e3f8fe727374a13c7eb969787",
+    "scripts/prove-models.sh": "d0f36686027042686192a7ae9877142f8edc922bc14f6b4501f2a9702dd1b8d2",
     "scripts/prove-parity-input.sh": "2c02abfd280278ea31464d3e58be0ce23a60e15e00c8375f441092916dd6efaf",
     "scripts/prove-parity.sh": "ad490148b4abd5b90b5f16a523fc1e59766aee2b432beaae66c074ad8b6a71c9",
     "scripts/prove-promotion.sh": "1b3c2d78e4fb5bb84cf3347b37b51bf6ee2189ae46685a90cf60d7f85f92435a",

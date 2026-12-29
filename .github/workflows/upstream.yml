@@ -42,16 +42,19 @@ jobs:
         run: bash scripts/compat-abi.sh
       - name: Compare extracted LZ4 sizing functions with native LZ4
         run: bash scripts/compat-lz4.sh
-      - name: Check whole LZ4 interpreter at O0 and O1
+      - name: Check unchanged LZ4 modules at six optimization levels
         run: |
-          LZ4_OPT=0 LZ4_VECTORIZE=1 bash scripts/compat-lz4-roundtrip.sh --interpret
-          LZ4_OPT=1 LZ4_VECTORIZE=1 bash scripts/compat-lz4-roundtrip.sh --interpret
+          for level in 0 1 2 3 s z; do
+            LZ4_OPT="$level" LZ4_VECTORIZE=1 bash scripts/compat-lz4-roundtrip.sh --interpret
+          done
       - name: Compare complete scalar LZ4 compression and decompression
         run: bash scripts/compat-lz4-roundtrip.sh --whole
       - name: Compare full LZ4 with Clang vectorization enabled
         run: LZ4_VECTORIZE=1 bash scripts/compat-lz4-roundtrip.sh --whole
       - name: Replay upstream jsmn parser tests with generated Rust
         run: bash scripts/compat-jsmn.sh
+      - name: Call the unmodified jsmn parser through its region API
+        run: bash scripts/compat-jsmn-abi.sh
       - name: Execute upstream stack VM bytecode against native C
         run: bash scripts/compat-stack-vm.sh
       - name: Compare Lua VM shifts

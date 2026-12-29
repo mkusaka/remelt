@@ -231,3 +231,28 @@ The proof checks conversion of individual arguments and results. The
 spill storage, memory effects, error precedence and rollback. Pointer
 arguments share one allocation, so C object boundaries and individual
 subrange lifetimes remain obligations of the caller.
+
+## Leaf frames with fixed local storage
+
+The [leaf proof](../proofs/leaf.py) reads the exact
+[index helper](../src/leaf_index.rs) used in generated Rust. Given at
+most eight live local slots and a valid allocation watermark, it proves
+that lookup succeeds exactly for the live interval and recovers the
+unique array index. Four arithmetic lemmas cover extending the interval,
+restoration followed by a new frame, separation of the optional input
+buffer and admission against the live byte budget. The optional buffer
+uses ID 1. Each new local allocation increments the watermark. Returning
+resets live depth without resetting that watermark.
+
+The model assumes entry allocas execute at most once and no intervening
+heap or global operation can create a gap. Those are eligibility checks
+in the emitter. The [full dispatcher check](pair-proof.md) separately
+executes the emitted slot implementation on a concrete Clang module.
+
+[The Kani lifetime harness](../scripts/prove-leaf.sh) builds a two-slot
+module and includes the actual generated allocator. It writes two
+symbolic bytes, checks a load at an arbitrary 64-bit word, restores the
+frame and allocates another byte. It requires the new slot to reject a
+read before initialization, both old IDs to be rejected and the new
+value to survive a write and read. The fixture uses the smallest
+nonempty guest width and an unwind bound of four.
