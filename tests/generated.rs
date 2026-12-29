@@ -787,3 +787,64 @@ assert_eq!(b.run("make",&[],100),Err("instance closed".into()));
     code.push('}');
     build_and_run(&code, "instances");
 }
+
+#[test]
+fn borrowed_reads_match_machine_including_errors_and_transfer_charges() {
+    let mut ir = String::new();
+    for width in [1, 8, 16, 32, 64] {
+        ir.push_str(&format!(
+            "define i{width} @read{width}(ptr %buf, i64 %offset) {{\n  %p = getelementptr i8, ptr %buf, i64 %offset\n  %v = load i{width}, ptr %p, align 1\n  ret i{width} %v\n}}\n"
+        ));
+    }
+    ir.push_str(
+        r#"
+define i8 @alias(ptr %buf, ptr %other) {
+  %v = load i8, ptr %other
+  ret i8 %v
+}
+define i8 @update(ptr %buf, i8 %x) {
+  %v = load i8, ptr %buf
+  store i8 %x, ptr %buf
+  ret i8 %v
+}
+"#,
+    );
+    let mut code = generate(&remelt::parser::parse(&ir).unwrap()).unwrap();
+    assert!(code.contains("fn view_load("));
+    code.push_str(
+        r#"
+fn main(){
+    let input = [0x13,0xc7,0x20,0xfa,0x8e,0x0,0x2e,0xd5,0x9a];
+    let mut data = input;
+    let mut check = |name:&str, args:&[u64], fuel:u64| {
+        let direct=direct_buffer(name,&data,args,fuel).expect("direct view");
+        let general=with_buffer(&mut data,args,fuel,|m,all| execute(name,all,m));
+        assert_eq!(direct,general,"{name} {args:?} {fuel}");
+        assert_eq!(run_with_buffer(name,&mut data,args,fuel),general.map_err(String::from));
+        assert_eq!(data,input);
+    };
+    for width in [1,8,16,32,64] {
+        let name=format!("read{width}");
+        for offset in [0,1,2,5,8,9,u64::MAX,1<<32, u64::from(u32::MAX)] {
+            for fuel in 0..=22 {
+                check(&name,&[offset],fuel);
+            }
+        }
+    }
+    for ptr in [0,1,1<<32,(1<<32)+8,(1<<32)+9,2<<32,1<<63,u64::MAX] {
+        check("alias",&[ptr],50);
+    }
+    check("alias",&[],0);
+    check("alias",&[],100);
+    check("alias",&vec![0;65536],0);
+    assert_eq!(run_with_buffer("read1",&mut [],&[0],3),Err("out of bounds".into()));
+    assert!(direct_buffer("update",&data,&[27],50).is_none());
+    assert_eq!(run_with_buffer("update",&mut data,&[27],20),Err("out of fuel".into()));
+    assert_eq!(data,input);
+    assert_eq!(run_with_buffer("update",&mut data,&[27],21),Ok(0x13));
+    assert_eq!(data[0],27);
+}
+"#,
+    );
+    build_and_run(&code, "borrowed");
+}

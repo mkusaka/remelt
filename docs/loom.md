@@ -7,13 +7,37 @@ operation, scheduler or shared mutable machine coordinates these calls.
 The CLI also uses a reader thread for subprocess output. That separate
 I/O path is outside this experiment.
 
-Loom explores interleavings of operations instrumented with its own
-synchronization types. Adding a modeled barrier or shared handle around
-these entry points would primarily test the harness. There are currently
-no synchronization operations inside the runtime to instrument. Keep
-Loom out of the production dependency graph. Revisit modeling if guest
-atomics, a shared cache or concurrent reusable state introduce a real
-synchronization protocol.
+## C buffer handles
+
+The optional [C buffer adapter](c-abi.md) has one shared operation.
+A process-wide relaxed atomic issues nonzero handles to thread-local
+slots. The counter provides uniqueness. It does not publish memory
+between threads. A checked increment makes the maximum counter value a
+permanent exhaustion sentinel. A failed host allocation can consume an
+ID without making it available again.
+
+Run the isolated verification crate with the selected Ohm frontend
+locally or Cargo in CI.
+
+```sh
+cargo test --locked --manifest-path verification/loom/Cargo.toml
+```
+
+The [Loom tests](../verification/loom/src/lib.rs) compile the exact
+[staging implementation](../src/driver/abi_buffer.rs) with Loom's atomic
+counter and thread-local storage. A tracked wrapper around each ordinary
+vector lets Loom detect leaked staging storage when an execution ends.
+An earlier attempt to count drops immediately after joining a worker
+failed because the modeled join notification can precede TLS destruction.
+Checking at execution end covers both explicit release and thread exit.
+
+Two workers contend for the first two IDs in one model and for the last
+available ID in another. The tests check that competing calls never get
+the same live ID, a released handle fails, a later allocation rejects
+prior IDs, and exhaustion cannot wrap the counter back to zero. The
+tests bound thread and operation counts. They do not prove fairness,
+resource availability, pthread internals or shared guest execution.
+Loom is a verification-only dependency.
 
 ## Native-thread regression
 

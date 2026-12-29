@@ -51,3 +51,15 @@ These figures include scheduler noise and filesystem cache effects. They
 describe one small, branch-heavy input and do not predict scaling on larger
 programs, loops, recursion or memory-heavy functions. For native execution
 timings, see the [musl experiment](compat.md).
+
+## Continuous translation budgets
+
+The 0.2 Ohm measurement of the same fixture produced 45,171 bytes of Rust
+and a 117,024-byte archive. Translation took 11.17 ms at 10,880 KiB peak
+RSS and compilation took 2,626.65 ms at 132,896 KiB. Concurrent proof and
+test workers were active. CI reports time as an observation because shared
+runner load varies. The guardrails are 128 KiB generated source, 512 KiB
+archive, 128 MiB translator RSS and 768 MiB compiler RSS. These engineering
+limits allow toolchain variance while detecting a return to the larger
+dispatcher archive. They apply only to the 32-function fixture. The runner
+writes numeric results to its job summary.

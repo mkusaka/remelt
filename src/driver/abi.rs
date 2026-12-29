@@ -40,6 +40,7 @@ pub fn emit(dir: &Path, ir: &str, module: &Module, mut rust: String) -> Result<(
     );
     if signatures.iter().flatten().any(|sig| sig.buffer) {
         rust.push('\n');
+        rust.push_str(include_str!("abi_atomic.rs"));
         rust.push_str(include_str!("abi_buffer.rs"));
         header.push_str("uint64_t remelt_buffer_new(uint64_t size);\nuint32_t remelt_buffer_write(uint64_t id, uint64_t offset, uint8_t value);\nint32_t remelt_buffer_read(uint64_t id, uint64_t offset);\nuint32_t remelt_buffer_free(uint64_t id);\n");
         for op in ["new", "write", "read", "free"] {

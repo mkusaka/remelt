@@ -120,3 +120,38 @@ fn promoted_byte_matches_specification() {
 }
 RS
 RUSTFLAGS=--edition=2024 "$verifier" --output-format terse promoted.rs
+
+cat > borrowed.ll <<'IR'
+define i16 @peek(ptr %buf, ptr %p) {
+  %val = load i16, ptr %p, align 1
+  ret i16 %val
+}
+IR
+"$compiler" emit borrowed.ll -o borrowed.rs
+cat >> borrowed.rs <<'RS'
+
+#[kani::proof]
+#[kani::unwind(24)]
+fn borrowed_word_checks_address_and_budget() {
+    let bytes: [u8; 3] = kani::any();
+    let ptr: u64 = kani::any();
+    let fuel: u64 = kani::any();
+    let result = direct_buffer("peek", &bytes, &[ptr], fuel).unwrap();
+    let id = ptr >> 32;
+    let off = ptr as u32;
+    if fuel < 5 {
+        assert_eq!(result, Err("out of fuel"));
+    } else if id != 1 {
+        assert_eq!(result, Err("invalid allocation"));
+    } else if off > 1 {
+        assert_eq!(result, Err("out of bounds"));
+    } else if fuel < 8 {
+        assert_eq!(result, Err("out of fuel"));
+    } else {
+        let i = off as usize;
+        let expected = u64::from(bytes[i]) | (u64::from(bytes[i+1]) << 8);
+        assert_eq!(result, Ok(expected));
+    }
+}
+RS
+RUSTFLAGS=--edition=2024 "$verifier" --output-format terse borrowed.rs

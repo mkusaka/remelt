@@ -29,3 +29,15 @@ value and a second trap. It checks one-time installation, refueling and
 closure. Heap and global persistence are tested separately in
 [generated code and the interpreter](../tests/generated.rs). The adapter
 proof does not establish correctness of arbitrary executed instructions.
+
+## Arbitrary call histories
+
+The [Verus proof](../proofs/session.rs) models every finite call history.
+Each action gives its own budget, execution cost on the incoming state and
+a success flag. The model charges the initial data separately on the first
+call. It proves that an instance is live exactly when every call so far
+was successful and affordable. After any successful call the remainder
+depends only on that call's budget, cost and initial charge. After any
+failed prefix no suffix can reopen the instance. These claims assume the
+execution costs and outcomes supplied to the model. They do not derive
+them from a specific LLVM module.

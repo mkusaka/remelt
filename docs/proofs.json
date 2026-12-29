@@ -153,6 +153,18 @@
     {
       "tool": "Kani 0.69.0",
       "kind": "bounded_model_check",
+      "source": "scripts/prove-byte.sh",
+      "properties": [
+        {
+          "name": "byte_translation_matches_native",
+          "scope": "Both complete emitted entry points versus native Clang byte table. Arbitrary u64 argument and fuel for the fixed i8 branching fixture. See docs/byte-proof.md.",
+          "unwind": 12
+        }
+      ]
+    },
+    {
+      "tool": "Kani 0.69.0",
+      "kind": "bounded_model_check",
       "source": "scripts/prove-commit.sh",
       "properties": [
         {
@@ -181,6 +193,11 @@
           "name": "promoted_byte_matches_specification",
           "scope": "Optimized private byte slot and constant product, arbitrary u64 argument and budget. Check low byte plus 140 modulo 256 and the eight-unit success threshold.",
           "unwind": 12
+        },
+        {
+          "name": "borrowed_word_checks_address_and_budget",
+          "scope": "Generated i16 little-endian borrowed load on three arbitrary bytes, arbitrary u64 pointer and fuel. Check ID, offset, input, block and output charges.",
+          "unwind": 24
         }
       ]
     },
@@ -243,6 +260,29 @@
           "unwind": 16,
           "runs": 2
         }
+      ]
+    },
+    {
+      "tool": "Verus 0.2026.12.27.fb52791",
+      "kind": "model",
+      "source": "proofs/borrowed.rs",
+      "contract": "docs/compat-search.md",
+      "verified_obligations": 3,
+      "functions": [
+        "load_bounds",
+        "initialized_view",
+        "budget"
+      ]
+    },
+    {
+      "tool": "Verus 0.2026.12.27.fb52791",
+      "kind": "model",
+      "source": "proofs/session.rs",
+      "contract": "docs/instances.md",
+      "verified_obligations": 3,
+      "functions": [
+        "history",
+        "closed"
       ]
     },
     {
@@ -632,13 +672,15 @@
     "src/abi_signatures.rs": "cbf4380ebfba07692996686a4bb57396581cb620ced7ae8b703d85119a3388cd",
     "src/aggregate.rs": "edb936248bff018b7fee46a5d4074c4ddc4ba897b8b1bd9c8e6ef9142ada8933",
     "src/atomic.rs": "d7144bd7798e7d3f0ecff4a8c77a477bd21f7edb71141b8372db199c6e69abf1",
+    "src/borrowed.rs": "80a4ca1b549a590cc9723067a8cb9a56bb8ccced9e7e88b90c133766343540f5",
     "src/buffer.rs": "0aa4e432a10608e9575f776b98f968a5de107bc259995cf053e40505080da8d4",
-    "src/codegen.rs": "654731f3a2e7b8974dc043593258be343b899b4dd38678f88e99c97914f06d76",
+    "src/codegen.rs": "c9803988a761f7612eee5dad48862ea58df0ef4a5d11951d881f2928a44ae51f",
     "src/counted.rs": "00f3d032cd1049a8f7ae35d2ae46f064cb4ede6a96962de0015b88ef0b28a176",
-    "src/dag.rs": "7992691070678ad7e827af57ebd44ab6f72a09d0d83dea3781489506fa88dd2c",
+    "src/dag.rs": "129d4b7f3eef89892a3977e3c07d1985634bcf6fc5f2b21f3b95ce1efae236b8",
     "src/dominance.rs": "db12e57a2764e8913b2a93f3d9afe5ea130974900fdcb799588932ebdbaa735c",
-    "src/driver/abi.rs": "6b6c76a0bd071c28f395beb1e4673789fdda73e3707f3673026190f3dad12601",
-    "src/driver/abi_buffer.rs": "70fef155f16ca1daae64d3dba4df61d7b95ee6bf2ea4b58818c5df95f71fe9a3",
+    "src/driver/abi.rs": "a12ade0bf816ec4027ecf82fe01b822541f9e4405a4a63b1d5611b5f634c2faa",
+    "src/driver/abi_atomic.rs": "6c8232e14654228c799efef8444c63500c985242e9479d74d5fb2c9f65b15d5e",
+    "src/driver/abi_buffer.rs": "4a5a2a6a858d7894cff87ab7d89fae2828b11c9f954598f067f8f0b1f843e5a3",
     "src/driver/process.rs": "ff873bcc58f5f62a175bf4b07a1fe9ad26de3706f699f1b1cc43fd392ac500bb",
     "src/driver/verify.rs": "25cde4adbf89c1fc272109dfc5ddb7fc93754dcc003f62e96acd9d67571c1277",
     "src/float_tests.rs": "8efdcb12eaf49349a8cbf353cc32d8cab75c9504ca18e2c632af4802593117e8",
@@ -660,6 +702,7 @@
     "src/libc.ll": "34b267db19ff2dbde60e53ca8c209cca91851709b6b6fb1940c584ece436dac0",
     "src/driver/build_abi.py": "71dce55739a23317c3b047ec0a2f69d1d65793c07141b96f193c583b721fb9f2",
     "proofs/atomic.rs": "169c00cfb4161470b940c8e6abd4d4fdf8c182cde363523a9de2e7f41d7225ab",
+    "proofs/borrowed.rs": "652ebf5f154789d398d86c56ddd8fd61d7cc34e820b0e3531622c8ca13509218",
     "proofs/byte_scan.rs": "188869fc95661dd5bd1fc05759009406b66a2b23cdebcaec22b7fafe215ddafd",
     "proofs/calls.rs": "28e76be426fbaf55cba867806f48dce37817c0c722cb25b7ef991f25cc4000a4",
     "proofs/counted.rs": "e16137a4bd57ef5cfb23cccaf542f1869bf93f95eb476c9b77f616e4654c4595",
@@ -669,6 +712,7 @@
     "proofs/layout.rs": "d24d8a27178e2c1343b01602fc18a0c111f8c54a94f67898a30834f524d244b3",
     "proofs/memory.rs": "1b09f0956d63bc0ca798ffd7f71a2a7b164f94ee39c5d495ba1fbe16993f437a",
     "proofs/overflow.rs": "f2ad8084f7b93e5b752d4d32aa7f7f450cceedccefcabdfe0a25071da78790c7",
+    "proofs/session.rs": "7d036fa0efaf2131459a5b50accb494bc8059d9764c5955a1ef1486c0c68651e",
     "proofs/slots.rs": "b88cd73c37e0e53cf5d2662f24cd4a02da983aa38b85402968ceb494ac3170d2",
     "proofs/ssa.rs": "572ad5964c45fa732a18fcebe02264e8b4eaae4f1ff87cf1c77f8e9523ce56c4",
     "proofs/translation.rs": "4f61941c1338a4821310eb015d8863bb5c429168650885948f24412faa3963b0",
@@ -691,13 +735,14 @@
     "proofs/runtime.py": "fead7d468f90c0f2dadf7dae198b0f0cd52dd919c72a303b35a9a5a0aa9c8fff",
     "proofs/scalar.py": "87d2a046d7513bfb9e11aab0c04ff8c005bee464d45a3e363bff1e507310b357",
     "proofs/variadic.py": "fca3d93073900ed67d4b86224cce991d9e2208e7213e462ffbd6b3399840b487",
-    "scripts/prove-abi.sh": "f0e0ad05c95a6a7b8d529d2e38fc49b32be6980a8382517c879bd289315e0cfa",
+    "scripts/prove-abi.sh": "c10efeaf284b99733e354790d409b208ffa4f3671beff96917f9125c847f698f",
     "scripts/prove-arithmetic.sh": "37c649365aab78a2fdcee7cbc5f23a3f7581626e438091cc7d68e7ae62d76e3d",
     "scripts/prove-atomic.sh": "38d9ef3d905da7c5e0a96e4dd9ee16c3c81ffc319bda4f353037c651cb745ff4",
     "scripts/prove-buffer.sh": "60ef6e913ffe2575ea1b2f1fda5a19781fbf18abf58779bd18fde55ebbaf6513",
+    "scripts/prove-byte.sh": "d67d70ab934d8e066db5f8aa1bd4f28e5c9741d86a15de6a54548d749fdfa0e8",
     "scripts/prove-commit.sh": "cde496dd28bfcab7d081d6fc91789e7d973f331776d3de5a059247617aff4b32",
-    "scripts/prove-generated.sh": "e5978521576689b15feac291260051fe1aab21228b99de5a656e3479119a4575",
-    "scripts/prove-instance.sh": "ae582c507ee7cea1f7456b2abf5ec22bdf389a09193516b345bbd38b8cd50f33",
+    "scripts/prove-generated.sh": "35223e3fafbc330750adf79c72a9fda91aa5ff1954935542970ce0741aeff442",
+    "scripts/prove-instance.sh": "fc9863e81c362d64baa3edd1118aa1527e84a2fa2ac67e428fe01f2bb0b3aaa5",
     "scripts/prove-interpreter.sh": "608bb527f291e670d1bd302fb2a3b65a2e2fa8d9f14039dbf3f3898fad5e091c",
     "scripts/prove-models.sh": "94bdb72017034694b442fe4d399c529895da707e074cc63b33bea17d551c65e7",
     "scripts/prove-promotion.sh": "1b3c2d78e4fb5bb84cf3347b37b51bf6ee2189ae46685a90cf60d7f85f92435a",

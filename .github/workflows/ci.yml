@@ -54,5 +54,7 @@ jobs:
       - run: cargo build --locked --release
       - name: Check deterministic runtime mutations
         run: python3 scripts/mutation.py
+      - name: Check translation and compiler resource budgets
+        run: bash scripts/translation.sh
       - name: Verify two isolated release builds
         run: bash scripts/release-check.sh

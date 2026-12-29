@@ -10,7 +10,7 @@ compiler=$(realpath "$REMELT")
 verifier=$(command -v "${KANI:-kani}")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cp src/driver/abi_buffer.rs "$work/staging.rs"
+cat src/driver/abi_atomic.rs src/driver/abi_buffer.rs > "$work/staging.rs"
 cd "$work"
 cat > scalar.ll <<'IR'
 define i8 @add(i8 %a, i8 %b) {

@@ -151,29 +151,41 @@ C
     clang -O2 -fuse-ld=mold input.ll timing.c -o native
     "$compiler" emit input.ll --opt -o timing.rs
     cat >> timing.rs <<'RS'
+#[inline]
+fn measure(name:&str,bytes:&mut [u8],args:&[u64],fuel:u64)->u64{
+    #[cfg(machine)]
+    let value = with_buffer(bytes,args,fuel,|m,all|execute(name,all,m));
+    #[cfg(not(machine))]
+    let value = run_with_buffer(name,bytes,args,fuel);
+    value.unwrap()
+}
 fn main(){
+    assert!(direct_buffer("locate",&[],&[0,0],100).is_some());
+    assert!(direct_buffer("batch",&[],&[0,0],100).is_some());
     let mut data=[0u8;128];
     for i in 0..128 { data[i]=(i*2) as u8; }
     let mut sum=0i64;
     let batched=std::env::args().nth(1).is_some();
     let start=std::time::Instant::now();
     if batched {
-        for _ in 0..64 {
-            sum+=run_with_buffer("batch",&mut data,&[128,256],1000000).unwrap() as i64;
+        for _ in 0..1024 {
+            sum+=measure("batch",&mut data,&[128,256],1000000) as i64;
         }
     } else {
-        for i in 0..256*64 {
-            sum+=run_with_buffer("locate",&mut data,&[128,i&255],100000).unwrap() as i64;
+        for i in 0..256*1024 {
+            sum+=measure("locate",&mut data,&[128,i&255],100000) as i64;
         }
     }
-    println!("{} {}",sum*64,start.elapsed().as_nanos() as f64/(256.0*64.0));
+    println!("{} {}",sum*4,start.elapsed().as_nanos() as f64/(256.0*1024.0));
 }
 RS
-    rustc --edition=2024 -O -Funsafe-code -Dwarnings -C link-arg=-fuse-ld=mold timing.rs -o translated
+    consumer=(rustc --edition=2024 -O -Funsafe-code -Dwarnings -C link-arg=-fuse-ld=mold timing.rs)
+    "${consumer[@]}" -o translated
+    "${consumer[@]}" --cfg machine -o machine
     python3 - <<'PY'
 from statistics import median
 import subprocess
-samples = {(name, flag): [] for name in ("native", "translated") for flag in ("single", "batch")}
+samples = {(name, flag): [] for name in ("native", "machine", "translated") for flag in ("single", "batch")}
 for i in range(9):
     for name, mode in list(samples)[::(-1)**i]:
         cmd = ["./" + name] + ([] if mode == "single" else ["batch"])

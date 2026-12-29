@@ -47,7 +47,9 @@ fn dispatch(name:&str,args:&[u64],fuel:u64)->Result<u64,String>{
 }
 
 pub fn run_with_buffer(name:&str,bytes:&mut [u8],args:&[u64],fuel:u64)->Result<u64,String>{
-    with_buffer(bytes,args,fuel,|m,all|execute(name,all,m)).map_err(String::from)
+"#;
+
+const EXECUTE: &str = r#"    with_buffer(bytes,args,fuel,|m,all|execute(name,all,m)).map_err(String::from)
 }
 
 fn execute(name: &str, args: &[u64], m: &mut Machine) -> Trap<u64> {
@@ -186,7 +188,12 @@ pub fn run_with_buffer(_: &str, _: &mut [u8], _: &[u64], _: u64) -> Result<u64, 
     {
         return finish_pure(scalar_module(s, module)?, runtime);
     }
-    if module.globals.is_empty() && module.writable.is_empty() && dag::emit(&mut s, module)? {
+    let backend = if module.globals.is_empty() && module.writable.is_empty() {
+        dag::emit(&mut s, module)?
+    } else {
+        dag::Backend::Mixed
+    };
+    if matches!(backend, dag::Backend::Pure) {
         s.push_str(PURE_DAG_API);
         return finish_pure(s, runtime);
     }
@@ -232,6 +239,10 @@ impl Default for Instance { fn default()->Self { Self::new() } }
         s.push_str("fn direct(_: &str,_: &[u64],_: &mut u64) -> Option<Trap<u64>> {None}\n");
     }
     s.push_str(PRELUDE);
+    if matches!(backend, dag::Backend::WithViews) {
+        s.push_str("    if let Some(value)=direct_buffer(name,bytes,args,fuel){return value.map_err(String::from)}\n");
+    }
+    s.push_str(EXECUTE);
     for (id, f) in module.functions.iter().enumerate() {
         if f.regs > 65536 || f.regs < f.args.len() {
             return Err("invalid register count".into());

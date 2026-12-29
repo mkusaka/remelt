@@ -11,6 +11,7 @@ struct Plan {
     blocks: Vec<usize>,
     rank: Vec<usize>,
     cyclic: bool,
+    borrowed: bool,
     loops: Vec<Option<counted::Counted>>,
 }
 
@@ -27,7 +28,15 @@ fn visit(b: usize, edges: &[Vec<usize>], seen: &mut [bool], post: &mut Vec<usize
 }
 
 fn order(f: &Function) -> Option<Plan> {
-    if f.variadic || !(2..=64).contains(&f.blocks.len()) || f.regs > 128 || f.regs < f.args.len() {
+    if f.variadic || !(1..=64).contains(&f.blocks.len()) || f.regs > 128 || f.regs < f.args.len() {
+        return None;
+    }
+    let borrowed = f
+        .blocks
+        .iter()
+        .flatten()
+        .any(|i| matches!(i, Inst::Load(..)));
+    if borrowed && f.args.first() != Some(&64) || !borrowed && f.blocks.len() == 1 {
         return None;
     }
     let mut edges = vec![Vec::new(); f.blocks.len()];
@@ -36,6 +45,7 @@ fn order(f: &Function) -> Option<Plan> {
             match inst {
                 Inst::Br(t) => edges[b].push(*t),
                 Inst::Cond(_, a, c) => edges[b].extend([*a, *c]),
+                Inst::Load(_, 1..=64, _) | Inst::Gep(..) if borrowed => (),
                 Inst::Nop
                 | Inst::Fma(..)
                 | Inst::Unary(..)
@@ -79,6 +89,7 @@ fn order(f: &Function) -> Option<Plan> {
         blocks,
         rank,
         cyclic,
+        borrowed,
         loops,
     })
 }
@@ -113,7 +124,13 @@ fn assign_phis(out: &mut String, f: &Function, b: usize, t: usize) -> Result<(),
     Ok(())
 }
 
-pub(super) fn emit(out: &mut String, module: &Module) -> Result<bool, String> {
+pub(super) enum Backend {
+    Pure,
+    Mixed,
+    WithViews,
+}
+
+pub(super) fn emit(out: &mut String, module: &Module) -> Result<Backend, String> {
     // Keep small symbol tables visible to callers with a constant name.
     if module.functions.len() <= 4 {
         out.push_str("#[inline(always)]\n");
@@ -124,30 +141,53 @@ pub(super) fn emit(out: &mut String, module: &Module) -> Result<bool, String> {
     let mut items = vec![];
     for (id, f) in module.functions.iter().enumerate() {
         if let Some(plan) = order(f) {
-            writeln!(out, "{:?}=>Some(dag{id}(args,fuel)),", f.name).unwrap();
+            if !plan.borrowed {
+                writeln!(out, "{:?}=>Some(dag{id}(args,fuel)),", f.name).unwrap();
+            }
             items.push((id, f, plan));
         }
     }
     out.push_str("_=>None,}}\n");
-    let complete = !items.is_empty() && items.len() == module.functions.len();
-    for (id, f, plan) in items {
-        super::entry_header(out, id, f);
-        writeln!(
-            out,
-            "let mut remaining = fuel; dag{id}(args, &mut remaining) }}"
-        )
-        .unwrap();
-        // Bound duplication while exposing arity and fuel to the optimizer.
-        if module.functions.len() <= 4
-            && !plan.cyclic
-            && f.blocks.len() <= 16
-            && f.blocks.iter().map(Vec::len).sum::<usize>() <= 96
-        {
-            out.push_str("#[inline(always)]\n");
+    let borrowed = items.iter().any(|(_, _, plan)| plan.borrowed);
+    let complete = !borrowed && !items.is_empty() && items.len() == module.functions.len();
+    if borrowed {
+        out.push_str(include_str!("borrowed.rs"));
+        out.push_str("fn direct_buffer(name:&str,bytes:&[u8],args:&[u64],fuel:u64)->Option<Trap<u64>>{match name {\n");
+        for (id, f, plan) in &items {
+            if plan.borrowed {
+                writeln!(
+                    out,
+                    "{:?}=>Some(view_call(bytes,args,fuel,view{id})),",
+                    f.name
+                )
+                .unwrap();
+            }
         }
-        writeln!(out,"fn dag{id}(args:&[u64],fuel:&mut u64)->Trap<u64>{{if args.len()!={}{{return Err(\"argument count\")}} let mut r=[0u64;{}];",f.args.len(),f.regs).unwrap();
-        for (i, w) in f.args.iter().enumerate() {
-            writeln!(out, "r[{i}]=args[{i}]&mask({w});").unwrap();
+        out.push_str("_=>None,}}\n");
+    }
+    for (id, f, plan) in items {
+        if plan.borrowed {
+            writeln!(out,"fn view{id}(bytes:&[u8],args:&[u64],fuel:&mut u64)->Trap<u64>{{if args.len()!={}{{return Err(\"argument count\")}} let mut r=[0u64;{}];r[0]=1u64<<32;",f.args.len()-1,f.regs).unwrap();
+        } else {
+            super::entry_header(out, id, f);
+            writeln!(
+                out,
+                "let mut remaining = fuel; dag{id}(args, &mut remaining) }}"
+            )
+            .unwrap();
+            // Bound duplication while exposing arity and fuel to the optimizer.
+            if module.functions.len() <= 4
+                && !plan.cyclic
+                && f.blocks.len() <= 16
+                && f.blocks.iter().map(Vec::len).sum::<usize>() <= 96
+            {
+                out.push_str("#[inline(always)]\n");
+            }
+            writeln!(out,"fn dag{id}(args:&[u64],fuel:&mut u64)->Trap<u64>{{if args.len()!={}{{return Err(\"argument count\")}} let mut r=[0u64;{}];",f.args.len(),f.regs).unwrap();
+        }
+        let first = usize::from(plan.borrowed);
+        for (i, w) in f.args.iter().enumerate().skip(first) {
+            writeln!(out, "r[{i}]=args[{}]&mask({w});", i - first).unwrap();
         }
         if plan.cyclic {
             out.push_str("let mut pc=0usize; loop {\n");
@@ -183,6 +223,16 @@ pub(super) fn emit(out: &mut String, module: &Module) -> Result<bool, String> {
             for inst in body {
                 match inst {
                     Inst::Phi(..) => (),
+                    Inst::Load(d, w, p) => {
+                        writeln!(out, "r[{d}]=view_load(bytes,{}, {w})?;", expr(*p)).unwrap()
+                    }
+                    Inst::Gep(d, p, stride, w, i) => writeln!(
+                        out,
+                        "r[{d}]=gep({}, {stride}, {w}, {})?;",
+                        expr(*p),
+                        expr(*i)
+                    )
+                    .unwrap(),
                     Inst::Br(t) => edge(out, f, b, *t, &plan)?,
                     Inst::Cond(v, t, u) => {
                         writeln!(out, "if {}!=0{{", expr(*v)).unwrap();
@@ -214,5 +264,11 @@ pub(super) fn emit(out: &mut String, module: &Module) -> Result<bool, String> {
             out.push_str("}\n");
         }
     }
-    Ok(complete)
+    Ok(if complete {
+        Backend::Pure
+    } else if borrowed {
+        Backend::WithViews
+    } else {
+        Backend::Mixed
+    })
 }

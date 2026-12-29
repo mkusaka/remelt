@@ -28,14 +28,17 @@ fn persistent_call_boundary() {
     });
     assert_eq!(r.is_ok(), first >= cost);
     if let Ok(x) = r { assert_eq!(x, value); }
+    let mut entered = false;
     let second = instance.call(next, |m| {
+        entered = true;
         assert!(first >= cost);
         assert!(!m.first_entry());
         m.charge(next)?;
         assert_eq!(m.fuel, 0);
         Err("trap")
     });
-    assert_eq!(second.unwrap_err(), if first < cost {"instance closed"} else {"trap"});
+    assert!(second.is_err());
+    assert_eq!(entered, first >= cost);
     assert!(instance.call(first, |_| unreachable!()).is_err());
 }
 RS

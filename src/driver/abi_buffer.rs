@@ -1,7 +1,3 @@
-// Compiled into the generated module only for first-pointer exports.
-// A handle names one staging area on its creating thread. Never reuse IDs.
-use std::sync::atomic::{AtomicU64, Ordering};
-static NEXT_BUFFER: AtomicU64 = AtomicU64::new(1);
 struct Staging {
     id: u64,
     bytes: Vec<u8>,
@@ -56,7 +52,7 @@ impl BufferSlot {
 }
 
 thread_local! {
-    static STAGING: std::cell::RefCell<BufferSlot> = const { std::cell::RefCell::new(BufferSlot(None)) };
+    static STAGING: std::cell::RefCell<BufferSlot> = std::cell::RefCell::new(BufferSlot(None));
 }
 
 fn remelt_slot<T>(f: impl FnOnce(&mut BufferSlot) -> Option<T>) -> Option<T> {

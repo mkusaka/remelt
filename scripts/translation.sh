@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 cargo build --locked --release --bin remelt
 remelt=$(realpath "${CARGO_TARGET_DIR:-target}/release/remelt")
 python3 - "$remelt" <<'PY'
+import json
 import os
 import statistics
 import sys
@@ -37,6 +38,9 @@ def function(i):
     return "\n".join(lines) + "\n"
 
 
+metrics = {}
+
+
 def measure(label, command, output):
     times, peaks = [], []
     for _ in range(3):
@@ -49,6 +53,8 @@ def measure(label, command, output):
             sys.exit(f"{label} failed")
         times.append(duration / 1e6)
         peaks.append(usage.ru_maxrss)
+    metrics[label] = dict(median_ms=round(statistics.median(times), 3),
+                          max_rss_kib=max(peaks), output_bytes=output.stat().st_size)
     print(f"{label}: median {statistics.median(times):.2f} ms, "
           f"max RSS {max(peaks)} KiB, output {output.stat().st_size} bytes")
 
@@ -64,4 +70,15 @@ with tempfile.TemporaryDirectory() as tmp:
     measure("rustc", ["rustc", "--edition=2024", "--crate-type=lib", "-O",
                       "-C", "link-arg=-fuse-ld=mold", "mix.rs", "-o", "libmix.rlib"],
             Path("libmix.rlib"))
+    # Leave elapsed times descriptive on shared runners. Cap deterministic
+    # growth and process memory separately, with margin for toolchain drift.
+    for tool, max_bytes, max_rss in [("remelt", 128 * 1024, 128 * 1024),
+                                     ("rustc", 512 * 1024, 768 * 1024)]:
+        if metrics[tool]["output_bytes"] > max_bytes or metrics[tool]["max_rss_kib"] > max_rss:
+            sys.exit(f"{tool} exceeded translation budget")
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+            print("### Translation cost (32 functions)\n\n```json", file=summary)
+            print(json.dumps(metrics, indent=2), file=summary)
+            print("```", file=summary)
 PY
