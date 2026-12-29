@@ -4,7 +4,7 @@ Run `bash scripts/release-check.sh` from a Linux checkout. Install the chosen
 Rust toolchain in advance and put its Cargo frontend on PATH. The script
 supports the Ohm toolchain locally and standard Cargo in CI. It also requires
 mold, a C linker driver that accepts `-fuse-ld=mold`, GNU binutils, Python 3
-and coreutils.
+GNU tar and coreutils.
 
 The check snapshots the package manifests and source tree once. It then builds
 the CLI twice from that snapshot in different directories with unrelated
@@ -17,8 +17,19 @@ Rust compiler flags remap local source, target and temporary prefixes. The
 check inspects the ELF comment for mold, scans each binary for the actual
 checkout, user home and temporary root as raw byte sequences and smoke-tests
 `--help`. It compares the entire binaries byte for byte before printing a
-single SHA-256 digest. The temporary tree is deleted on exit. This script
-performs no packaging, signing, upload or publication.
+SHA-256 digest. It packages each copy independently using an explicit file
+list, fixed timestamps, fixed permissions, numeric ownership and no gzip
+filename field. Both archives must match byte for byte. A clean extraction
+must return 5050 from the triangular example.
+
+Run `bash scripts/release-check.sh candidate` to retain the archive and
+SHA256SUMS in a fresh directory. Verify with
+`(cd candidate && sha256sum --check SHA256SUMS)`. An existing destination
+is rejected. Without an argument all products are temporary. The archive
+contains the CLI, version string, MIT license and security policy. It requires
+compatible host libraries. This is an unsigned candidate. Local checksums
+only detect changes relative to a trusted digest. Signing and publication
+are separate maintainer actions.
 
 ## Scope
 

@@ -1,0 +1,65 @@
+name: LLVM version matrix
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '31 4 * * 3'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: llvm-versions-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Native Clang and LLVM ${{ matrix.llvm }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        llvm: [18, 19, 20]
+    env:
+      LLVM_MAJOR: ${{ matrix.llvm }}
+      RUST_VERSION: 1.100.1
+      RUSTFLAGS: -C link-arg=-fuse-ld=mold
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Ubuntu toolchain packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          packages=("clang-$LLVM_MAJOR" "llvm-$LLVM_MAJOR" mold)
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+          dpkg-query --show "${packages[@]}"
+          tools=$(dirname "$(realpath "$(command -v "llvm-as-$LLVM_MAJOR")")")
+          for tool in clang llvm-as llvm-dis llvm-link; do
+            test -x "$tools/$tool"
+            test "$tools/$tool" -ef "$(command -v "$tool-$LLVM_MAJOR")"
+          done
+          echo "$tools" >> "$GITHUB_PATH"
+          echo "CLANG=$tools/clang" >> "$GITHUB_ENV"
+      - name: Verify active tools and install official Rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          for tool in clang llvm-as llvm-dis llvm-link; do
+            test "$(command -v "$tool")" -ef "$(command -v "$tool-$LLVM_MAJOR")"
+            version=$("$tool" --version)
+            grep -Em1 "version ${LLVM_MAJOR}[.]" <<< "$version"
+          done
+          mold --version
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup run "$RUST_VERSION" cargo --version
+      - name: Compare Clang output and exercise LLVM tools
+        env:
+          RUSTUP_TOOLCHAIN: ${{ env.RUST_VERSION }}
+        run: >-
+          cargo test --locked --offline
+          --test clang --test heap_clang --test buffer
+          --test floating --test cli --test layout_properties

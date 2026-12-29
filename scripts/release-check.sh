@@ -1,7 +1,16 @@
 #!/usr/bin/env bash
-# Linux native release check. Never copy a binary out of the temporary tree.
+# Linux native release check. An optional fresh directory receives the checked archive.
 set -euo pipefail
 umask 077
+if (( $# > 1 )); then echo "Usage: bash scripts/release-check.sh [NEW_DIR]" >&2; exit 2; fi
+destination=
+if (( $# )); then
+    destination=$(realpath -m -s -- "$1")
+    if [[ -e "$destination" || -L "$destination" ]]; then
+        echo 'Choose a new destination directory' >&2
+        exit 1
+    fi
+fi
 cd "$(dirname "$0")/.."
 root=$(pwd -P)
 work=$(mktemp -d)
@@ -12,7 +21,7 @@ for tool in cargo rustc mold readelf sha256sum cmp python3; do
 done
 # Snapshot the input once so both builds see exactly the same sources.
 mkdir "$work/input"
-cp -R Cargo.toml Cargo.lock src "$work/input/"
+cp -R Cargo.toml Cargo.lock src LICENSE SECURITY.md "$work/input/"
 if find "$work/input" -type l -print -quit | grep -q .; then
     echo "Source snapshot contains a symlink" >&2
     exit 1
@@ -56,9 +65,24 @@ for prefix in sys.argv[2:]:
             sys.exit("Release binary contains a local path")
 PY
     "$out" --help >/dev/null
+    python3 scripts/package.py "$out" "$dir/source" "$dir/remelt.tar.gz"
 }
 build first
 build second-longer-location
 cmp --silent "$work/first/target/release/remelt" "$work/second-longer-location/target/release/remelt"
 printf 'Release CLI matches across two offline builds (SHA-256) '
 sha256sum < "$work/first/target/release/remelt" | cut -d' ' -f1
+
+cmp --silent "$work/first/remelt.tar.gz" "$work/second-longer-location/remelt.tar.gz"
+(
+    cd "$work/first"
+    sha256sum remelt.tar.gz | tee SHA256SUMS
+    mkdir unpacked
+    tar -xzf remelt.tar.gz -C unpacked
+    unpacked/remelt/remelt --version
+    test "$(unpacked/remelt/remelt run "$root/examples/triangular.ll" -- triangular 100)" = 5050
+    if [[ -n "$destination" ]]; then
+        mkdir -- "$destination"
+        cp remelt.tar.gz SHA256SUMS "$destination/"
+    fi
+)

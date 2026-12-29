@@ -68,6 +68,7 @@ Use `remelt verify INPUT --opt -- FUNCTION ARG` for one concrete differential ch
 - [CLI and standalone crate generation](docs/cli.md)
 - [Upstream regression measurements](docs/final-regression.md)
 - [Proof manifest](docs/proofs.json)
+- [Clang and LLVM versions](docs/llvm-versions.md)
 - [LLVM drift monitoring](docs/drift.md)
 - [Translation and compilation cost](docs/performance.md)
 - [Release gates and decisions](docs/roadmap.md)

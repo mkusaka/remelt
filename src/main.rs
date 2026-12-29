@@ -97,6 +97,10 @@ fn cli() -> Result<(), String> {
         .collect::<Result<Vec<_>, _>>()?
         .into_iter();
     let first = args.next().ok_or(HELP)?;
+    if matches!(first.as_str(), "--version" | "-V") {
+        println!("remelt {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     if matches!(first.as_str(), "--help" | "-h") {
         println!("{HELP}");
         return Ok(());

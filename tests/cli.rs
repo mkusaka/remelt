@@ -198,3 +198,15 @@ fn verify_checks_a_concrete_execution() {
     assert!(!err.status.success());
     assert_eq!(err.stderr, b"remelt: out of fuel\n");
 }
+
+#[test]
+fn version_uses_package_metadata() {
+    for option in ["-V", "--version"] {
+        let result = Command::new(BIN).arg(option).output().unwrap();
+        assert!(result.status.success());
+        assert_eq!(
+            result.stdout,
+            concat!("remelt ", env!("CARGO_PKG_VERSION"), "\n").as_bytes()
+        );
+    }
+}
