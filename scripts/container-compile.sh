@@ -55,7 +55,7 @@ install -m 0555 "$sysroot/bin/rustc" "$work/root/rust/bin/rustc"
 mounts=()
 for dir in /usr/bin /usr/lib /usr/lib64 /usr/libexec /usr/include; do
     [[ -d $dir ]] || exit 2
-    mounts+=(--mount "type=bind,src=$dir,dst=$dir,readonly,bind-recursive=readonly")
+    mounts+=(--mount "type=bind,src=$dir,dst=$dir,readonly,bind-propagation=rprivate,bind-recursive=readonly")
 done
 cat >"$work/root/tools/launch" <<'SH'
 set -eu
@@ -79,7 +79,7 @@ timeout --kill-after=5s 240s docker run --cidfile "$work/cid" --rm --pull never 
     --memory 3g --memory-swap 3g --ulimit cpu=200:200 --ulimit core=0:0 \
     --ulimit nofile=512:512 --ulimit fsize=134217728:134217728 \
     --tmpfs /work:rw,exec,nosuid,nodev,size=512m,mode=1777 --workdir /work \
-    "${mounts[@]}" --mount "type=bind,src=$sysroot/lib,dst=/rust/lib,readonly,bind-recursive=readonly" \
+    "${mounts[@]}" --mount "type=bind,src=$sysroot/lib,dst=/rust/lib,readonly,bind-propagation=rprivate,bind-recursive=readonly" \
     --mount "type=bind,src=$work/input,dst=/input.$ext,readonly" \
     "$image" /usr/bin/env -i PATH=/tools:/rust/bin:/usr/bin TMPDIR=/work HOME=/work \
     /bin/sh /tools/launch "$mode" "/input.$ext" "$@"
