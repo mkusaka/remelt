@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
+#[path = "driver/process.rs"]
+mod process;
 #[path = "driver/verify.rs"]
 mod verify;
+use process::decode;
 use remelt::{codegen, interpreter, opt, parser};
 use std::{
     env,
@@ -60,23 +63,6 @@ fn linked(paths: &[String]) -> Result<String, String> {
     decode(&mut command)
 }
 
-fn decode(command: &mut Command) -> Result<String, String> {
-    let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| "cannot start LLVM tool")?;
-    let result = bounded(child.stdout.take().ok_or("missing LLVM output")?);
-    if result.is_err() {
-        let _ = child.kill();
-    }
-    let status = child.wait().map_err(|_| "LLVM tool failed")?;
-    let s = result?;
-    if !status.success() {
-        return Err("invalid or incompatible LLVM inputs".into());
-    }
-    Ok(s)
-}
 // Never interpolate module identifiers, input paths or user options into TOML.
 // An empty workspace isolates this package from a surrounding checkout.
 const MANIFEST: &str = r#"[package]

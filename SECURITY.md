@@ -29,3 +29,13 @@ Debug paths and raw module metadata are omitted. Review generated code and
 diagnostics before publishing. Never put secrets in fixtures or issue reports.
 Please report security concerns privately to the maintainer using a minimal,
 sanitized reproducer.
+
+## Direct child deadlines
+
+LLVM disassembly and linking each have 60 seconds for stdout collection and
+exit together. Verification allows 180 seconds for rustc and 30 seconds for
+the resulting executable. Only the executable starts with a cleared environment.
+Compiler tools need access to the configured toolchain environment. The CLI
+kills and waits for the direct child on timeout. These controls do not bound
+process startup, filesystem latency, process trees, CPU time or resident memory.
+They do not restrict filesystem or network access. Use OS isolation separately.

@@ -54,25 +54,27 @@ pub fn check(
     if cfg!(target_os = "linux") {
         cmd.args(["-C", "link-arg=-fuse-ld=mold"]);
     }
-    let built = cmd
-        .current_dir(&dir.0)
-        .args(["--edition=2024", "-Funsafe-code", "-O", "probe.rs", "-o"])
-        .arg(&exe)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|_| "cannot start rustc")?;
+    let built = super::process::status(
+        cmd.current_dir(&dir.0)
+            .args(["--edition=2024", "-Funsafe-code", "-O", "probe.rs", "-o"])
+            .arg(&exe)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+        180,
+    )?;
     if !built.success() {
         return Err("generated program failed to compile (check rustc and linker)".into());
     }
-    let result = Command::new(exe)
-        .current_dir(&dir.0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|_| "cannot run generated program")?;
+    let result = super::process::status(
+        Command::new(exe)
+            .env_clear()
+            .current_dir(&dir.0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+        30,
+    )?;
     if result.success() {
         Ok(())
     } else {

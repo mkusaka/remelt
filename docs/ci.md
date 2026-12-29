@@ -11,10 +11,10 @@ tools and the separate fuzz workspace use third-party packages.
 | --- | --- | --- |
 | CI | Main, pull requests and manual runs | Stable Rust formatting, Clippy, nextest, doctests, release build and deterministic runtime mutations |
 | Extended verification | Main on runtime, harness, fuzz or extended workflow changes, Mondays at 03:17 UTC, and manual runs | Four independently reported jobs |
-| Upstream compatibility | Scheduled and manual runs only | Two musl scripts, compiler-rt parity and zlib Adler-32 with Clang 19 and mold |
+| Upstream compatibility | Scheduled and manual runs only | Three musl scripts, compiler-rt parity, extracted LZ4 sizing and zlib Adler-32 with Clang 19 and mold |
 | Kani | Extended | Mask, signed interpretation, byte extension, wrapping arithmetic, shifts, unary operations, fuel accounting and four-byte pointer offsets in the actual runtime |
 | Verus | Extended | The extracted address packing expression preserves both the allocation ID and the offset |
-| libFuzzer | Extended | Five minutes of UTF-8 parser and code generator inputs, seeded with a loop and a memory round trip |
+| libFuzzer | Extended | Five minutes of UTF-8 parser and code generator inputs, seeded with loop, memory, layout, global, heap and poison cases |
 | cargo-mutants | Extended | Test sensitivity to changes in the shared runtime, including arithmetic and memory |
 
 The normal test suite enumerates all 65,536 byte pairs for arithmetic,
@@ -82,7 +82,7 @@ driver="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/parse"
 
 Run `bash scripts/prove-generated.sh` with Ohm selected and Kani 0.69.0
 installed. To use existing binaries, set `REMELT` and `KANI` to their paths.
-The script translates two LLVM modules into a temporary directory, appends
+The script translates three LLVM modules into a temporary directory, appends
 one harness to each emitted Rust source and verifies each crate separately.
 
 - The DAG harness calls the emitted `dag0` with a mutable fuel counter.
@@ -95,31 +95,41 @@ one harness to each emitted Rust source and verifies each crate separately.
   inputs using simultaneous PHI assignments. A symbolic selector observes
   either register after one back edge.
 
-The local Kani 0.69.0 run passed both harnesses. Each result applies to
-its generated fixture. Neither harness proves
-translation correctness for arbitrary control-flow graphs.
+- The third harness calls the public generated function after promotion
+  and folding. For any input and budget, it checks that the result adds
+  140 to the low byte modulo 256 and the success threshold stays at eight
+  instructions. The script also checks for scalar backend selection.
+
+The local Kani 0.69.0 run passed all three harnesses. Each result applies
+to its own fixture. General translation correctness remains open.
+
+The expanded six-seed corpus also completed 100,000 local libFuzzer runs
+with seed 312, a 16,384-byte input limit and ten-second timeout. No crashes
+or timeouts were observed in this Ohm release build.
 
 ## Focused source coverage
 
-The 2026-12-29 local development snapshot exercised 1,890 of 1,947
-instrumented lines (97.07%) across the eight files below. The run passed
-54 tests and skipped one ignored benchmark. This snapshot meets
-the aggregate 95% line coverage goal for those files.
-The measurement includes inline tests in the parser and
-excludes separate test files, proof harnesses and generated Rust. LLVM
-reported no branch data. Region coverage of 90.65% does not measure
-branch coverage.
+The 2026-12-29 measurement on [b2a893a](https://github.com/mkusaka/remelt/commit/b2a893afe4b018afa8c6295dfaadd5fd370cedf7)
+exercised 2,717 of 2,795 instrumented lines (97.21%) across the eleven
+files below. The run passed 86 tests and skipped one ignored benchmark.
+This snapshot meets the aggregate 95% line coverage goal for those files.
+The measurement includes inline tests and excludes separate test files,
+proof harnesses and generated Rust. LLVM reported no branch data.
+Region coverage was 91.86%.
 
 | File | Lines covered | Total lines |
 | --- | ---: | ---: |
 | buffer.rs | 30 | 30 |
-| codegen.rs | 220 | 233 |
+| codegen.rs | 243 | 258 |
 | dag.rs | 90 | 92 |
-| interpreter.rs | 85 | 90 |
-| main.rs | 137 | 143 |
+| dominance.rs | 90 | 90 |
+| driver/verify.rs | 48 | 57 |
+| interpreter.rs | 99 | 106 |
+| main.rs | 144 | 151 |
 | opt.rs | 65 | 67 |
-| parser.rs | 1015 | 1035 |
-| runtime.rs | 248 | 257 |
+| parser.rs | 1457 | 1488 |
+| poison.rs | 67 | 70 |
+| runtime.rs | 384 | 386 |
 
 Use Bash on Linux with Ohm 1.100.0-18 selected, mold, Clang and LLVM IR
 tools installed. Point `LLVM_BIN` at the directory containing
@@ -145,7 +155,7 @@ for binary in "$CARGO_TARGET_DIR"/debug/build/remelt/*/out/*; do
 done
 "$LLVM_BIN/llvm-profdata" merge -sparse "$work"/*.profraw -o "$work/all.profdata"
 "$LLVM_BIN/llvm-cov" report "${objects[@]:1}" -instr-profile="$work/all.profdata" \
-    src/{buffer,codegen,dag,interpreter,main,opt,parser,runtime}.rs
+    src/{buffer,codegen,dag,dominance,driver/verify,interpreter,main,opt,parser,poison,runtime}.rs
 )
 ```
 

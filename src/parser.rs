@@ -168,7 +168,117 @@ impl Ty {
 struct Storage {
     size: usize,
     element: Option<usize>,
-    offsets: Vec<usize>,
+    align: usize,
+    depth: u8,
+    fields: Vec<(usize, Member)>,
+}
+
+#[derive(Clone)]
+enum Member {
+    Scalar(Ty),
+    Array(usize),
+    Named(String),
+}
+
+impl Storage {
+    fn empty_record() -> Self {
+        Self {
+            size: 0,
+            align: 1,
+            depth: 1,
+            element: None,
+            fields: Vec::new(),
+        }
+    }
+
+    fn push_field(&mut self, size: usize, align: usize, kind: Member) -> Parsed<()> {
+        if self.fields.len() >= 256 {
+            return Err("too many struct fields".into());
+        }
+        // Both operands are bounded by 16 MiB. A field's alignment is at most 8.
+        let offset = self.size.next_multiple_of(align);
+        self.size = offset + size;
+        if self.size > 16 * 1024 * 1024 {
+            return Err("struct too large".into());
+        }
+        self.align = self.align.max(align);
+        self.fields.push((offset, kind));
+        Ok(())
+    }
+
+    fn finish(mut self) -> Self {
+        self.size = self.size.next_multiple_of(self.align);
+        self
+    }
+}
+
+// Keep named references as keys. A shared record used by many parents must
+// never expand to a separate copy of its entire transitive layout each time.
+struct Records<'a> {
+    pending: BTreeMap<&'a str, (usize, Cursor<'a>)>,
+    resolved: BTreeMap<&'a str, Storage>,
+    layout: StructLayout,
+}
+
+impl<'a> Records<'a> {
+    fn resolve(&mut self, name: &'a str, depth: u8) -> Parsed<()> {
+        if depth > 16 {
+            return Err("named struct nesting limit".into());
+        }
+        if self.resolved.contains_key(name) {
+            return Ok(());
+        }
+        let (line, mut c) = self
+            .pending
+            .remove(name)
+            .ok_or("unknown or cyclic named field")?;
+        let storage = self
+            .fields(&mut c, depth)
+            .map_err(|e| format!("line {line}: named struct: {e}"))?;
+        self.resolved.insert(name, storage);
+        Ok(())
+    }
+
+    fn fields(&mut self, c: &mut Cursor<'a>, depth: u8) -> Parsed<Storage> {
+        if !self.layout.natural || !c.take("{") {
+            return Err("expected natural unpacked struct".into());
+        }
+        let mut record = Storage::empty_record();
+        loop {
+            if c.0.trim_start().starts_with('%') {
+                let name = c.name('%')?;
+                self.resolve(name, depth + 1)?;
+                let nested = &self.resolved[name];
+                record.depth = record.depth.max(nested.depth + 1);
+                if record.depth > 16 {
+                    return Err("named struct nesting limit".into());
+                }
+                record.push_field(nested.size, nested.align, Member::Named(name.to_owned()))?;
+            } else if c.take("[") {
+                let count = c
+                    .next()?
+                    .parse::<usize>()
+                    .map_err(|_| "invalid array field length")?;
+                c.expect("x")?;
+                let (_, elem) = c.scalar_field(self.layout)?;
+                c.expect("]")?;
+                let size = count
+                    .checked_mul(elem)
+                    .filter(|&n| n > 0 && n <= 16 * 1024 * 1024)
+                    .ok_or("array field size outside permitted range")?;
+                record.push_field(size, elem, Member::Array(elem))?;
+            } else {
+                let (ty, bytes) = c.scalar_field(self.layout)?;
+                record.push_field(bytes, bytes, Member::Scalar(ty))?;
+            }
+            if c.take("}") {
+                break;
+            }
+            c.expect(",")?;
+        }
+        c.end()?;
+        Ok(record.finish())
+    }
 }
 
 // Only natural scalar layouts are admitted. Compute these permissions once
@@ -214,6 +324,13 @@ impl StructLayout {
 }
 
 impl Cursor<'_> {
+    fn scalar_field(&mut self, layout: StructLayout) -> Parsed<(Ty, usize)> {
+        let ty = self.ty()?;
+        if ty == Ty::Int(64) && !layout.i64_natural {
+            return Err("struct requires explicit i64:64 alignment in data layout".into());
+        }
+        Ok((ty, ty.bytes()?))
+    }
     fn ty(&mut self) -> Parsed<Ty> {
         let t = self.next()?;
         match t {
@@ -248,33 +365,16 @@ impl Cursor<'_> {
             if !layout.natural {
                 return Err("unsupported struct data layout".into());
             }
-            let mut offsets = Vec::new();
-            let mut size = 0usize;
-            let mut align = 1;
+            let mut record = Storage::empty_record();
             loop {
-                // At most 256 fields of at most 8 bytes, including alignment padding.
-                if offsets.len() >= 256 {
-                    return Err("too many struct fields".into());
-                }
-                let ty = self.ty()?;
-                if ty == Ty::Int(64) && !layout.i64_natural {
-                    return Err("struct requires explicit i64:64 alignment in data layout".into());
-                }
-                let bytes = ty.bytes()?;
-                let offset = size.next_multiple_of(bytes);
-                align = align.max(bytes);
-                offsets.push(offset);
-                size = offset + bytes;
+                let (ty, bytes) = self.scalar_field(layout)?;
+                record.push_field(bytes, bytes, Member::Scalar(ty))?;
                 if self.take("}") {
                     break;
                 }
                 self.expect(",")?;
             }
-            return Ok(Storage {
-                size: size.next_multiple_of(align),
-                element: None,
-                offsets,
-            });
+            return Ok(record.finish());
         }
         if self.take("[") {
             let count = self
@@ -291,13 +391,13 @@ impl Cursor<'_> {
             Ok(Storage {
                 size,
                 element: Some(elem),
-                offsets: Vec::new(),
+                ..Storage::empty_record()
             })
         } else {
             Ok(Storage {
                 size: self.ty()?.bytes()?,
                 element: None,
-                offsets: Vec::new(),
+                ..Storage::empty_record()
             })
         }
     }
@@ -510,17 +610,7 @@ fn byte_string(c: &mut Cursor<'_>, out: &mut Vec<u8>, expected: usize) -> Parsed
     Ok(())
 }
 
-fn constant_array(line: &str, budget: usize) -> Parsed<(&str, Vec<u8>)> {
-    let mut c = Cursor(line);
-    let name = c.name('@')?;
-    c.expect("=")?;
-    if !c.take("private") && !c.take("internal") {
-        return Err("expected private or internal linkage".into());
-    }
-    if !c.take("unnamed_addr") {
-        c.take("local_unnamed_addr");
-    }
-    c.expect("constant")?;
+fn constant_array(c: &mut Cursor<'_>, budget: usize) -> Parsed<Vec<u8>> {
     if !c.take("[") {
         return Err("expected integer array initializer".into());
     }
@@ -544,7 +634,7 @@ fn constant_array(line: &str, budget: usize) -> Parsed<(&str, Vec<u8>)> {
     if c.take("zeroinitializer") {
         data.resize(size, 0);
     } else if width == 8 && c.0.trim_start().starts_with("c\"") {
-        byte_string(&mut c, &mut data, size)?;
+        byte_string(c, &mut data, size)?;
     } else {
         c.expect("[")?;
         for i in 0..count {
@@ -559,6 +649,49 @@ fn constant_array(line: &str, budget: usize) -> Parsed<(&str, Vec<u8>)> {
         }
         c.expect("]")?;
     }
+    Ok(data)
+}
+
+fn constant_global<'a>(
+    line: &'a str,
+    budget: usize,
+    types: &BTreeMap<&str, Storage>,
+) -> Parsed<(&'a str, Vec<u8>)> {
+    let mut c = Cursor(line);
+    let name = c.name('@')?;
+    c.expect("=")?;
+    if !c.take("private") && !c.take("internal") {
+        return Err("expected private or internal linkage".into());
+    }
+    if !c.take("unnamed_addr") {
+        c.take("local_unnamed_addr");
+    }
+    c.expect("constant")?;
+    let data = if c.0.trim_start().starts_with('%') {
+        let record = types
+            .get(c.name('%')?)
+            .ok_or("unknown global record type")?;
+        let [(0, Member::Scalar(Ty::Int(w @ (8 | 16 | 32 | 64))))] = record.fields.as_slice()
+        else {
+            return Err("expected one integer field in global record".into());
+        };
+        let size = (*w / 8) as usize;
+        if record.size != size {
+            return Err("padded global record".into());
+        }
+        if size > budget {
+            return Err("global byte budget exceeded".into());
+        }
+        c.expect("{")?;
+        if c.ty()? != Ty::Int(*w) {
+            return Err("global record field type mismatch".into());
+        }
+        let value = int_literal(c.next()?, *w)?;
+        c.expect("}")?;
+        value.to_le_bytes()[..size].to_vec()
+    } else {
+        constant_array(&mut c, budget)?
+    };
     let mut aligned = false;
     while c.take(",") {
         if c.take("align") {
@@ -599,6 +732,7 @@ struct Use {
 }
 
 struct Decoder<'a, 'b> {
+    field_base: Option<Inst>,
     lp64: bool,
     globals: &'b BTreeMap<&'a str, usize>,
     types: &'b BTreeMap<&'a str, Storage>,
@@ -704,6 +838,61 @@ impl Decoder<'_, '_> {
         }
         c.end()?;
         Ok(Inst::Unary(self.define(dst, ret)?, op.into(), w, v))
+    }
+
+    fn project(
+        &mut self,
+        c: &mut Cursor<'_>,
+        record: &Storage,
+        base: &mut Val,
+    ) -> Parsed<(usize, Ty, Val)> {
+        let mut record = record;
+        let mut offset = 0usize;
+        loop {
+            let (Ty::Int(32), Val::Imm(field)) = self.typed(c)? else {
+                return Err("expected constant i32 struct field".into());
+            };
+            let (delta, kind) = record
+                .fields
+                .get(field as usize)
+                .ok_or("invalid struct field")?;
+            offset += delta;
+            if !c.take(",") {
+                return Ok((1, Ty::Int(64), Val::Imm(offset as u64)));
+            }
+            match kind {
+                Member::Scalar(_) => return Err("scalar field cannot be indexed".into()),
+                Member::Named(name) => {
+                    record = self.types.get(name.as_str()).ok_or("unknown field type")?
+                }
+                Member::Array(bytes) => {
+                    let (ty, index) = self.typed(c)?;
+                    let width = ty.integer()?;
+                    if offset == 0 {
+                        return Ok((*bytes, ty, index));
+                    }
+                    let Val::Imm(i) = index else {
+                        // Keep the fixed prefix and signed, scaled array index separate.
+                        // The extra register is private and cannot be named in input IR.
+                        let tmp = self.defs.len();
+                        if tmp >= 16384 {
+                            return Err("field base exceeds register budget".into());
+                        }
+                        self.defs.push(None);
+                        self.field_base =
+                            Some(Inst::Gep(tmp, *base, 1, 64, Val::Imm(offset as u64)));
+                        *base = Val::Reg(tmp);
+                        return Ok((*bytes, ty, index));
+                    };
+                    // Convert the signed index to a single byte displacement.
+                    let delta = crate::runtime::signed(i, width)
+                        .checked_mul(*bytes as i64)
+                        .and_then(|d| d.checked_add(offset as i64))
+                        .ok_or("array field displacement overflow")?;
+                    return Ok((1, Ty::Int(64), Val::Imm(delta as u64)));
+                }
+            }
+        }
     }
 
     fn heap_call(
@@ -997,7 +1186,7 @@ impl Decoder<'_, '_> {
                 let storage = c.resolve_storage(self.layout, self.types)?;
                 let mut stride = storage.size;
                 c.expect(",")?;
-                let p = self.pointer(&mut c)?;
+                let mut p = self.pointer(&mut c)?;
                 c.expect(",")?;
                 let (mut t, mut i) = self.typed(&mut c)?;
                 if c.take(",") {
@@ -1014,16 +1203,7 @@ impl Decoder<'_, '_> {
                         stride = elem;
                         (t, i) = self.typed(&mut c)?;
                     } else {
-                        let (Ty::Int(32), Val::Imm(field)) = self.typed(&mut c)? else {
-                            return Err("expected constant i32 struct field".into());
-                        };
-                        let offset = storage
-                            .offsets
-                            .get(field as usize)
-                            .ok_or("invalid struct field")?;
-                        stride = 1;
-                        t = Ty::Int(64);
-                        i = Val::Imm(*offset as u64);
+                        (stride, t, i) = self.project(&mut c, &storage, &mut p)?;
                     }
                 }
                 Inst::Gep(self.define(dst, Ty::Ptr)?, p, stride, t.integer()?, i)
@@ -1357,6 +1537,9 @@ impl Decoder<'_, '_> {
                 if term != (pos + 1 == lines.len()) {
                     return Err(format!("line {n}: expected one final terminator"));
                 }
+                if let Some(base) = self.field_base.take() {
+                    out.push(base);
+                }
                 out.push(ins);
             }
             for &succ in &edges[i] {
@@ -1396,7 +1579,7 @@ impl Decoder<'_, '_> {
             }
         }
         let sig = &self.body.sig;
-        let regs = lower_switches(&mut blocks, self.body.registers.len(), switches)?;
+        let regs = lower_switches(&mut blocks, self.defs.len(), switches)?;
         Ok(Function {
             name: sig.name.into(),
             args: sig.args.iter().map(|a| a.1.bits()).collect(),
@@ -1419,6 +1602,7 @@ pub fn parse(input: &str) -> Parsed<Module> {
     let mut struct_layout = None;
     let mut lp64 = true;
     let mut type_lines = Vec::new();
+    let mut global_lines = Vec::new();
     let mut globals = Vec::new();
     let mut global_ids = BTreeMap::new();
     let mut budget = 1024 * 1024;
@@ -1445,16 +1629,10 @@ pub fn parse(input: &str) -> Parsed<Module> {
             let s = line.split(", !").next().unwrap_or_default().trim_end();
             lines.push((n, s));
         } else if line.starts_with('@') {
-            if globals.len() >= 1024 {
+            if global_lines.len() >= 1024 {
                 return Err(format!("line {n}: too many globals"));
             }
-            let (name, data) =
-                constant_array(line, budget).map_err(|e| format!("line {n}: global: {e}"))?;
-            if global_ids.insert(name, globals.len()).is_some() {
-                return Err(format!("line {n}: duplicate global"));
-            }
-            budget -= data.len();
-            globals.push(data);
+            global_lines.push((n, line));
         } else if line.starts_with('%') {
             if type_lines.len() >= 1024 {
                 return Err(format!("line {n}: too many named structs"));
@@ -1505,29 +1683,41 @@ pub fn parse(input: &str) -> Parsed<Module> {
         return Err("missing or incomplete function".into());
     }
     // Read definitions after the module header pass so every type uses the same
-    // DataLayout. Nested named types are intentionally not resolved recursively.
+    // DataLayout. Resolve named fields after indexing all type names.
     let layout = struct_layout.unwrap_or(StructLayout {
         natural: true,
         i64_natural: true,
     });
-    let mut types = BTreeMap::new();
+    let mut records = Records {
+        layout,
+        pending: BTreeMap::new(),
+        resolved: BTreeMap::new(),
+    };
     for (line, source) in type_lines {
-        let parsed = (|| -> Parsed<(&str, Storage)> {
-            let mut c = Cursor(source);
+        let mut c = Cursor(source);
+        let name = (|| -> Parsed<&str> {
             let name = c.name('%')?;
             c.expect("=")?;
             c.expect("type")?;
-            if c.peek() != Some("{") {
-                return Err("expected unpacked scalar struct".into());
-            }
-            let storage = c.storage(layout)?;
-            c.end()?;
-            Ok((name, storage))
+            Ok(name)
         })()
         .map_err(|e| format!("line {line}: named struct: {e}"))?;
-        if types.insert(parsed.0, parsed.1).is_some() {
+        if records.pending.insert(name, (line, c)).is_some() {
             return Err(format!("line {line}: duplicate named struct"));
         }
+    }
+    while let Some(&name) = records.pending.keys().next() {
+        records.resolve(name, 1)?;
+    }
+    let types = records.resolved;
+    for (n, line) in global_lines {
+        let (name, data) =
+            constant_global(line, budget, &types).map_err(|e| format!("line {n}: global: {e}"))?;
+        if global_ids.insert(name, globals.len()).is_some() {
+            return Err(format!("line {n}: duplicate global"));
+        }
+        budget -= data.len();
+        globals.push(data);
     }
     let mut signatures = BTreeMap::new();
     for (i, body) in bodies.iter().enumerate() {
@@ -1546,6 +1736,7 @@ pub fn parse(input: &str) -> Parsed<Module> {
         }
         functions.push(
             Decoder {
+                field_base: None,
                 lp64,
                 globals: &global_ids,
                 layout,

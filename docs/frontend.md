@@ -35,10 +35,13 @@ execution model needs. It is not a general replacement for the LLVM verifier.
   and coalesces duplicate arms once their new predecessors are known.
 - The decoder indexes every function, label and register before resolving uses.
   It checks signatures, register types, terminators, predecessor sets and SSA
-  dominance. A phi operand belongs to its predecessor edge. For each definition
-  block needed by the check, remove it and find which use blocks remain
-  reachable from entry. This simple algorithm handles cycles without recursively
-  traversing untrusted graphs. The block limit bounds the cost of the cache.
+  dominance. A phi operand belongs to its predecessor edge. Iterative DFS
+  computes reverse postorder. Repeated predecessor intersections compute
+  immediate dominators until stable, then dominator-tree preorder intervals
+  answer each dominance query. The independent test oracle removes each
+  candidate node and recomputes reachability on all 4,096 four-node directed
+  graphs without incoming edges to entry. It tests reachable graphs for
+  dominance and checks that disconnected graphs are rejected.
 - Calls require a definition in the same module, a supported intrinsic or a
   matching external C absolute-value or allocation shim. Local definitions take
   precedence over `abs` (i32), `labs` (i32 or i64) and `llabs` (i64). The shims
@@ -85,9 +88,9 @@ Only direct, default C calling convention calls use the guest allocator.
 
 ## Read-only globals
 
-The module can contain 1,024 private or internal constant arrays totaling
+The module can contain 1,024 private or internal constants totaling
 at most 1 MiB of decoded bytes. The budget includes `zeroinitializer` arrays.
-Supported elements are i8, i16, i32 and i64, with little-endian storage.
+Supported array elements are i8, i16, i32 and i64, with little-endian storage.
 Each initializer must match the declared length and element type exactly.
 
 ```llvm
@@ -99,20 +102,29 @@ LLVM byte strings decode two hexadecimal digits after a backslash or a
 doubled backslash. No terminator is added. A semicolon or metadata-like
 sequence inside the string is data. Trailing alignment and numbered metadata
 attachments are parsed separately. Address operands such as `ptr @weights`
-refer to guest storage by declaration order. No recursive constant expressions,
-relocations, mutable objects, scalar globals or aggregate initializers beyond
-these arrays are accepted.
+refer to guest storage by declaration order.
 
-For LZ4 1.10.0 the Clang 19 size-optimized and -O2 modules passed the three
-array declarations but reached the 512-block function budget while collecting
-`LZ4_compress_fast_continue`. At -O0 the earlier blocker was a non-array
-constant initialized with `%union.anon { i32 1 }`. Later type resolution and
-execution remain unverified for these modules.
+A named record with exactly one i8, i16, i32 or i64 field can also be a
+constant. The explicit field type must equal the declared type and the entire
+record size must equal the field width in bytes. The record shares the same
+decoded size budget as arrays. For example, `%Word = type { i32 }` permits
+`@one = private constant %Word { i32 1 }`. This does not permit general
+aggregate initializers, relocations, scalar globals or mutable objects.
+
+For LZ4 1.10.0 the earlier 512-block cap stopped
+`LZ4_compress_fast_continue`. With the larger budget and named record
+resolution, the Clang 19 -O2 and -Os modules passed layout resolution.
+The next rejected operation was `ptrtoint ptr %1 to i64` at line 46. The
+-O0 module stopped at line 10,315 during block collection in
+`LZ4_compress_fast_extState`, before global decoding. In a separate probe,
+LLVM 19 accepted the same -O0 type and global declarations plus an i32
+load from the `%union.anon { i32 1 }` constant. The interpreter returned 1.
+The complete LZ4 modules remain unsupported.
 
 ## Literal and named struct layout
 
 An unpacked literal or named struct in `alloca` or `getelementptr` may contain
-1 to 256 scalar fields. The supported target model uses little-endian
+1 to 256 fields. Literal structs take scalar fields only. The supported target model uses little-endian
 storage, 64-bit default pointers and natural field alignment. Each supported
 scalar aligns to its storage size (one byte for i1). The total size includes
 padding to the largest field alignment. With no DataLayout line, Remelt
@@ -123,9 +135,22 @@ structs. This is a narrow check rather than a full LLVM DataLayout parser.
 
 Field selection requires a zero base index and a constant in-range i32
 field number. The frontend lowers the selection to a byte offset. A single
-index without field selection strides by the padded aggregate size. Packed,
-nested and empty structs, array fields and direct aggregate loads, stores or
-returns are outside the subset.
+index without field selection strides by the padded aggregate size. Packed
+and empty structs, arrays of aggregates, inline nested literals and direct
+aggregate loads, stores or returns are outside the subset.
+
+Named structs additionally permit other named structs and nonempty fixed
+arrays of supported scalars as fields. Alignment is the maximum field
+alignment. Arrays use element alignment. The decoder memoizes named layouts,
+rejecting by-value cycles, nesting beyond 16 record levels or a record size
+over 16 MiB. A GEP can traverse several constant field indices followed by
+a signed scalar array index. The runtime uses allocation bounds, not a
+separate array-subobject bound. A variable array index after a nonzero
+field offset requires an extra register and one more guest GEP.
+
+The shape `{ [4096 x i32], ptr, ptr, i32, i32, i32 }` has a 16,416-byte
+stride with the last i32 at offset 16,408. A regression case accesses this
+table through a forward-declared wrapper and checks both offsets and values.
 
 Up to 1,024 named definitions such as `%struct.Entry = type { i8, i32, i16 }`
 can appear at module scope. The decoder resolves names against the final
@@ -151,7 +176,8 @@ checks these values without requiring pointer-to-integer support in Remelt.
 
 The parser accepts at most 8 MiB per module, 64 KiB per line, 1,024 definitions,
 65,536 body lines including labels and 256 bytes per identifier. Each function
-is limited to 256 arguments, 512 blocks and 16,384 registers including arguments.
+is limited to 256 arguments, 1,024 blocks and 16,384 registers including arguments.
+Each switch is limited to 512 cases. Lowered blocks must fit the same budget.
 These are implementation budgets. They do not imply an execution time limit.
 
 ## Experiments

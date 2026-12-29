@@ -8,11 +8,12 @@
       "tool": "Kani 0.69.0",
       "kind": "bounded_model_check",
       "source": "src/proofs.rs",
+      "snapshot": "b2a893afe4b018afa8c6295dfaadd5fd370cedf7",
       "implementation": "src/runtime.rs",
-      "runtime_blob_at_run": "227d8d0b11c4f089da10c83efc0bc8c3b14a8579",
+      "runtime_blob_at_run": "3b75515fe0cde383039f6760f772592e4ada10f3",
       "assumptions": [
         "Standalone crate containing the runtime and proof modules, Rust beta-2026-12-22, edition 2024.",
-        "The snapshot predates the separate fma helper. The properties concern integer and fuel operations only."
+        "The harnesses cover integer, offset and fuel operations. They do not exercise heap allocation or deallocation."
       ],
       "last_run": { "status": "passed", "harnesses": 8, "failures": 0 },
       "properties": [
@@ -30,21 +31,23 @@
       "tool": "Kani 0.69.0",
       "kind": "bounded_model_check",
       "source": "scripts/prove-generated.sh",
-      "implementation": "Rust emitted for the two embedded IR fixtures",
+      "implementation": "Rust emitted for the three embedded IR fixtures",
       "assumptions": [
         "The exact branch and loop structures are fixed by the fixtures.",
-        "Each harness invokes an internal generated entry point with the expected argument types."
+        "Each harness invokes a generated entry point with the expected argument types."
       ],
-      "last_run": { "status": "passed", "harnesses": 2, "failures": 0 },
+      "last_run": { "status": "passed", "harnesses": 3, "failures": 0 },
       "properties": [
         { "name": "selected_edge_has_exact_cost", "scope": "Both branch choices, two arbitrary u64 inputs and any initial u64 budget. Check the selected PHI, exhaustion and fuel remaining on paths costing three or four instructions.", "unwind": null },
-        { "name": "simultaneous_swap", "scope": "Two arbitrary u64 inputs and either observed register after one loop back edge. Fixed budget of 11.", "unwind": 12 }
+        { "name": "simultaneous_swap", "scope": "Two arbitrary u64 inputs and either observed register after one loop back edge. Fixed budget of 11.", "unwind": 12 },
+        { "name": "promoted_byte_matches_specification", "scope": "Optimized private byte slot and constant product, arbitrary u64 argument and budget. Check low byte plus 140 modulo 256 and the eight-unit success threshold.", "unwind": 12 }
       ]
     },
     {
       "tool": "Verus 0.2026.12.27.fb52791",
       "kind": "bit_vector_proof",
       "source": "proofs/pack.py",
+      "snapshot": "b2a893afe4b018afa8c6295dfaadd5fd370cedf7",
       "implementation": "src/runtime.rs pack expression",
       "assumptions": [
         "The extractor identifies one pack expression with a u64 address and u32 offset."

@@ -26,14 +26,14 @@ for src in zlib/adler32.c lz4/lz4.c; do
 done
 ```
 
-| Input | Clang | LLVM definitions | Current check result |
+| Input | Clang | LLVM definitions | Latest whole-module check |
 | --- | --- | ---: | --- |
 | adler32.c | -O0 | 5 | Accepted |
 | adler32.c | -O2 | 4 | Accepted |
 | adler32.c | -Os | 5 | Accepted |
-| lz4.c | -O0 | 69 | Line 15, global expected integer array initializer |
-| lz4.c | -O2 | 53 | Line 11054, invalid, duplicate or excessive blocks |
-| lz4.c | -Os | 54 | Line 10331, invalid, duplicate or excessive blocks |
+| lz4.c | -O0 | 69 | Line 10315, 1,025th block exceeds limit |
+| lz4.c | -O2 | 53 | Line 46, ptrtoint unsupported |
+| lz4.c | -Os | 54 | Line 46, ptrtoint unsupported |
 
 The first zlib -O2 run rejected a PHI containing `poison` on line 67.
 After adding shadow flags to track explicit poison through PHI edges, the
@@ -46,14 +46,21 @@ at -O0 and line 9 at -O2 and -Os. With read-only global arrays enabled,
 all three modules progressed beyond that string.
 
 - At -O0 the next global initializes a named union with an integer member.
-  The global parser accepts a limited set of array initializers.
+  The initial parser accepted only arrays. A probe using the original
+  declarations now reads the union member as 1. Parsing the full unit
+  reaches the 1,025th block of LZ4_compress_fast_extState before type
+  resolution. See [the extracted routines](lz4.md) for separate results.
 - At -O2 and -Os, the first rejection occurred on the 513th block of
   `LZ4_compress_fast_continue`. Counting the implicit entry block, that
   function contains 549 blocks at -O2 and 515 at -Os. Both exceed the
-  measured frontend limit of 512 blocks per function.
+  original frontend limit of 512 blocks per function. With immediate
+  dominators and a 1,024-block budget, both modules reached layout
+  resolution. The next unsupported field was a nested array. After adding
+  nested layouts, both hit a pointer-to-integer cast on line 46. Encoding
+  a guest ID as a native address would not preserve address arithmetic.
 
 These diagnostics identify only the first stop. Other unsupported constructs
-may remain. No limits were relaxed or upstream sources changed for this run.
+may remain. Upstream sources were unchanged across these trials.
 
 ## Read-only global probe
 

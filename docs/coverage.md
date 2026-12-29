@@ -101,14 +101,14 @@ additional context to be valid standalone LLVM programs.
   Missing layouts use the model above. The target triple is informational.
   There is no general target ABI or complete DataLayout implementation.
 - Stack slots support scalars, fixed one-dimensional arrays and a restricted
-  set of flat literal and named structures. See [layout limits](frontend.md). Only
+  set of flat literals and nested named structures. See [layout limits](frontend.md). Only
   i1/i8/i16/i32/i64, float, double and opaque pointers have storage rules. Addressing uses
   guest allocation IDs and bounded byte offsets. Pointer comparisons are
   limited to null equality or inequality. General provenance, aliasing and
   alignment promises are not verified. Atomic and volatile access is rejected.
 - Calls resolve by name after module linking, with exact argument and return
   types for defined functions. Recognized intrinsic families and C absolute
-  value shims are listed in [the frontend contract](frontend.md). Declaration
+  value shims and [heap operations](heap.md) are listed in [the frontend contract](frontend.md). Declaration
   lines do not authorize arbitrary native calls. Indirect calls, varargs and
   exception handling have no execution model.
 - Control flow requires reachable blocks with explicit terminators and no

@@ -6,6 +6,9 @@ on:
     paths:
       - src/runtime.rs
       - src/proofs.rs
+      - src/codegen.rs
+      - src/opt.rs
+      - scripts/prove-generated.sh
       - proofs/**
       - fuzz/**
       - .github/workflows/verification.yml
@@ -90,7 +93,7 @@ jobs:
       - name: Install native tools and stable Rust
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y mold clang-19
+          sudo apt-get install -y mold clang-19 llvm-19
           dirname "$(readlink -f "$(command -v clang-19)")" >> "$GITHUB_PATH"
           rustup toolchain install stable --profile minimal
           rustup default stable
@@ -98,7 +101,11 @@ jobs:
         run: bash scripts/compat.sh
       - name: Compare memcmp results with native musl
         run: bash scripts/compat-extra.sh
+      - name: Compare musl decimal parsing with native C and known integers
+        run: bash scripts/compat-atoi.sh
       - name: Compare compiler-rt parity with bit counts
         run: bash scripts/compat-compiler-rt.sh
       - name: Compare zlib Adler-32 with native C and Rust
         run: bash scripts/compat-zlib.sh
+      - name: Compare extracted LZ4 sizing functions with native LZ4
+        run: bash scripts/compat-lz4.sh

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verify two actual emissions, including the internal fast and dispatcher paths.
+# Verify three actual emissions, including the internal fast and dispatcher paths.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ -z ${REMELT:-} ]]; then
@@ -76,3 +76,34 @@ fn simultaneous_swap() {
 }
 RS
 RUSTFLAGS=--edition=2024 "$verifier" --output-format terse swap.rs
+
+cat > promoted.ll <<'IR'
+define i8 @f(i8 %x) {
+  %p = alloca i8
+  store i8 %x, ptr %p
+  %a = load i8, ptr %p
+  %k = mul i8 99, 4
+  %b = add i8 %a, %k
+  store i8 %b, ptr %p
+  %c = load i8, ptr %p
+  ret i8 %c
+}
+IR
+"$compiler" emit promoted.ll --opt -o promoted.rs
+grep -Fq 'let mut r = [0u64;' promoted.rs
+cat >> promoted.rs <<'RS'
+
+#[kani::proof]
+#[kani::unwind(12)]
+fn promoted_byte_matches_specification() {
+    let x: u64 = kani::any();
+    let fuel: u64 = kani::any();
+    let result = run("f", &[x], fuel);
+    if fuel >= 8 {
+        assert_eq!(result, Ok(u64::from((x as u8).wrapping_add(140))));
+    } else {
+        assert!(result.is_err());
+    }
+}
+RS
+RUSTFLAGS=--edition=2024 "$verifier" --output-format terse promoted.rs
