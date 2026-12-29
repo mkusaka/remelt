@@ -1,6 +1,11 @@
 name: LLVM version matrix
 
 on:
+  workflow_call:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/llvm.yml
   workflow_dispatch:
   schedule:
     - cron: '31 4 * * 3'

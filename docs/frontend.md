@@ -25,9 +25,10 @@ execution model needs. It is not a general replacement for the LLVM verifier.
   result after cancellation. Use `-ffp-contract=off` for a reference program
   that requires separate multiply and add operations.
 - Supported operations cover integer arithmetic and shifts, bitwise operations,
-  integer comparisons, null checks, integer extension and truncation, select,
+  integer and pointer comparisons, integer extension and truncation, select,
   phi, alloca, load, store, GEP, direct calls, branches, switch and returns. The scalar
-  LLVM signed and unsigned minimum and maximum intrinsics lower to binary ops. Nonvolatile memcpy, memmove and
+  LLVM minimum, maximum, unsigned saturating addition and unsigned saturating
+  subtraction intrinsics lower to binary ops. Nonvolatile memcpy, memmove and
   memset intrinsics accept default-address-space pointers and integer lengths.
 - A switch may span multiple lines. The validator checks the original edge
   multiplicities and requires equal phi values on parallel edges. Lowering
@@ -114,12 +115,14 @@ aggregate initializers, relocations, scalar globals or mutable objects.
 For LZ4 1.10.0 the earlier 512-block cap stopped
 `LZ4_compress_fast_continue`. With the larger budget and named record
 resolution, the Clang 19 -O2 and -Os modules passed layout resolution.
-The next rejected operation was `ptrtoint ptr %1 to i64` at line 46. The
+Guest address support advances both past the cast at line 46. The default
+-O2 build now stops at a vector load on line 277 and -Os at a vector
+insertion on line 10,368. The
 -O0 module stopped at line 10,315 during block collection in
 `LZ4_compress_fast_extState`, before global decoding. In a separate probe,
 LLVM 19 accepted the same -O0 type and global declarations plus an i32
 load from the `%union.anon { i32 1 }` constant. The interpreter returned 1.
-The complete LZ4 modules remain unsupported.
+These three configurations still need additional support.
 
 ## Literal and named struct layout
 
@@ -213,3 +216,23 @@ is deliberately conservative. LLVM may propagate poison beyond an arithmetic
 operation without observing it. Remelt cannot yet reproduce that case or
 track every source of poison. Extra PHIs and checks count towards register
 and instruction budgets. See the [zlib experiment](library-gaps.md).
+
+## Guest addresses
+
+`ptrtoint ptr ... to i64` and `inttoptr i64 ... to ptr` preserve the guest
+address bits. Identity bitcasts are supported for scalars including pointers.
+Use explicit pointer conversions when crossing between pointer and integer
+types. Other integer widths and address spaces are rejected.
+
+An allocation begins at offset zero. The high 32 bits identify its guest
+allocation and the low 32 bits hold the byte offset. Null encodes as zero.
+Equality and inequality compare all bits. Unsigned pointer ordering requires
+matching high halves and rejects literal null operands. Signed pointer
+ordering is unsupported. Casts never produce a host pointer. Access still
+checks the guest allocation and range.
+
+Use address arithmetic for round trips or offsets within a single object.
+Integer arithmetic can change the allocation ID and does not carry provenance.
+The IDs provide no isolation between guest objects. Native address values,
+relative placement of different objects, address-dependent hashing and the
+alignment of an arbitrary native caller's buffer have no equivalence guarantee.

@@ -36,23 +36,30 @@ These thresholds bound the size of local arrays. Their performance on large
 functions has not been established.
 
 Inside a mixed module without globals the general backend specializes scalar entry points
-with 2 to 64 acyclic blocks, at most 128 registers and no calls or memory
-operations. A topological pass orders blocks independently of source layout.
+with 2 to 64 reachable blocks, at most 128 registers and no calls or memory
+operations. All blocks must be reachable, with no edges into the entry block.
+A depth-first traversal orders blocks in reverse postorder. For acyclic
+functions this gives a topological ordering independent of source layout.
 Each edge stages all incoming PHI values before assigning them. A block guard
-and a checked fuel subtraction replace repeated dispatcher visits. Cycles
-fall back to the general dispatcher. When every function qualifies, the emitter omits the
+and a checked fuel subtraction replace repeated dispatcher visits. For cycles,
+the emitter wraps the guards in a Rust loop. A self edge or backward edge
+updates the destination and continues the loop. Forward edges fall through
+to the selected guard. Each iteration must enter at least one block and
+charge its fuel, even when the guest loop has no exit. The fixed-arity
+path uses stack registers and no guest machine. This still incurs guard
+checks, especially for nested loops. When every function qualifies, the emitter omits the
 dispatcher and shares one implementation between regular calls and buffer
 calls. In mixed modules, the buffer API and internal calls retain the general
 path. See the [measurement](compat.md).
 
-When a whole module uses straight-line scalar functions or a complete acyclic
+When a whole module uses straight-line scalar functions or a complete register-only
 plan, the emitter leaves out the memory machine, heap allocator, pointer
 arithmetic and dispatcher. It shares the exact masking and sign-extension
 helpers with the interpreter. A call to a checked arithmetic helper pulls in
 the arithmetic family together so floating-point and integer conversions
 keep their dependencies. The [size recheck](recheck.md) measures this change.
 
-All strategies charge a block's instruction count on entry, including PHIs and
+All strategies charge a lowered block's instruction count on entry, including PHIs and
 the terminator. A continuation does not charge again. Bulk copies and fills also
 consume one unit per byte before they access memory. Fuel bounds guest instruction
 counts, with no guarantee on wall time or the cost of individual instructions.
@@ -142,7 +149,7 @@ aliasing keep checked guest memory.
 ## Fixed-arity Rust calls
 
 A module lowered entirely by the straight-line backend exposes an inline
-`entry_N` for every function. The DAG backend exposes the same API for
+`entry_N` for every function. The direct branch and loop backend exposes the same API for
 functions eligible for its direct path. Modules with globals and dispatcher-only
 functions use the dynamic API. In mixed modules a straight-line function
 can stay on the dispatcher. N is the zero-based function position in the

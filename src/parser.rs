@@ -1069,7 +1069,8 @@ impl Decoder<'_, '_> {
                     y,
                 )
             }
-            "fptoui" | "fptosi" | "uitofp" | "sitofp" | "fptrunc" | "fpext" | "bitcast" => {
+            "fptoui" | "fptosi" | "uitofp" | "sitofp" | "fptrunc" | "fpext" | "bitcast"
+            | "ptrtoint" | "inttoptr" => {
                 let (from, x) = self.typed(&mut c)?;
                 c.expect("to")?;
                 let to = c.ty()?;
@@ -1078,12 +1079,22 @@ impl Decoder<'_, '_> {
                     | ("uitofp" | "sitofp", Ty::Int(_), Ty::Float(_))
                     | ("fptrunc", Ty::Float(64), Ty::Float(32))
                     | ("fpext", Ty::Float(32), Ty::Float(64)) => true,
-                    ("bitcast", Ty::Int(a), Ty::Float(b))
-                    | ("bitcast", Ty::Float(a), Ty::Int(b)) => a == b,
+                    ("ptrtoint", Ty::Ptr, Ty::Int(64)) | ("inttoptr", Ty::Int(64), Ty::Ptr) => true,
+                    ("bitcast", a, b) => {
+                        a == b
+                            || (!matches!(a, Ty::Ptr | Ty::Void)
+                                && !matches!(b, Ty::Ptr | Ty::Void)
+                                && a.bits() == b.bits())
+                    }
                     _ => false,
                 };
                 if !valid {
-                    return Err("invalid floating cast".into());
+                    return Err(match op {
+                        "ptrtoint" | "inttoptr" => "expected ptr and i64",
+                        "bitcast" => "invalid bitcast",
+                        _ => "invalid floating cast",
+                    }
+                    .into());
                 }
                 Inst::Cast(self.define(dst, to)?, op.into(), from.bits(), x, to.bits())
             }
@@ -1102,11 +1113,18 @@ impl Decoder<'_, '_> {
                 if matches!(t, Ty::Float(_)) {
                     return Err("icmp cannot compare floats".into());
                 }
-                if t == Ty::Ptr && (!matches!(pred, "eq" | "ne") || ![x, y].contains(&Val::Imm(0)))
-                {
-                    return Err("only null pointer comparisons supported".into());
-                }
-                Inst::Cmp(self.define(dst, Ty::Int(1))?, pred.into(), t.bits(), x, y)
+                let pred = if t == Ty::Ptr {
+                    if pred.starts_with('s') {
+                        return Err("signed pointer comparisons unsupported".into());
+                    }
+                    if pred.starts_with('u') && [x, y].contains(&Val::Imm(0)) {
+                        return Err("ordered null pointer comparisons unsupported".into());
+                    }
+                    format!("p{pred}")
+                } else {
+                    pred.into()
+                };
+                Inst::Cmp(self.define(dst, Ty::Int(1))?, pred, t.bits(), x, y)
             }
             "zext" | "sext" | "trunc" => {
                 while matches!(c.peek(), Some("nneg" | "nuw" | "nsw")) {
@@ -1306,8 +1324,10 @@ impl Decoder<'_, '_> {
                     {
                         return self.unary_call(&mut c, dst, kind, ret);
                     }
-                    if !matches!(kind, "smax" | "smin" | "umax" | "umin")
-                        || width.parse::<u32>() != Ok(w)
+                    if !matches!(
+                        kind,
+                        "smax" | "smin" | "umax" | "umin" | "uadd.sat" | "usub.sat"
+                    ) || width.parse::<u32>() != Ok(w)
                     {
                         return Err("unsupported intrinsic or invalid width".into());
                     }

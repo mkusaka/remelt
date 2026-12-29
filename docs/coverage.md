@@ -4,7 +4,7 @@ This inventory follows the [LLVM 19.1.7 instruction definitions](https://github.
 IDs 58 and 59 are internal pass placeholders, leaving 65 assembly opcodes.
 The table uses assembly spellings. `subset` means at least one covered form
 has an executable example. `reject` means the frontend rejects the opcode
-itself. The totals (43 and 22) measure syntax categories, not program coverage
+itself. The totals (45 and 20) measure syntax categories, not program coverage
 or proof of semantic equivalence.
 
 Run `cargo test --locked --test contract` with the selected frontend. The test
@@ -63,8 +63,8 @@ additional context to be valid standalone LLVM programs.
 | 44 | `sitofp` | subset | cast |
 | 45 | `fptrunc` | subset | cast |
 | 46 | `fpext` | subset | cast |
-| 47 | `ptrtoint` | reject | cast |
-| 48 | `inttoptr` | reject | cast |
+| 47 | `ptrtoint` | subset | cast |
+| 48 | `inttoptr` | subset | cast |
 | 49 | `bitcast` | subset | cast |
 | 50 | `addrspacecast` | reject | cast |
 | 51 | `cleanuppad` | reject | funcletpad |
@@ -103,8 +103,10 @@ additional context to be valid standalone LLVM programs.
 - Stack slots support scalars, fixed one-dimensional arrays and a restricted
   set of flat literals and nested named structures. See [layout limits](frontend.md). Only
   i1/i8/i16/i32/i64, float, double and opaque pointers have storage rules. Addressing uses
-  guest allocation IDs and bounded byte offsets. Pointer comparisons are
-  limited to null equality or inequality. General provenance, aliasing and
+  guest allocation IDs and bounded byte offsets. Pointer equality compares guest addresses.
+  Unsigned ordering requires matching allocation IDs. Identity bitcasts are accepted.
+  `ptrtoint` and `inttoptr` preserve 64-bit guest addresses. See the
+  [address contract](frontend.md#guest-addresses). General provenance, aliasing and
   alignment promises are not verified. Atomic and volatile access is rejected.
 - Calls resolve by name after module linking, with exact argument and return
   types for defined functions. Recognized intrinsic families and C absolute

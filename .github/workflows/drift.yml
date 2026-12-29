@@ -1,6 +1,12 @@
 name: LLVM instruction drift
 
 on:
+  workflow_call:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/drift.yml
+      - scripts/check-llvm.py
   workflow_dispatch:
   schedule:
     - cron: '23 5 * * 2'

@@ -102,3 +102,20 @@ fn byte_shifts_reject_oversized_counts() {
         (x as i8).checked_shr(n.into()).map(|v| u64::from(v as u8))
     );
 }
+
+#[kani::proof]
+#[kani::unwind(16)]
+fn pointer_tokens_round_trip_and_order() {
+    let a: u64 = kani::any();
+    let b: u64 = kani::any();
+    let bits = cast("ptrtoint", 64, a, 64).unwrap();
+    assert_eq!(bits, a);
+    assert_eq!(cast("inttoptr", 64, bits, 64), Ok(a));
+    let ordered = crate::runtime::cmp("pult", 64, a, b);
+    if a / (1u64 << 32) == b / (1u64 << 32) {
+        assert_eq!(ordered, Ok(u64::from((a as u32) < (b as u32))));
+    } else {
+        assert!(ordered.is_err());
+    }
+    assert_eq!(crate::runtime::cmp("peq", 64, a, b), Ok(u64::from(a == b)));
+}

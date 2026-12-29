@@ -440,3 +440,54 @@ fn main(){
     );
     build_and_run(&source, "heap");
 }
+
+#[test]
+fn scalar_loops_use_fixed_registers_and_charge_every_iteration() {
+    let module = remelt::parser::parse(concat!(
+        include_str!("../examples/triangular.ll"),
+        r#"
+define i64 @swap(i64 %x, i64 %y, i32 %n) {
+entry:
+  br label %header
+exit:
+  ret i64 %a
+header:
+  %a = phi i64 [ %x, %entry ], [ %b, %header ]
+  %b = phi i64 [ %y, %entry ], [ %a, %header ]
+  %i = phi i32 [ %n, %entry ], [ %dec, %header ]
+  %dec = sub i32 %i, 1
+  %again = icmp ne i32 %i, 0
+  br i1 %again, label %header, label %exit
+}
+define void @forever() {
+  br label %spin
+spin:
+  br label %spin
+}
+"#
+    ))
+    .unwrap();
+    let mut code = generate(&module).unwrap();
+    assert!(!code.contains("struct Frame"));
+    assert!(!code.contains("struct Machine"));
+    assert!(code.contains("continue;"));
+    code.push_str(
+        r#"
+fn main() {
+    for n in 0..=128 {
+        let fuel = 6 + 7*n;
+        assert_eq!(entry_0(&[n], fuel), Ok(n*(n+1)/2));
+        assert_eq!(entry_0(&[n], fuel-1), Err("out of fuel"));
+        let cost = 8 + 6*n;
+        let args = [23, 91, n+(1<<32)];
+        let expected = if n%2==0 {23} else {91};
+        assert_eq!(entry_1(&args, cost), Ok(expected));
+        assert_eq!(run("swap", &args, cost), Ok(expected));
+        assert_eq!(entry_1(&args, cost-1), Err("out of fuel"));
+    }
+    assert_eq!(entry_2(&[], 10000), Err("out of fuel"));
+}
+"#,
+    );
+    build_and_run(&code, "loops");
+}

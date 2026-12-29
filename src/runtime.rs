@@ -314,6 +314,8 @@ pub(crate) fn bin(op: &str, w: u32, a: u64, b: u64) -> Trap<u64> {
             };
         }
         "add" => a.wrapping_add(b),
+        "usub.sat" => a.saturating_sub(b),
+        "uadd.sat" => a.saturating_add(b).min(m),
         "sub" => a.wrapping_sub(b),
         "mul" => a.wrapping_mul(b),
         "and" => a & b,
@@ -346,6 +348,17 @@ pub(crate) fn bin(op: &str, w: u32, a: u64, b: u64) -> Trap<u64> {
 }
 
 pub(crate) fn cmp(op: &str, w: u32, a: u64, b: u64) -> Trap<u64> {
+    if let Some(predicate) = op.strip_prefix('p') {
+        if w != 64 {
+            return Err("invalid pointer width");
+        }
+        return match predicate {
+            "eq" => Ok(u64::from(a == b)),
+            "ne" => Ok(u64::from(a != b)),
+            "ult" | "ule" | "ugt" | "uge" if a >> 32 == b >> 32 => cmp(predicate, 64, a, b),
+            _ => Err("unsupported guest pointer ordering"),
+        };
+    }
     let (a, b) = (a & mask(w), b & mask(w));
     Ok(u64::from(match op {
         pred if pred.starts_with('f') => {
@@ -367,7 +380,8 @@ pub(crate) fn cmp(op: &str, w: u32, a: u64, b: u64) -> Trap<u64> {
 
 pub(crate) fn cast(op: &str, w: u32, a: u64, out: u32) -> Trap<u64> {
     let v = match op {
-        "bitcast" if w == out && matches!(w, 32 | 64) => a,
+        "bitcast" if w == out && (1..=64).contains(&w) => a,
+        "ptrtoint" | "inttoptr" if w == 64 && out == 64 => a,
         "fptrunc" if w == 64 && out == 32 => u64::from((f64::from_bits(a) as f32).to_bits()),
         "fpext" if w == 32 && out == 64 => f64::from(f32::from_bits(a as u32)).to_bits(),
         "sitofp" | "uitofp" if (1..=64).contains(&w) => match (op, out) {

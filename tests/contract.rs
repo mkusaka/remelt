@@ -51,6 +51,14 @@ fn accepted(op: &str) -> (&'static str, u64) {
             "%v = fpext float 2.5 to double\n%r = fptoui double %v to i8\nret i8 %r",
             2,
         ),
+        "ptrtoint" => (
+            "%r = ptrtoint ptr null to i64\n%b = trunc i64 %r to i8\nret i8 %b",
+            0,
+        ),
+        "inttoptr" => (
+            "%p = inttoptr i64 0 to ptr\n%c = icmp eq ptr %p, null\n%b = zext i1 %c to i8\nret i8 %b",
+            1,
+        ),
         "bitcast" => (
             "%v = bitcast i32 1065353216 to float\n%r = fptoui float %v to i8\nret i8 %r",
             1,
@@ -113,8 +121,6 @@ fn rejected(op: &str) -> &'static str {
         "fence" => "fence seq_cst",
         "cmpxchg" => "%r = cmpxchg ptr %p, i32 1, i32 2 seq_cst seq_cst",
         "atomicrmw" => "%r = atomicrmw add ptr %p, i32 1 seq_cst",
-        "ptrtoint" => "%r = ptrtoint ptr null to i64",
-        "inttoptr" => "%r = inttoptr i64 0 to ptr",
         "addrspacecast" => "%r = addrspacecast ptr null to ptr addrspace(1)",
         "cleanuppad" => "%r = cleanuppad within none []",
         "catchpad" => "%r = catchpad within %scope []",
@@ -183,7 +189,7 @@ fn documented_llvm19_inventory() {
         }
     }
     assert_eq!(ids, (1..=67).filter(|id| !matches!(id, 58 | 59)).collect());
-    assert_eq!(supported, 43);
+    assert_eq!(supported, 45);
 }
 
 #[test]
@@ -195,6 +201,12 @@ fn operand_and_target_boundaries() {
         "icmp eq float 1.0, 1.0",
         "fpext double 1.0 to float",
         "bitcast float 1.0 to i64",
+        "bitcast ptr null to i64",
+        "bitcast i64 0 to ptr",
+        "ptrtoint ptr null to i32",
+        "ptrtoint i64 0 to i64",
+        "inttoptr i32 0 to ptr",
+        "inttoptr double 1.0 to ptr",
         "fneg i32 1",
         "fneg float 0x3FF0000000000001",
         "fneg half 1.0",
@@ -306,5 +318,70 @@ fn fused_intrinsics_round_only_once() {
             assert!(parser::parse(&ir.replace(&format!(", {ty} %c)\n"), ")\n")).is_err());
             assert!(parser::parse(&ir.replace("tail call", "tail call fast")).is_err());
         }
+    }
+}
+
+#[test]
+fn guest_pointer_roundtrip_and_ordering() {
+    let mut m = parser::parse(
+        r#"
+define i8 @roundtrip() {
+  %p = alloca [4 x i8]
+  %alias = bitcast ptr %p to ptr
+  %base = ptrtoint ptr %alias to i64
+  %addr = add i64 %base, 3
+  %q = inttoptr i64 %addr to ptr
+  %last = getelementptr i8, ptr %p, i64 3
+  %eq = icmp eq ptr %last, %q
+  %gt = icmp ugt ptr %q, %p
+  %ok = and i1 %eq, %gt
+  %v = select i1 %ok, i8 73, i8 0
+  store i8 %v, ptr %q
+  %x = load i8, ptr %last
+  %y = bitcast i8 %x to i8
+  ret i8 %y
+}
+define i1 @cross() {
+  %a = alloca i8
+  %b = alloca i8
+  %c = icmp ult ptr %a, %b
+  ret i1 %c
+}
+define i8 @bad() {
+  %p = inttoptr i64 1 to ptr
+  %x = load i8, ptr %p
+  ret i8 %x
+}
+"#,
+    )
+    .unwrap();
+    for optimized in [false, true] {
+        if optimized {
+            opt::promote(&mut m);
+            opt::fold(&mut m);
+        }
+        assert_eq!(interpreter::run(&m, "roundtrip", &[], 100), Ok(73));
+        assert!(interpreter::run(&m, "cross", &[], 100).is_err());
+        assert!(interpreter::run(&m, "bad", &[], 100).is_err());
+        let rust = codegen::generate(&m).unwrap();
+        assert!(rust.contains("cmp(\"pult\""));
+    }
+}
+
+#[test]
+fn saturating_unsigned_intrinsics() {
+    for (op, a, b, expected) in [
+        ("usub", 3, 6, 0),
+        ("usub", 6, 3, 3),
+        ("uadd", 25, 10, 31),
+        ("uadd", 3, 6, 9),
+    ] {
+        let ir = format!(
+            "define i5 @f() {{\n%r = call i5 @llvm.{op}.sat.i5(i5 {a}, i5 {b})\nret i5 %r\n}}"
+        );
+        let mut m = parser::parse(&ir).unwrap();
+        assert_eq!(interpreter::run(&m, "f", &[], 100), Ok(expected));
+        opt::fold(&mut m);
+        assert_eq!(interpreter::run(&m, "f", &[], 100), Ok(expected));
     }
 }

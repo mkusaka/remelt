@@ -22,6 +22,10 @@ join:
   %out = phi i64 [ %x, %left ], [ %y, %entry ]
   ret i64 %out
 }
+; Retain the general dispatcher alongside the direct loop.
+define void @trap() {
+  unreachable
+}
 IR
 "$compiler" emit edge.ll -o dag.rs
 cat >> dag.rs <<'RS'
@@ -61,6 +65,10 @@ exit:
   %out = select i1 %which, i64 %a, i64 %b
   ret i64 %out
 }
+; Retain the general dispatcher alongside the direct loop.
+define void @trap() {
+  unreachable
+}
 IR
 "$compiler" emit swap.ll -o swap.rs
 cat >> swap.rs <<'RS'
@@ -73,6 +81,9 @@ fn simultaneous_swap() {
     let b: u64 = kani::any();
     let result = execute("swap", &[a, b, u64::from(flag)], &mut Machine::new(11));
     assert_eq!(result, Ok(if flag { b } else { a }));
+    let args = [a, b, u64::from(flag)];
+    assert_eq!(entry_0(&args, 11), result);
+    assert_eq!(entry_0(&args, 10), Err("out of fuel"));
 }
 RS
 RUSTFLAGS=--edition=2024 "$verifier" --output-format terse swap.rs

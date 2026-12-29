@@ -8,6 +8,8 @@ fn all_byte_pairs_match_rust_integer_operations() {
             let (i, j) = (x as i8, y as i8);
             for (op, expected) in [
                 ("add", x.wrapping_add(y)),
+                ("uadd.sat", x.saturating_add(y)),
+                ("usub.sat", x.saturating_sub(y)),
                 ("sub", x.wrapping_sub(y)),
                 ("mul", x.wrapping_mul(y)),
                 ("and", x & y),
@@ -246,7 +248,7 @@ fn unsupported_numeric_forms_trap() {
     assert!(cast("uitofp", 1, 1, 16).is_err());
     assert!(cast("fptosi", 16, 0, 1).is_err());
     assert!(cast("fptoui", 32, 0, 65).is_err());
-    assert!(cast("bitcast", 16, 1, 16).is_err());
+    assert!(cast("bitcast", 16, 1, 32).is_err());
     assert!(cast("fptrunc", 32, 1, 32).is_err());
     assert!(cast("fpext", 32, 1, 32).is_err());
     assert!(unary("ctpop", 0, 1).is_err());
@@ -272,4 +274,63 @@ fn integer_to_float_casts_use_the_declared_input_width() {
     }
     assert!(cast("uitofp", 0, 3, 32).is_err());
     assert!(cast("sitofp", 65, 3, 64).is_err());
+}
+
+#[test]
+fn guest_tokens_and_bitcast_widths() {
+    for w in 0..=65 {
+        for out in 0..=65 {
+            let same = w == out && (1..=64).contains(&w);
+            let bits = cast("bitcast", w, u64::MAX, out);
+            assert_eq!(bits.is_ok(), same);
+            if same {
+                assert_eq!(bits.unwrap(), mask(w));
+            }
+            for op in ["ptrtoint", "inttoptr"] {
+                let token = 0x8000_0003_0000_00abu64;
+                let result = cast(op, w, token, out);
+                assert_eq!(result.is_ok(), w == 64 && out == 64);
+                if let Ok(actual) = result {
+                    assert_eq!(actual, token);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ordered_pointer_comparisons_require_one_allocation() {
+    for a in [0, 1, 65536, u32::MAX as u64] {
+        for b in [0, 1, 65536, u32::MAX as u64] {
+            let x = (1u64 << 32) | a;
+            let y = (1u64 << 32) | b;
+            for op in ["eq", "ne", "ult", "ule", "ugt", "uge"] {
+                let pred = format!("p{op}");
+                assert_eq!(cmp(&pred, 64, x, y), cmp(op, 64, a, b));
+                let other = y + (1 << 32);
+                match op {
+                    "eq" => assert_eq!(cmp(&pred, 64, x, other), Ok(0)),
+                    "ne" => assert_eq!(cmp(&pred, 64, x, other), Ok(1)),
+                    _ => assert!(cmp(&pred, 64, x, other).is_err()),
+                }
+                assert!(cmp(&pred, 32, x, y).is_err());
+            }
+        }
+    }
+    assert!(cmp("pslt", 64, 0, 0).is_err());
+}
+
+#[test]
+fn saturating_unsigned_extremes() {
+    for w in 1..=64 {
+        let max = mask(w);
+        for (x, y) in [(max, max), (max, 1), (0, max), (max / 2, max / 2)] {
+            let wide = u128::from(x) + u128::from(y);
+            assert_eq!(
+                bin("uadd.sat", w, x, y),
+                Ok(wide.min(u128::from(max)) as u64)
+            );
+            assert_eq!(bin("usub.sat", w, x, y), Ok(x.saturating_sub(y)));
+        }
+    }
 }

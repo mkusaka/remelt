@@ -10,12 +10,32 @@ tools and the separate fuzz workspace use third-party packages.
 | Check | Trigger | Evidence |
 | --- | --- | --- |
 | CI | Main, pull requests and manual runs | Stable Rust formatting, Clippy, nextest, doctests, release build and deterministic runtime mutations |
-| Extended verification | Main on runtime, harness, fuzz or extended workflow changes, Mondays at 03:17 UTC, and manual runs | Four independently reported jobs |
-| Upstream compatibility | Scheduled and manual runs only | Three musl scripts, compiler-rt parity, extracted LZ4 sizing and zlib Adler-32 with Clang 19 and mold |
+| Extended verification | Main on selected runtime, code generation, harness, fuzz, compatibility script or extended workflow changes, Mondays at 03:17 UTC, and manual runs | Four verification jobs and the upstream suite |
+| Upstream compatibility | Every extended run, changes to its own workflow on main, manual or reusable runs | Three musl scripts, compiler-rt parity, extracted LZ4 sizing and zlib Adler-32 with Clang 19 and mold |
 | Kani | Extended | Mask, signed interpretation, byte extension, wrapping arithmetic, shifts, unary operations, fuel accounting and four-byte pointer offsets in the actual runtime |
 | Verus | Extended | The extracted address packing expression preserves both the allocation ID and the offset |
 | libFuzzer | Extended | Five minutes of UTF-8 parser and code generator inputs, seeded with loop, memory, layout, global, heap and poison cases |
 | cargo-mutants | Extended | Test sensitivity to changes in the shared runtime, including arithmetic and memory |
+
+The LLVM matrix, portability matrix, LLVM instruction drift and upstream
+compatibility workflows each accept `workflow_call` and manual dispatch.
+Each runs on pushes to main that change its workflow file. Drift also
+runs when its checker changes. Extended verification calls upstream
+compatibility once, including on changes to its workflow file or
+`scripts/compat*.sh`.
+These workflows use separate concurrency groups from regular CI or no
+concurrency limit.
+
+### Verified hosted runs
+
+- [CI at 7c0cb7c](https://github.com/mkusaka/remelt/actions/runs/52479802686)
+  passed formatting, Clippy, 98 nextest cases (one skipped), doctests,
+  release build, deterministic mutations and isolated release comparisons.
+- [Extended verification at 8f5f6bf](https://github.com/mkusaka/remelt/actions/runs/52478851087)
+  passed eight runtime and three generated Kani harnesses, three Verus
+  obligations and 8,731,236 libFuzzer runs in 301 seconds. Of 515 runtime
+  mutants, 307 were caught and 208 did not build. None survived or timed
+  out. Compatibility was skipped by the push policy on that revision.
 
 The normal test suite enumerates all 65,536 byte pairs for arithmetic,
 comparisons and shifts. It also checks integer widths 1 through 64 at their

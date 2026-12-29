@@ -1,15 +1,32 @@
-//! Emit bounded acyclic scalar functions in topological order. A branch
+//! Emit bounded scalar functions in reverse postorder. A branch
 //! assigns the incoming PHIs on its edge before the next guard can run.
 use super::{Inst, Module, SOURCE_LIMIT, expr, scalar};
 use crate::Function;
 use std::fmt::Write;
 
-fn order(f: &Function) -> Option<Vec<usize>> {
+struct Plan {
+    blocks: Vec<usize>,
+    rank: Vec<usize>,
+    cyclic: bool,
+}
+
+// The 64-block eligibility limit also bounds the recursion depth.
+fn visit(b: usize, edges: &[Vec<usize>], seen: &mut [bool], post: &mut Vec<usize>) {
+    if seen[b] {
+        return;
+    }
+    seen[b] = true;
+    for &next in &edges[b] {
+        visit(next, edges, seen, post);
+    }
+    post.push(b);
+}
+
+fn order(f: &Function) -> Option<Plan> {
     if !(2..=64).contains(&f.blocks.len()) || f.regs > 128 || f.regs < f.args.len() {
         return None;
     }
     let mut edges = vec![Vec::new(); f.blocks.len()];
-    let mut incoming = vec![0usize; f.blocks.len()];
     for (b, body) in f.blocks.iter().enumerate() {
         for inst in body {
             match inst {
@@ -28,27 +45,33 @@ fn order(f: &Function) -> Option<Vec<usize>> {
             }
         }
         for &t in &edges[b] {
-            *incoming.get_mut(t)? += 1;
-        }
-    }
-    if incoming[0] != 0 {
-        return None;
-    }
-    let mut ready = vec![0];
-    let mut result = vec![];
-    while let Some(b) = ready.pop() {
-        result.push(b);
-        for &t in &edges[b] {
-            incoming[t] -= 1;
-            if incoming[t] == 0 {
-                ready.push(t)
+            if t == 0 || t >= f.blocks.len() {
+                return None;
             }
         }
     }
-    (result.len() == f.blocks.len()).then_some(result)
+    let mut blocks = Vec::new();
+    visit(0, &edges, &mut vec![false; edges.len()], &mut blocks);
+    if blocks.len() != edges.len() {
+        return None;
+    }
+    blocks.reverse();
+    let mut rank = vec![0; blocks.len()];
+    for (pos, &b) in blocks.iter().enumerate() {
+        rank[b] = pos;
+    }
+    let cyclic = edges
+        .iter()
+        .enumerate()
+        .any(|(b, targets)| targets.iter().any(|&t| rank[t] <= rank[b]));
+    Some(Plan {
+        blocks,
+        rank,
+        cyclic,
+    })
 }
 
-fn edge(out: &mut String, f: &Function, b: usize, t: usize) -> Result<(), String> {
+fn edge(out: &mut String, f: &Function, b: usize, t: usize, rank: &[usize]) -> Result<(), String> {
     let mut writes = Vec::new();
     for i in &f.blocks[t] {
         let Inst::Phi(dst, items) = i else { break };
@@ -63,6 +86,9 @@ fn edge(out: &mut String, f: &Function, b: usize, t: usize) -> Result<(), String
         writeln!(out, "r[{dst}]=p{dst};").unwrap()
     }
     writeln!(out, "pc={t};").unwrap();
+    if rank[t] <= rank[b] {
+        out.push_str("continue;\n");
+    }
     Ok(())
 }
 
@@ -90,7 +116,10 @@ pub(super) fn emit(out: &mut String, module: &Module) -> Result<bool, String> {
         for (i, w) in f.args.iter().enumerate() {
             writeln!(out, "r[{i}]=args[{i}]&mask({w});").unwrap();
         }
-        for b in plan {
+        if plan.cyclic {
+            out.push_str("loop {\n");
+        }
+        for b in plan.blocks {
             let body = &f.blocks[b];
             writeln!(
                 out,
@@ -101,12 +130,12 @@ pub(super) fn emit(out: &mut String, module: &Module) -> Result<bool, String> {
             for inst in body {
                 match inst {
                     Inst::Phi(..) => (),
-                    Inst::Br(t) => edge(out, f, b, *t)?,
+                    Inst::Br(t) => edge(out, f, b, *t, &plan.rank)?,
                     Inst::Cond(v, t, u) => {
                         writeln!(out, "if {}!=0{{", expr(*v)).unwrap();
-                        edge(out, f, b, *t)?;
+                        edge(out, f, b, *t, &plan.rank)?;
                         out.push_str("}else{\n");
-                        edge(out, f, b, *u)?;
+                        edge(out, f, b, *u, &plan.rank)?;
                         out.push_str("}\n");
                     }
                     Inst::Ret(v) => writeln!(
@@ -124,7 +153,11 @@ pub(super) fn emit(out: &mut String, module: &Module) -> Result<bool, String> {
                 return Err("generated source size limit".into());
             }
         }
-        out.push_str("Err(\"invalid block\")}\n");
+        if plan.cyclic {
+            out.push_str("return Err(\"invalid block\")} }\n");
+        } else {
+            out.push_str("Err(\"invalid block\")}\n");
+        }
     }
     Ok(complete)
 }
