@@ -28,9 +28,9 @@ the expression of `pack` from `src/runtime.rs` and fails if the function
 no longer matches the expected shape. Its bit-vector assertions prove a
 field relationship. They do not check allocation ownership, lifetime,
 or whole-program translation. The Kani job checks a separate property
-of the caller `gep`. A local Kani 0.69.0 standalone run with Rust
-beta-2026-12-22 and edition 2024 verified all eight runtime harnesses across two runs in an isolated
-crate containing copies of the runtime and harness source. This covers the
+of the caller `gep`. A standalone run with Kani 0.69.0, Rust
+beta-2026-12-22 and edition 2024 verified all eight runtime harnesses in an
+isolated crate containing copies of the runtime and harness source. This covers the
 functions as tested, independently of the GitHub Actions job.
 
 To replay the Verus check with the toolchain in the workflow, run
@@ -95,5 +95,56 @@ one harness to each emitted Rust source and verifies each crate separately.
   inputs using simultaneous PHI assignments. A symbolic selector observes
   either register after one back edge.
 
-Each result applies to its generated fixture. Neither harness proves
+The local Kani 0.69.0 run passed both harnesses. Each result applies to
+its generated fixture. Neither harness proves
 translation correctness for arbitrary control-flow graphs.
+
+## Focused source coverage
+
+The 2026-12-29 local development snapshot exercised 1,890 of 1,947
+instrumented lines (97.07%) across the eight files below. The run passed
+54 tests and skipped one ignored benchmark. This snapshot meets
+the aggregate 95% line coverage goal for those files.
+The measurement includes inline tests in the parser and
+excludes separate test files, proof harnesses and generated Rust. LLVM
+reported no branch data. Region coverage of 90.65% does not measure
+branch coverage.
+
+| File | Lines covered | Total lines |
+| --- | ---: | ---: |
+| buffer.rs | 30 | 30 |
+| codegen.rs | 220 | 233 |
+| dag.rs | 90 | 92 |
+| interpreter.rs | 85 | 90 |
+| main.rs | 137 | 143 |
+| opt.rs | 65 | 67 |
+| parser.rs | 1015 | 1035 |
+| runtime.rs | 248 | 257 |
+
+Use Bash on Linux with Ohm 1.100.0-18 selected, mold, Clang and LLVM IR
+tools installed. Point `LLVM_BIN` at the directory containing
+`llvm-profdata` and `llvm-cov` from an LLVM version matching
+`rustc -vV`. This run used LLVM 23.1.5 from the Rust 1.100.1 llvm-tools
+component and Clang 19 for IR fixtures. The executable glob is specific
+to this Ohm build layout. The profile remains local.
+
+```bash
+(
+set -euo pipefail
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+export CARGO_TARGET_DIR="$work/build"
+export LLVM_PROFILE_FILE="$work/%p-%m.profraw"
+export RUSTFLAGS="-C link-arg=-fuse-ld=mold -C instrument-coverage"
+cargo test --locked --lib --tests --no-fail-fast
+objects=()
+for binary in "$CARGO_TARGET_DIR"/debug/build/remelt/*/out/*; do
+    if [[ -f "$binary" && -x "$binary" ]]; then
+        objects+=(-object "$binary")
+    fi
+done
+"$LLVM_BIN/llvm-profdata" merge -sparse "$work"/*.profraw -o "$work/all.profdata"
+"$LLVM_BIN/llvm-cov" report "${objects[@]:1}" -instr-profile="$work/all.profdata" \
+    src/{buffer,codegen,dag,interpreter,main,opt,parser,runtime}.rs
+)
+```
