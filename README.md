@@ -1,2 +1,72 @@
-# remelt
+# Remelt
+
 Melt LLVM IR. Forge Rust.
+
+Remelt translates a scalar subset of LLVM assembly into a standalone Rust
+library. The compiler, interpreter, runtime and emitted crate forbid unsafe
+Rust. The emitted crate uses the standard library and needs no LLVM at runtime.
+This is a development build. See the [input contract](docs/frontend.md)
+before selecting a workload. It has no general C ABI or sandbox guarantee.
+
+## Try it
+
+Use [Ohm](https://github.com/astral-experiments/ohm-rust) for local development.
+Select the installed Ohm toolchain and check that both version strings show
+Ohm. CI uses official Rust. On Linux install mold, Clang and LLVM including
+llvm-as and llvm-dis. The following commands use Ohm's Cargo frontend.
+
+```sh
+rustc -V
+cargo -V
+export RUSTFLAGS="-C link-arg=-fuse-ld=mold"
+cargo test --locked
+cargo run --locked -- check examples/triangular.ll
+cargo run --locked -- run examples/triangular.ll -- triangular 100
+cargo run --locked -- emit examples/triangular.ll --opt -o triangular.rs
+rustc --edition=2024 --crate-type=lib -O triangular.rs
+```
+
+The interpreter prints `5050`. Link the resulting library as an ordinary
+Rust crate. For example, save the following in `demo.rs`.
+
+```rust
+fn main() {
+    let result = triangular::run("triangular", &[100], 10_000);
+    assert_eq!(result, Ok(5050));
+}
+```
+
+```sh
+rustc --edition=2024 -C link-arg=-fuse-ld=mold --extern triangular=libtriangular.rlib demo.rs
+./demo
+```
+
+To start with C, try a translation unit containing only an unsigned integer function.
+
+```sh
+echo 'unsigned twice(unsigned x) { return x + x; }' > twice.c
+clang -O1 -S -emit-llvm twice.c -o twice.ll
+cargo run --locked -- run twice.ll -- twice 21
+```
+
+## Interface
+
+- `remelt check INPUT` parses and validates the supported subset.
+- `remelt run INPUT [--fuel N] [--opt] -- FUNCTION [ARGS...]` evaluates unsigned
+  decimal bit patterns. The default budget is one million instructions.
+- `remelt [emit] INPUT [--opt] [-o FILE]` writes a Rust crate root. Choose
+  a fresh output path or omit it for stdout. The CLI refuses to overwrite files.
+- A `.bc` extension selects the external llvm-dis adapter. Use a compatible
+  LLVM version and trusted bitcode. Text input needs no subprocess.
+
+## Design and evidence
+
+- [Release gates and decisions](docs/roadmap.md)
+- [Frontend and compatibility limits](docs/frontend.md)
+- [Memory, lowering and a scalar benchmark](docs/backend.md)
+- [Checks and proof scope](docs/ci.md)
+- [musl compatibility experiment](docs/compat.md)
+- [Security boundary](SECURITY.md)
+
+The MIT license covers Remelt. Review the license of each input program
+before distributing translated code.

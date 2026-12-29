@@ -1,0 +1,28 @@
+# Security boundary
+
+Use trusted programs in an isolated build environment. This experimental
+translator does not provide process isolation. Treat the compiler, llvm-dis,
+rustc and resulting executables as separate processes requiring their own
+resource and permission limits. Do not compile untrusted submissions on a
+machine with credentials or privileged filesystem access. Use a trusted PATH.
+
+The CLI accepts at most 8 MiB per input and at most 8 MiB of decoded assembly.
+The emitter caps source at 32 MiB. The runtime limits live guest data to
+16 MiB, live allocations to 65,536 and call depth to 64. Initialization
+tracking, registers, metadata, generated source, subprocesses and the host
+allocator consume additional memory. Fuel counts lowered instructions per
+block and charges bulk operations by byte. It is not a wall-clock or RSS limit.
+Compilation and bitcode decoding are outside the fuel budget.
+
+The runtime checks guest offsets and rejects reads from uninitialized bytes.
+It uses allocation IDs, never host addresses. IDs encode locations and are
+not capabilities. A function receiving arbitrary integer bits may refer to
+other guest data. Do not mix secrets and untrusted code in one invocation.
+The public IR data types are for compiler development. Always use parser::parse
+before evaluation or emission. Manually constructed IR bypasses validation.
+
+Generated source retains exported names and constants from the input.
+Debug paths and raw module metadata are omitted. Review generated code and
+diagnostics before publishing. Never put secrets in fixtures or issue reports.
+Please report security concerns privately to the maintainer using a minimal,
+sanitized reproducer.

@@ -27,7 +27,10 @@ the expression of `pack` from `src/runtime.rs` and fails if the function
 no longer matches the expected shape. Its bit-vector assertions prove a
 field relationship. They do not check allocation ownership, lifetime,
 or whole-program translation. The Kani job checks a separate property
-of the caller `gep`.
+of the caller `gep`. A local Kani 0.69.0 standalone run with Rust
+beta-2026-12-22 and edition 2024 verified all five harnesses in an isolated
+crate containing copies of the runtime and harness source. This covers the
+functions as tested, independently of the GitHub Actions job.
 
 To replay the Verus check with the toolchain in the workflow, run
 `python3 proofs/pack.py > pack.rs`, then `verus pack.rs` and remove the

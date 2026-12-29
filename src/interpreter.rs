@@ -42,6 +42,7 @@ fn eval(module: &Module, id: usize, args: &[u64], m: &mut Machine, depth: usize)
             let r = |v: &Val| read(&regs, *v);
             match inst {
                 Nop => (),
+                Unary(d, op, w, v) => regs[*d] = unary(op, *w, r(v))?,
                 Copy(d, s, n, mv) => m.copy(r(d), r(s), r(n), *mv)?,
                 Fill(d, v, n) => m.fill(r(d), r(v), r(n))?,
                 Bin(d, op, w, a, b) => regs[*d] = bin(op, *w, r(a), r(b))?,
@@ -90,4 +91,23 @@ fn read(regs: &[u64], v: Val) -> u64 {
         Val::Reg(i) => regs[i],
         Val::Imm(x) => x,
     }
+}
+
+include!("buffer.rs");
+
+/// Place a fresh copy of a byte buffer in the first argument, then copy it
+/// back on success. Pass additional scalar arguments (including length) explicitly.
+pub fn run_with_buffer(
+    module: &Module,
+    name: &str,
+    bytes: &mut [u8],
+    args: &[u64],
+    fuel: u64,
+) -> Result<u64, String> {
+    let id = module
+        .functions
+        .iter()
+        .position(|f| f.name == name)
+        .ok_or("unknown function")?;
+    with_buffer(bytes, args, fuel, |m, all| eval(module, id, all, m, 0)).map_err(String::from)
 }

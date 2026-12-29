@@ -21,6 +21,7 @@ pub enum Val {
 #[derive(Debug, Clone)]
 pub enum Inst {
     Nop,
+    Unary(usize, String, u32, Val),
     Copy(Val, Val, Val, bool),
     Fill(Val, Val, Val),
     Bin(usize, String, u32, Val, Val),

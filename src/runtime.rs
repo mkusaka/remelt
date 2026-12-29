@@ -216,3 +216,20 @@ pub(crate) fn cast(op: &str, w: u32, a: u64, out: u32) -> Trap<u64> {
     };
     Ok(v & mask(out))
 }
+
+pub(crate) fn unary(op: &str, w: u32, value: u64) -> Trap<u64> {
+    if !(1..=64).contains(&w) {
+        return Err("invalid integer width");
+    }
+    let value = value & mask(w);
+    match op {
+        "c_abs" if value == 1u64 << (w - 1) => Err("absolute value overflow"),
+        "abs" | "c_abs" => Ok(signed(value, w).unsigned_abs()),
+        "ctpop" => Ok(u64::from(value.count_ones())),
+        "ctlz" => Ok(u64::from(value.leading_zeros() - (64 - w))),
+        "cttz" => Ok(u64::from(value.trailing_zeros().min(w))),
+        "bswap" if matches!(w, 16 | 32 | 48 | 64) => Ok(value.swap_bytes() >> (64 - w)),
+        "bitreverse" => Ok(value.reverse_bits() >> (64 - w)),
+        _ => Err("unsupported unary operation"),
+    }
+}

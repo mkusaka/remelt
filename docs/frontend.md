@@ -28,7 +28,16 @@ execution model needs. It is not a general replacement for the LLVM verifier.
   block needed by the check, remove it and find which use blocks remain
   reachable from entry. This simple algorithm handles cycles without recursively
   traversing untrusted graphs. The block limit bounds the cost of the cache.
-- Calls require a definition in the same module or a supported intrinsic.
+- Calls require a definition in the same module, a supported intrinsic or a
+  matching external C integer absolute-value shim. Local definitions take
+  precedence over `abs` (i32), `labs` (i32 or i64) and `llabs` (i64). The shims
+  trap on signed minimum. No system symbols are dynamically resolved.
+  Scalar `llvm.abs`, `llvm.ctpop`, `llvm.ctlz`, `llvm.cttz`, `llvm.bswap` and
+  `llvm.bitreverse` use width-aware bit operations. For intrinsic inputs where
+  a true flag permits poison, the runtime picks the corresponding false-flag
+  result. This choice preserves the defined cases without tracking poison.
+  Lifetime start and end markers validate their operands and lower to no-ops.
+  Stack slots stay allocated until return. This assumes valid lifetime use.
   Declarations are informational. Metadata, source paths and attribute groups
   are omitted. Common Clang flags such as `nsw` do not cause dynamic checks.
   The intended scope is defined executions satisfying those promises. Poison
@@ -49,7 +58,8 @@ These are implementation budgets. They do not imply an execution time limit.
 ## Experiments
 
 The integration test in `tests/clang.rs` emits IR for an unsigned iterative
-calculation with a non-inlined function call. It compiles that same IR into
+calculation with a non-inlined call, absolute value, byte swapping, population
+count and leading and trailing zero counts. It compiles that same IR into
 a native executable and compares the output for 256 inputs with interpreted
 execution before and after folding, and with compiled generated Rust. Clang 19
 passed at `-O0`, `-O1`, `-O2` and `-O3` on x86-64 Linux. Set `CLANG` to select another

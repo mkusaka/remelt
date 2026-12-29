@@ -390,6 +390,41 @@ impl Decoder<'_, '_> {
         Ok(d)
     }
 
+    fn unary_call(
+        &mut self,
+        c: &mut Cursor<'_>,
+        dst: Option<usize>,
+        op: &str,
+        ret: Ty,
+    ) -> Parsed<Inst> {
+        let w = ret.integer()?;
+        if op == "bswap" && !matches!(w, 16 | 32 | 48 | 64) {
+            return Err("invalid byte swap width".into());
+        }
+        c.expect("(")?;
+        if c.ty()? != ret {
+            return Err("unary argument type mismatch".into());
+        }
+        c.attributes()?;
+        let v = self.value(c, ret)?;
+        if matches!(op, "abs" | "ctlz" | "cttz") {
+            c.expect(",")?;
+            c.expect("i1")?;
+            c.attributes()?;
+            // A true flag permits poison for one exceptional input. Choose the
+            // concrete result of the false variant under our defined-input contract.
+            if !matches!(self.value(c, Ty::Int(1))?, Val::Imm(_)) {
+                return Err("expected constant poison flag".into());
+            }
+        }
+        c.expect(")")?;
+        if c.0.trim_start().starts_with('#') {
+            c.next()?;
+        }
+        c.end()?;
+        Ok(Inst::Unary(self.define(dst, ret)?, op.into(), w, v))
+    }
+
     fn memory_intrinsic(&mut self, c: &mut Cursor<'_>, kind: &str, width: u32) -> Parsed<Inst> {
         c.expect("(")?;
         let mut values = [Val::Imm(0); 4];
@@ -566,7 +601,39 @@ impl Decoder<'_, '_> {
                 c.attributes()?;
                 let ret = c.ret_ty()?;
                 let name = c.name('@')?;
+                if !self.signatures.contains_key(name)
+                    && matches!(
+                        (name, ret),
+                        ("abs", Ty::Int(32)) | ("labs", Ty::Int(32 | 64)) | ("llabs", Ty::Int(64))
+                    )
+                {
+                    return self.unary_call(&mut c, dst, "c_abs", ret);
+                }
                 if let Some(intrinsic) = name.strip_prefix("llvm.") {
+                    if matches!(intrinsic, "lifetime.start.p0" | "lifetime.end.p0") {
+                        if dst.is_some() || ret != Ty::Void {
+                            return Err("invalid lifetime marker".into());
+                        }
+                        c.expect("(")?;
+                        if c.take("i64") {
+                            c.attributes()?;
+                            if !matches!(self.value(&mut c, Ty::Int(64))?, Val::Imm(_)) {
+                                return Err("expected constant lifetime size".into());
+                            }
+                            c.expect(",")?;
+                        }
+                        c.expect("ptr")?;
+                        c.attributes()?;
+                        self.value(&mut c, Ty::Ptr)?;
+                        c.expect(")")?;
+                        if c.0.trim_start().starts_with('#') {
+                            c.next()?;
+                        }
+                        c.end()?;
+                        // Frame allocation already spans each valid use. Do not reclaim
+                        // or reuse storage earlier on the basis of lifetime hints.
+                        return Ok(Inst::Nop);
+                    }
                     let (kind, width) =
                         intrinsic.split_once(".i").ok_or("unsupported intrinsic")?;
                     if matches!(kind, "memcpy.p0.p0" | "memmove.p0.p0" | "memset.p0") {
@@ -582,6 +649,13 @@ impl Decoder<'_, '_> {
                         return self.memory_intrinsic(&mut c, op, w);
                     }
                     let w = ret.integer()?;
+                    if matches!(
+                        kind,
+                        "abs" | "ctlz" | "cttz" | "ctpop" | "bswap" | "bitreverse"
+                    ) && width.parse::<u32>() == Ok(w)
+                    {
+                        return self.unary_call(&mut c, dst, kind, ret);
+                    }
                     if !matches!(kind, "smax" | "smin" | "umax" | "umin")
                         || width.parse::<u32>() != Ok(w)
                     {
@@ -1038,6 +1112,45 @@ mod tests {
         }
         assert!(parse(&source.replace("i32 3,", "i32 1,")).is_err());
         assert!(parse(&source.replacen("5,", "6,", 1)).is_err());
+    }
+
+    #[test]
+    fn unary_flags_widths_and_host_shims() {
+        for (signature, arg, expected) in [
+            ("i32 @abs(i32 %x)", 0xffff_fffe, 2),
+            ("i64 @labs(i64 %x)", u64::MAX, 1),
+            ("i64 @llabs(i64 %x)", 42, 42),
+            ("i8 @llvm.abs.i8(i8 %x, i1 false)", 128, 128),
+            ("i24 @llvm.ctlz.i24(i24 %x, i1 false)", 0, 24),
+            ("i5 @llvm.cttz.i5(i5 %x, i1 true)", 8, 3),
+            ("i7 @llvm.ctpop.i7(i7 %x)", 127, 7),
+            ("i4 @llvm.bitreverse.i4(i4 %x)", 11, 13),
+            (
+                "i48 @llvm.bswap.i48(i48 %x)",
+                0x010203040506,
+                0x060504030201,
+            ),
+        ] {
+            let ty = signature.split_whitespace().next().unwrap();
+            let source =
+                format!("define {ty} @f({ty} %x) {{\n %r = call {signature}\n ret {ty} %r\n}}");
+            let m = parse(&source).unwrap();
+            assert_eq!(crate::interpreter::run(&m, "f", &[arg], 100), Ok(expected));
+        }
+        let m = parse("define i32 @f() {\n %r = call i32 @abs(i32 -2147483648)\n ret i32 %r\n}")
+            .unwrap();
+        assert!(crate::interpreter::run(&m, "f", &[], 100).is_err());
+        assert!(
+            parse("define i8 @f() {\n %r = call i8 @llvm.bswap.i8(i8 1)\n ret i8 %r\n}").is_err()
+        );
+    }
+
+    #[test]
+    fn validates_lifetime_marker_operands() {
+        let src = "define void @f() {\n %x = alloca i32\n call void @llvm.lifetime.start.p0(i64 4, ptr nonnull %x) #3\n call void @llvm.lifetime.end.p0(ptr %x)\n ret void\n}";
+        assert!(parse(src).is_ok());
+        assert!(parse(&src.replace("ptr %x", "ptr %y")).is_err());
+        assert!(parse(&src.replace("i64 4", "i32 4")).is_err());
     }
 
     #[test]

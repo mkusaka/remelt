@@ -2,7 +2,7 @@
 
 The input contract is a module validated by the frontend. Programmatic construction
 of invalid IR bypasses those checks. Generated libraries forbid unsafe code, require
-only the Rust standard library and export one dynamic entry point.
+only the Rust standard library and export a common dynamic entry point.
 
 ```rust
 pub fn run(name: &str, args: &[u64], fuel: u64) -> Result<u64, String>
@@ -13,6 +13,12 @@ return yields zero. Each invocation has fresh memory, so a pointer does not gran
 access to an array owned by the caller. No function accepts a host address.
 Names appear as escaped Rust string literals, and only numeric indices identify
 registers and basic blocks. Treat generated source as a crate root.
+
+The general backend also exports `run_with_buffer(name, bytes, args, fuel)`.
+It copies one mutable byte slice into guest memory and prepends its virtual
+pointer to the supplied arguments. Copy-in and copy-out each cost one unit of
+fuel per byte. The caller sees changes only after successful execution and
+validation that all returned bytes are initialized.
 
 ## Execution choices
 
@@ -27,14 +33,18 @@ A small scalar-only module uses a direct match on its entry point and a fixed
 array of registers. Successful execution needs no heap allocation, frame stack or
 block dispatcher. The current threshold is at most 128 functions with at most
 128 registers each. Every function must have a single block containing only
-binary operations, comparisons, integer conversions, selects and a return.
+unary or binary operations, comparisons, integer conversions, selects, no-ops
+and a return.
+Private scalar slots promoted to register copies can enter this path. No-ops
+consume fuel even when they emit no Rust expression.
 Mixing in any other function selects the general backend for the whole module.
 These thresholds bound the size of local arrays. Their performance on large
 functions has not been established.
 
 Both strategies charge a block's instruction count on entry, including PHIs and
-the terminator. A continuation does not charge again. Bulk copies and fills also consume one unit per byte before they access memory.
-Fuel bounds guest instruction counts, with no guarantee on wall time or the cost of individual instructions.
+the terminator. A continuation does not charge again. Bulk copies and fills also
+consume one unit per byte before they access memory. Fuel bounds guest instruction
+counts, with no guarantee on wall time or the cost of individual instructions.
 
 ## Bulk intrinsics
 
@@ -86,3 +96,24 @@ as follows.
 ```sh
 cargo test --test generated -- --ignored --nocapture
 ```
+
+## Buffer interface
+
+The general backend also exports
+`run_with_buffer(name: &str, bytes: &mut [u8], args: &[u64], fuel: u64)`.
+It supplies a virtual pointer as argument zero, followed by the scalar args.
+Pass the length explicitly if the guest expects it. The caller must select
+a function with a pointer in the first position. A fresh allocation stores a
+copy of the input. A successful call copies the initialized result back after
+charging one fuel unit per byte in each direction. An error leaves the caller
+buffer unchanged. The scalar-only backend has no buffer entry point.
+
+## Optimization decisions
+
+The optional optimizer folds constant integer operations. A trapping expression
+stays in the program. Stack promotion requires a call-free module of straight-line
+functions, direct accesses to fixed small slots, matching store and load widths
+and no observable addresses. Each slot read becomes a value selection. Removed
+instructions become no-ops to preserve the block budget. The source generator
+can then select its allocation-free scalar path. Input modules with general
+aliasing keep checked guest memory.

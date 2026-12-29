@@ -33,13 +33,16 @@ fn clang_native_interpreter_and_emitted_rust_agree() {
     fs::write(
         dir.join("scalar.c"),
         r#"
+        #include <stdlib.h>
         __attribute__((noinline)) unsigned step(unsigned x, unsigned i) {
             return (x * 13u + i) ^ (x >> 3);
         }
         unsigned calculate(unsigned x) {
             unsigned acc = x + 1;
             for (unsigned i=0; i<(x & 15u); ++i) acc = step(acc,i);
-            return acc;
+            unsigned d = abs((int)(x & 65535u) - 32768);
+            return acc ^ __builtin_bswap32(x) ^ __builtin_popcount(x)
+                ^ __builtin_clz(x | 1u) ^ __builtin_ctz(x | 0x80000000u) ^ d;
         }
     "#,
     )

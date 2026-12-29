@@ -33,11 +33,14 @@ impl Frame {
 }
 
 pub fn run(name: &str, args: &[u64], fuel: u64) -> Result<u64, String> {
-    execute(name, args, fuel).map_err(String::from)
+    execute(name, args, &mut Machine::new(fuel)).map_err(String::from)
 }
 
-fn execute(name: &str, args: &[u64], fuel: u64) -> Trap<u64> {
-    let mut m = Machine::new(fuel);
+pub fn run_with_buffer(name:&str,bytes:&mut [u8],args:&[u64],fuel:u64)->Result<u64,String>{
+    with_buffer(bytes,args,fuel,|m,all|execute(name,all,m)).map_err(String::from)
+}
+
+fn execute(name: &str, args: &[u64], m: &mut Machine) -> Trap<u64> {
     let mut callers = Vec::<Frame>::new();
     let mut phis = Vec::<(usize,u64)>::new();
     let mut fr = match name {
@@ -75,6 +78,7 @@ pub fn generate(module: &Module) -> Result<String, String> {
                     matches!(
                         inst,
                         Inst::Nop
+                            | Inst::Unary(..)
                             | Inst::Bin(..)
                             | Inst::Cmp(..)
                             | Inst::Cast(..)
@@ -86,6 +90,7 @@ pub fn generate(module: &Module) -> Result<String, String> {
     {
         return scalar_module(s, module);
     }
+    s.push_str(include_str!("buffer.rs"));
     s.push_str(PRELUDE);
     for (id, f) in module.functions.iter().enumerate() {
         if f.regs > 65536 || f.regs < f.args.len() {
@@ -98,7 +103,7 @@ pub fn generate(module: &Module) -> Result<String, String> {
             f.args.len()
         )
         .unwrap();
-        writeln!(s, "let mut entry = Frame::new({id}, {}, 0);", f.regs).unwrap();
+        writeln!(s, "let mut entry = Frame::new({id}, {}, m.mark());", f.regs).unwrap();
         for (i, w) in f.args.iter().enumerate() {
             writeln!(s, "entry.regs[{i}] = args[{i}] & mask({w});").unwrap();
         }
@@ -128,7 +133,9 @@ pub fn generate(module: &Module) -> Result<String, String> {
             for (pos, inst) in insts.iter().enumerate().skip(phis) {
                 use Inst::*;
                 match *inst {
-                    Nop | Bin(..) | Cmp(..) | Cast(..) | Select(..) => scalar(&mut s, inst),
+                    Nop | Unary(..) | Bin(..) | Cmp(..) | Cast(..) | Select(..) => {
+                        scalar(&mut s, inst)
+                    }
                     Copy(d, a, n, mv) => {
                         writeln!(s, "m.copy({}, {}, {}, {mv})?;", expr(d), expr(a), expr(n))
                     }
@@ -198,6 +205,7 @@ fn scalar(s: &mut String, inst: &Inst) -> std::fmt::Result {
     use Inst::*;
     match *inst {
         Nop => Ok(()),
+        Unary(d, ref op, w, a) => writeln!(s, "r[{d}] = unary({op:?}, {w}, {})?;", expr(a)),
         Bin(d, ref op, w, a, b) | Cmp(d, ref op, w, a, b) => {
             let fun = if matches!(inst, Bin(..)) {
                 "bin"
