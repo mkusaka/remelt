@@ -1,0 +1,69 @@
+name: Extended verification
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - src/runtime.rs
+      - src/proofs.rs
+      - proofs/**
+      - fuzz/**
+      - .github/workflows/verification.yml
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: ${{ matrix.check }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [kani, verus, fuzz, mutation]
+    env:
+      RUSTFLAGS: -C link-arg=-fuse-ld=mold
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y mold clang llvm
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Verify packed address fields
+        if: matrix.check == 'verus'
+        env:
+          VERSION: 0.2026.12.27.fb52791
+          SHA256: 5ba9497f2f90cf652b3aced4b5cb259cac6345b69f47c4c704c6a8702e78ac75
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          python3 proofs/pack.py > "$RUNNER_TEMP/pack.rs"
+          cd "$RUNNER_TEMP"
+          curl -fsSL "https://github.com/verus-lang/verus/releases/download/release/$VERSION/verus-$VERSION-x86-linux.zip" -o verus.zip
+          echo "$SHA256  verus.zip" | sha256sum -c -
+          unzip -q verus.zip
+          ./verus-x86-linux/verus pack.rs
+      - name: Verify runtime properties
+        if: matrix.check == 'kani'
+        run: |
+          cargo install --locked kani-verifier
+          cargo kani setup
+          cargo kani --lib
+      - name: Exercise parser and code generator
+        if: matrix.check == 'fuzz'
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo install --locked cargo-fuzz
+          cargo +nightly fuzz run parse fuzz/seeds -- -max_total_time=300 -max_len=16384 -timeout=10
+      - name: Test sensitivity to runtime changes
+        if: matrix.check == 'mutation'
+        run: |
+          cargo install --locked cargo-mutants
+          cargo mutants --file src/runtime.rs --timeout 90
