@@ -319,8 +319,12 @@ impl Decoder<'_, '_> {
                     return Err("expected i32 shuffle mask".into());
                 }
                 for idx in c.constants(mask)? {
-                    let idx = idx.ok_or("poison shuffle index")?;
-                    lanes.push(*sources.get(idx as usize).ok_or("invalid shuffle index")?);
+                    lanes.push(match idx {
+                        Some(index) => {
+                            *sources.get(index as usize).ok_or("invalid shuffle index")?
+                        }
+                        None => None,
+                    });
                 }
                 shape.n = mask.n;
             }
@@ -335,7 +339,14 @@ impl Decoder<'_, '_> {
                         .ok_or("expected LLVM intrinsic")?;
                     if !matches!(
                         kind,
-                        "usub.sat" | "uadd.sat" | "smin" | "smax" | "umin" | "umax"
+                        "fshl"
+                            | "fshr"
+                            | "usub.sat"
+                            | "uadd.sat"
+                            | "smin"
+                            | "smax"
+                            | "umin"
+                            | "umax"
                     ) || suffix != format!("{n}i{w}")
                         || self.signatures.contains_key(name)
                     {
@@ -352,18 +363,28 @@ impl Decoder<'_, '_> {
                     return Err("vector argument type mismatch".into());
                 }
                 let right = self.vector_operand(&mut c, shape)?;
+                let counts = if matches!(kind, "fshl" | "fshr") {
+                    c.expect(",")?;
+                    if c.shape()? != shape {
+                        return Err("vector count type mismatch".into());
+                    }
+                    Some(self.vector_operand(&mut c, shape)?)
+                } else {
+                    None
+                };
                 if op == "call" {
                     c.expect(")")?;
                 }
-                for (x, y) in left.into_iter().zip(right) {
+                for (i, (x, y)) in left.into_iter().zip(right).enumerate() {
                     let tmp = self.temp_reg()?;
-                    self.lowered_prefix.push(Inst::Bin(
-                        tmp,
-                        kind.into(),
-                        w,
-                        concrete(x)?,
-                        concrete(y)?,
-                    ));
+                    let (x, y) = (concrete(x)?, concrete(y)?);
+                    let inst = match &counts {
+                        Some(shifts) => {
+                            self.funnel(tmp, w, kind == "fshl", [x, y, concrete(shifts[i])?])?
+                        }
+                        None => Inst::Bin(tmp, kind.into(), w, x, y),
+                    };
+                    self.lowered_prefix.push(inst);
                     lanes.push(Some(Val::Reg(tmp)));
                 }
             }

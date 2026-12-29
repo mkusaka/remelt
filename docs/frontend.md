@@ -371,7 +371,13 @@ a C address-space attribute and a read-modify-write through both aliases
 in [computed_goto.rs](../tests/computed_goto.rs).
 
 An allocation begins at offset zero. The high 32 bits identify its guest
-allocation and the low 32 bits hold the byte offset. Null encodes as zero.
+allocation and the low 32 bits hold the signed byte offset. Null encodes as zero.
+A non-inbounds GEP may temporarily move before the allocation and a
+later GEP may move back. Arithmetic checks the signed displacement before
+packing the low word. Negative offsets cannot pass a memory access or
+a checked region return. Comparisons and integer casts still use the
+encoded bits. Only use a negative intermediate for further GEP arithmetic.
+The input must obey LLVM's inbounds preconditions wherever asserted.
 Equality and inequality compare all bits. Unsigned pointer ordering requires
 matching high halves and rejects literal null operands. Signed pointer
 ordering is unsupported. Casts never produce a host pointer. Access still

@@ -84,8 +84,8 @@ The [guest heap](heap.md) survives individual returns. Read-only constants
 are installed once per [instance](instances.md) or free call. Their IDs
 occupy the upper half of the ID space. Every byte costs one unit of fuel.
 
-A virtual pointer packs a 32-bit allocation ID and an
-unsigned 32-bit byte offset. Removing an allocation never recycles its ID during
+A virtual pointer packs a 32-bit allocation ID and a
+signed 32-bit byte offset. Removing an allocation never recycles its ID during
 the same run. Checked GEP arithmetic rejects offsets outside the representable
 range. Loads and stores also check the live allocation and byte range. Storage is
 little-endian with an initialization flag per byte. Loading any uninitialized byte

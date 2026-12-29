@@ -5,6 +5,9 @@ on:
   push:
     branches: [main]
     paths:
+      - src/**
+      - scripts/release-evidence.py
+      - scripts/prove-c-pair.sh
       - scripts/experiment-pair.sh
       - .github/workflows/dispatcher.yml
 
@@ -33,6 +36,10 @@ jobs:
       - name: Check unpromoted stack operations and branch dispatch
         run: |
           set -eo pipefail
-          cat /sys/fs/cgroup/memory.max
+          if [[ -r /sys/fs/cgroup/memory.max ]]; then
+            cat /sys/fs/cgroup/memory.max
+          else
+            grep "^MemTotal" /proc/meminfo
+          fi
           /usr/bin/time -f "Peak memory %M KiB" bash scripts/experiment-pair.sh 2>&1 | tee "$RUNNER_TEMP/dispatcher.log"
           grep -Fq 'Complete - 1 successfully verified harnesses, 0 failures, 1 total.' "$RUNNER_TEMP/dispatcher.log"

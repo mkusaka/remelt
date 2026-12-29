@@ -60,6 +60,14 @@ const EXECUTE: &str = r#"    with_buffer(bytes,args,fuel,|m,all|{
     }).map_err(String::from)
 }
 
+fn call_region<const POINTER:bool>(name:&str, bytes:&mut [u8], args:&[RegionArg], fuel:u64)->Result<u64,String>{
+    let size = bytes.len() as u64;
+    with_buffer(bytes, &[], fuel, |m, base| {
+        let value = region_words(args, base[0], size, |words| execute(name, words, m))?;
+        if POINTER {region_result(value, base[0], size)} else {Ok(value)}
+    }).map_err(String::from)
+}
+
 fn execute(name: &str, args: &[u64], m: &mut Machine) -> Trap<u64> {
     if m.first_entry() { install(m)?; }
     let mut callers = Vec::<Frame>::new();
@@ -86,6 +94,9 @@ const END: &str = r#"
 // first allocation token, budget accounting and error ordering of with_buffer
 // without materializing any guest memory.
 const PURE_DAG_API: &str = r#"
+fn region_entry(name:&str, words:&[u64], fuel:&mut u64)->Trap<u64>{
+    direct(name,words,fuel).unwrap_or(Err("unknown function"))
+}
 #[inline]
 pub fn run(name:&str,args:&[u64],mut fuel:u64)->Result<u64,String>{
     direct(name,args,&mut fuel).unwrap_or(Err("unknown function")).map_err(String::from)
@@ -130,6 +141,17 @@ impl Instance {
 
 fn finish_pure(mut s: String, runtime: &str) -> Result<String, String> {
     s.push_str(PURE_INSTANCE);
+    s.push_str(r#"
+fn call_region<const POINTER:bool>(name:&str,bytes:&mut [u8],args:&[RegionArg],fuel:u64)->Result<u64,String>{
+    let size = bytes.len() as u64;
+    let mut remaining = fuel.checked_sub(size).ok_or("out of fuel")?;
+    if bytes.len() > MEMORY_LIMIT { return Err("memory limit".into()); }
+    let value = region_words(args, 1u64 << 32, size, |words| region_entry(name, words, &mut remaining))?;
+    let output = if POINTER {region_result(value, 1u64 << 32, size)?} else {value};
+    remaining.checked_sub(size).ok_or("out of fuel")?;
+    Ok(output)
+}
+"#);
     let section = |start: &str| runtime.find(start).ok_or("missing runtime section");
     let machine = section("pub(crate) struct Machine")?;
     let mask = section("pub(crate) fn mask(")?;
@@ -160,10 +182,23 @@ pub fn generate(module: &Module) -> Result<String, String> {
     let mut s = String::from(
         "#![forbid(unsafe_code)]\n#![allow(dead_code, unused_mut, unused_variables, unused_assignments)]\n",
     );
+    s.push_str(include_str!("region.rs"));
+    s.push_str(r#"
+pub fn run_with_region(name:&str, bytes:&mut [u8], args:&[RegionArg], fuel:u64)->Result<u64,String>{
+    call_region::<false>(name,bytes,args,fuel)
+}
+
+pub fn run_with_region_pointer(name:&str, bytes:&mut [u8], args:&[RegionArg], fuel:u64)->Result<u64,String>{
+    call_region::<true>(name,bytes,args,fuel)
+}
+"#);
     if module.functions.iter().all(|f| f.variadic) {
         // A library consisting only of guest variadic helpers has no public entry.
         s.push_str(
             r#"
+fn call_region<const POINTER:bool>(_: &str, _: &mut [u8], _: &[RegionArg], _: u64) -> Result<u64, String> {
+    Err("unknown function".into())
+}
 pub fn run(_: &str, _: &[u64], _: u64) -> Result<u64, String> {
     Err("unknown function".into())
 }
@@ -633,6 +668,11 @@ pub fn run(name:&str,args:&[u64],fuel:u64) -> Result<u64,String> {
         }
         s.push_str("}\n");
     }
+    s.push_str("fn region_entry(name:&str, words:&[u64], fuel:&mut u64)->Trap<u64>{match name {\n");
+    for (id, f) in module.functions.iter().enumerate() {
+        writeln!(s, r#"{:?} => {{let value = entry_{id}(words.try_into().map_err(|_| "argument count")?,*fuel)?; *fuel -= {}; Ok(value)}},"#, f.name, f.blocks[0].len()).unwrap();
+    }
+    s.push_str("_=>Err(\"unknown function\"),}}\n");
     // The entire body is one charged block. Preserve transfer error ordering
     // without constructing a machine or allocating a guest copy of the slice.
     s.push_str(

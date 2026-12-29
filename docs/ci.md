@@ -278,8 +278,8 @@ Run `python3 scripts/release-evidence.py FULL_COMMIT_SHA` with the full
 40-character SHA of a main commit. This read-only check uses unauthenticated
 public GitHub Actions endpoints. It checks CI, extended verification including
 upstream compatibility, the LLVM and portability matrices, instruction drift,
-Linux isolation and the signed candidate. Main pushes changing the checker
-trigger all seven workflows. Rerun missing workflows manually on main only
+Linux isolation, the full unpromoted dispatcher proof and the signed candidate. Main pushes changing the checker
+trigger all eight workflows. Rerun missing workflows manually on main only
 while it still points to the exact commit under review.
 
 Each gate requires its named jobs to succeed, including every matrix target.

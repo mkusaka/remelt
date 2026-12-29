@@ -55,6 +55,10 @@ class Evidence(unittest.TestCase):
         self.runs[0].update(status="queued", conclusion=None)
         self.assertEqual(self.blocked(), {"candidate", "ci"})
 
+    def test_dispatcher_is_a_required_separate_job(self):
+        self.jobs[8].clear()
+        self.assertEqual(self.blocked(), {"dispatcher"})
+
     def test_retained_artifact(self):
         item = dict(name=f"remelt-linux-x86_64-{SHA}", size_in_bytes=900,
                     expired=False, digest="sha256:" + "f" * 64)

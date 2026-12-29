@@ -19,6 +19,7 @@ GATES = {
     },
     "isolation": {"isolation"},
     "candidate": {"candidate"},
+    "dispatcher": {"dispatcher"},
 }
 ATTESTATION = {
     "Sign build provenance for the exact archive",

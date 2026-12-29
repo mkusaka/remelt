@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 verifier=$(command -v "${KANI:-kani}")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cp src/runtime.rs src/buffer.rs src/buffer_position.rs "$work"
+cp src/runtime.rs src/buffer.rs src/buffer_position.rs src/region.rs "$work"
 cd "$work"
 cat > proof.rs <<'RS'
 #![forbid(unsafe_code)]
@@ -13,6 +13,36 @@ cat > proof.rs <<'RS'
 include!("runtime.rs");
 include!("buffer.rs");
 include!("buffer_position.rs");
+include!("region.rs");
+
+#[kani::proof]
+fn region_pointer_and_scalar() {
+    let offset: u64 = kani::any();
+    let size: u64 = kani::any();
+    let allocation: u32 = kani::any();
+    let base = u64::from(allocation) << 32;
+    let result = RegionArg::Offset(offset).resolve(base, size);
+    if offset <= size && offset < 1u64 << 32 {
+        let ptr = result.unwrap();
+        assert_eq!(ptr >> 32, u64::from(allocation));
+        assert_eq!(ptr as u32 as u64, offset);
+    } else {
+        assert!(result.is_err());
+    }
+    let value: u64 = kani::any();
+    let output = region_result(value, base, size);
+    if value == 0 {
+        assert_eq!(output, Ok(u64::MAX));
+    } else if value >> 32 == u64::from(allocation) && value - base <= size {
+        let offset = output.unwrap();
+        assert_eq!(offset, value - base);
+        assert_eq!(RegionArg::Offset(offset).resolve(base, size), Ok(value));
+    } else {
+        assert!(output.is_err());
+    }
+    assert_eq!(RegionArg::Null.resolve(base, size), Ok(0));
+    assert_eq!(RegionArg::Scalar(offset).resolve(base, size), Ok(offset));
+}
 
 #[kani::proof]
 #[kani::unwind(8)]

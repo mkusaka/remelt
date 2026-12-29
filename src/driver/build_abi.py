@@ -28,7 +28,7 @@ def main():
     os.chdir(Path(__file__).resolve().parent)
     exports = {}
     for row in Path("exports.txt").read_text().splitlines():
-        match = re.fullmatch(r"([0-9]+|new|write|read|free|size|store|load) (remelt_(?:buffer_)?call_[A-Za-z_0-9]+|remelt_buffer_(?:new|write|read|free|size|store|load))", row)
+        match = re.fullmatch(r"([0-9]+|new|write|read|free|size|store|load) (remelt_(?:buffer_|region_)?call_[A-Za-z_0-9]+|remelt_buffer_(?:new|write|read|free|size|store|load))", row)
         if not match or (match[1], "export") in exports or match[2] in exports.values():
             sys.exit("Invalid C export list")
         exports[match[1], "export"] = match[2]
@@ -68,7 +68,7 @@ def main():
         names.write_text("".join(f"{mapping[i]} {name}\n" for i, name in exports.items()))
         result = Path(work) / "result.a"
         subprocess.run(["objcopy", f"--redefine-syms={names}", archive, result], check=True)
-        if sorted(s for s in symbols(result) if s.startswith(("remelt_call_", "remelt_native_", "remelt_buffer_", "remelt_session_"))) != sorted(exports.values()):
+        if sorted(s for s in symbols(result) if s.startswith(("remelt_call_", "remelt_native_", "remelt_buffer_", "remelt_region_", "remelt_session_"))) != sorted(exports.values()):
             sys.exit("C symbol list does not match the generated header")
         os.link(result, "libremelt.a")
 

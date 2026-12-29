@@ -8,6 +8,7 @@ cargo build --offline --locked --bin remelt
 remelt=$(realpath "${CARGO_TARGET_DIR:-target}/debug/remelt")
 python3 -B proofs/controls.py "$solver"
 python3 -B proofs/byte_steps.py "$solver"
+python3 -B proofs/pair_steps.py "$remelt" "$solver"
 python3 -B proofs/float.py "$remelt" "$solver"
 python3 -B proofs/conversions.py "$solver"
 python3 -B proofs/roundtrip.py "$remelt"

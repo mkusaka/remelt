@@ -44,9 +44,9 @@ A matching digest alone proves no property.
 
 The [result checker](../scripts/check-proof-results.py) also compares
 the per-unit Verus counts and the names and totals from Kani logs to
-the inventory. This revision expects 222 obligations in 30 units and
-44 Kani harnesses in 47 executions, since three lane proofs run in both
-emission modes. CI requires successful exits and matching logs.
+the inventory. This revision expects 224 obligations in 30 units and
+47 Kani harnesses in 53 executions. Three lane proofs run in both
+emission modes and the [parity proof](compat-compiler-rt.md) runs four times. CI requires successful exits and matching logs.
 The parser depends on the pinned tool versions. Review changes to
 summary formats before accepting new evidence.
 
@@ -159,7 +159,7 @@ a single-instruction identity check would not apply.
 calculation after signed index interpretation. Its input is an arbitrary
 i64, including the minimum. For every guest token and every target stride
 up to 64 bits the intermediate product and sum fit i128. The function
-accepts precisely the mathematical results in the unsigned 32-bit range
+accepts precisely the mathematical results in the signed 32-bit range
 and returns that offset with the original allocation ID. This does not
 establish that the allocation is live or that the offset is dereferenceable.
 Kani checks signed index interpretation separately.

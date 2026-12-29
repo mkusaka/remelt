@@ -212,3 +212,22 @@ the pointer occupies the requested position, prefix scalars move down one
 index, and the suffix retains its order and values. This does not assume
 that argument values differ. Kani checks the unmodified range loop on a
 five-word array with arbitrary contents and index.
+
+## Multiple pointers in a single staged allocation
+
+The [buffer harness](../scripts/prove-buffer.sh) includes the exact
+[region adapter](../src/region.rs). For every 32-bit allocation identifier
+and 64-bit size, offset and return word it checks the following properties.
+
+- Scalar arguments preserve all bits and null resolves to zero.
+- A representable offset up to and including the supplied size preserves
+  the allocation identifier. Larger offsets are rejected.
+- A zero return maps to the null sentinel. Every accepted nonzero return
+  reconstructs the original word from the checked offset and allocation
+  base. Results outside the region are rejected before the runtime commits.
+
+The proof checks conversion of individual arguments and results. The
+[region tests](../tests/region.rs) separately cover ordering, inline and
+spill storage, memory effects, error precedence and rollback. Pointer
+arguments share one allocation, so C object boundaries and individual
+subrange lifetimes remain obligations of the caller.

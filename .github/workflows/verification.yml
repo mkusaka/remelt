@@ -78,7 +78,7 @@ jobs:
           bash scripts/prove-c-buffer.sh
           set -eo pipefail
           cargo kani --lib --output-format terse 2>&1 | tee "$RUNNER_TEMP/kani-results"
-          for suite in generated shift promotion vector commit buffer abi instance byte c-pair fields scalar-buffer; do
+          for suite in generated shift promotion vector commit buffer abi instance byte c-pair fields scalar-buffer parity; do
             bash "scripts/prove-$suite.sh" 2>&1 | tee -a "$RUNNER_TEMP/kani-results"
           done
       - name: Verify recursive evaluator and reconcile Kani results

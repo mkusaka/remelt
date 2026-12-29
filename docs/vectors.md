@@ -17,15 +17,19 @@ to the Rust compiler.
 | Reductions | `llvm.vector.reduce` with add, mul, and, or, xor, smin, smax, umin or umax |
 | Binary | Integer add, sub, mul, and, or, xor under the defined-execution contract |
 | Casts | Lane-wise zext, sext and trunc with equal lane counts and compatible widths |
-| Intrinsics | Unsigned saturating add/sub and signed or unsigned min/max with matching operand shapes |
+| Intrinsics | Funnel shifts, unsigned saturating add/sub and signed or unsigned min/max with matching operand shapes |
 | Memory | Plain load and store using consecutive little-endian lanes |
 
 An all-poison input or a typed list with individual poison elements may
 seed an insertion or serve as an unused shuffle operand. Only insertion and permutation can preserve a missing lane.
+A poison mask element makes just that output lane missing. In particular,
+Clang can create a vector with an unspecified head before inserting the
+preceding word and applying a three-operand funnel shift. Shift counts
+are reduced modulo lane width independently by the scalar lowering.
 A missing lane in a PHI, reduction, extraction, arithmetic operation or
 store fails translation.
 Unsupported cases include vector parameters, returns, dynamic
-indices, floating or scalable vectors, masks with poison elements,
+indices, floating or scalable vectors,
 atomic access and volatile access. Scalar GEP can address the first byte.
 No vector layout for allocation or GEP is inferred.
 
@@ -113,3 +117,17 @@ A second packed-lane proof in [the vector harness](../scripts/prove-vector.sh)
 widens two arbitrary bytes using both signs. It clamps, truncates, reduces
 and packs the extrema in both emission modes. This checks interactions
 between the casts and reductions under a fixed budget of 100.
+
+## Alignment-dependent copies
+
+The [musl copy check](../scripts/compat-copy.sh) consumes the unchanged
+memcpy source at revision `0784374d561435f7c787a555aeab8ede699ed298`.
+On Clang 19 the -O2 module shuffles a poison first element, overwrites
+it, then applies `llvm.fshl.v4i32` with counts 8, 16 and 24. Earlier
+translation stopped at the poison mask. The -O0 and -O2 generated C
+packages each passed 8,256 calls through the region API with lengths 0
+through 128 and eight source and destination alignments each. Each call
+checked the returned destination offset and every byte of the 320-byte
+region against native musl. The disjoint ranges respect memcpy's contract.
+The [lane tests](../tests/vector_funnel.rs) exercise both directions,
+including dynamic counts, against Clang and a wide integer oracle.

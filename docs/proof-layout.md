@@ -35,8 +35,8 @@ then projecting the field agrees with one combined byte displacement.
 Both steps fit the runtime offset representation.
 
 For arbitrary signed i64 indices and scales through 16 MiB, `signed_delta`
-bounds the absolute product by 2⁸⁷ and the sum with a u32 offset within
-i128. The model accepts exactly representable u32 offsets. The bit-vector
+bounds the absolute product by 2⁸⁷ and the sum with an i32 offset within
+i128. The model accepts exactly representable i32 offsets. The bit-vector
 lemma `distinct_bases` proves that replacing low words cannot merge
 different high-word allocation IDs.
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Optional high-memory check of the complete Clang -O0 guest-stack execution.
-# This runs independently from the ordinary Kani inventory and CI gates.
+# Dedicated high-memory check of the complete Clang -O0 guest-stack execution.
+# This runs independently from the ordinary Kani inventory as its own release gate.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ -z ${REMELT:-} ]]; then

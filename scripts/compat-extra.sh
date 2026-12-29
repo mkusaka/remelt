@@ -2,6 +2,11 @@
 # Compare musl's byte comparison routine against generated buffer entry points.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+region_script=$(realpath scripts/compat-regions.sh)
+if [[ -n ${MUSL_STRNCMP_SOURCE:-} ]]; then
+    export MUSL_STRNCMP_SOURCE
+    MUSL_STRNCMP_SOURCE=$(realpath "$MUSL_STRNCMP_SOURCE")
+fi
 revision=0784374d561435f7c787a555aeab8ede699ed298
 sha=826b1b5e84d3c0fb68be827c051f6dc0d67da17ee3a444e94be0e5360586916f
 work=$(mktemp -d)
@@ -98,3 +103,6 @@ cat list >> check.rs
 echo '];' >> check.rs
 rustc --edition=2024 -Dwarnings -O -C link-arg=-fuse-ld=mold check.rs -o check
 ./check
+
+# Reuse the verified source for an independent, adapter-free C caller.
+REMELT="$remelt" MUSL_MEMCMP_SOURCE="$work/memcmp.c" bash "$region_script"

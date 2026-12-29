@@ -159,10 +159,11 @@ proof fn disjoint_fields(fs: Seq<Field>, i: nat, j: nat)
     field(fs, j, fs.len());
 }
 
-// guest index is interpreted as signed before applying this formula.
+// Both the current low word and the scaled index are signed. A negative
+// intermediate offset can be rebased before the first memory access.
 spec fn gep(base: int, scale: int, index: int) -> Option<int> {
     let pos = base + scale * index;
-    if 0 <= pos <= 0xffffffff { Some(pos) } else { None }
+    if i32::MIN <= pos <= i32::MAX { Some(pos) } else { None }
 }
 
 proof fn array_field(fs: Seq<Field>, f: nat, count: int, i: int, base: int)
@@ -189,17 +190,27 @@ proof fn array_field(fs: Seq<Field>, f: nat, count: int, i: int, base: int)
 proof fn signed_delta(index: int, scale: int, base: int)
     requires
         -9223372036854775808 <= index <= 9223372036854775807,
-        0 <= scale <= 16777216, 0 <= base <= 0xffffffff,
+        0 <= scale <= 16777216, i32::MIN <= base <= i32::MAX,
     ensures
         -154742504910672534362390528 <= scale * index <= 154742504910672534362390528,
-        -154742504910672534362390528 <= scale * index + base < 309485009821345068724781056,
-        gep(base, scale, index).is_some() == (0 <= base + scale * index <= 0xffffffff),
+        -154742504910672534362390528 + i32::MIN <= scale * index + base
+            <= 154742504910672534362390528 + i32::MAX,
+        gep(base, scale, index).is_some() == (i32::MIN <= base + scale * index <= i32::MAX),
 {
     assert(-154742504910672534362390528 <= scale * index <= 154742504910672534362390528)
         by(nonlinear_arith)
         requires -9223372036854775808 <= index <= 9223372036854775807,
             0 <= scale <= 16777216;
 }
+
+proof fn rebase(base: int, delta: int)
+    requires
+        i32::MIN <= base <= i32::MAX,
+        i32::MIN <= base + delta <= i32::MAX,
+    ensures
+        gep(base, 1, delta) == Some(base + delta),
+        gep(base + delta, 1, -delta) == Some(base),
+{}
 
 proof fn distinct_bases(a: u64, b: u64, x: u32, y: u32)
     requires a >> 32 != b >> 32,

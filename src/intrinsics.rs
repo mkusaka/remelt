@@ -12,7 +12,13 @@ impl Decoder<'_, '_> {
         self.scalar_temp(|r| Inst::Bin(r, op.into(), w, a, b))
     }
 
-    fn funnel(&mut self, dst: usize, w: u32, left: bool, [a, b, k]: [Val; 3]) -> Parsed<Inst> {
+    pub(super) fn funnel(
+        &mut self,
+        dst: usize,
+        w: u32,
+        left: bool,
+        [a, b, k]: [Val; 3],
+    ) -> Parsed<Inst> {
         let (main, other, shift, opposite) = if left {
             (a, b, "shl", "lshr")
         } else {

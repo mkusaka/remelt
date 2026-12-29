@@ -48,12 +48,12 @@ fn byte_arithmetic_wraps() {
 fn word_offset_cannot_change_allocation() {
     let ptr: u64 = kani::any();
     let index: i32 = kani::any();
-    let offset = i64::from(ptr as u32) + 4 * i64::from(index);
+    let offset = i64::from(ptr as i32) + 4 * i64::from(index);
     let result = gep(ptr, 4, 32, index as u64);
-    if (0..=i64::from(u32::MAX)).contains(&offset) {
+    if (i64::from(i32::MIN)..=i64::from(i32::MAX)).contains(&offset) {
         let address = result.unwrap();
         assert_eq!(address >> 32, ptr >> 32);
-        assert_eq!(i64::from(address as u32), offset);
+        assert_eq!(i64::from(address as i32), offset);
     } else {
         assert!(result.is_err());
     }
@@ -311,12 +311,12 @@ fn checked_abs_and_byte_swaps() {
 fn wide_gep_offsets_are_checked() {
     let ptr: u64 = kani::any();
     let index: i64 = kani::any();
-    let offset = i128::from(ptr as u32) + 8 * i128::from(index);
+    let offset = i128::from(ptr as i32) + 8 * i128::from(index);
     let address = gep(ptr, 8, 64, index as u64);
-    if (0..=i128::from(u32::MAX)).contains(&offset) {
+    if (i128::from(i32::MIN)..=i128::from(i32::MAX)).contains(&offset) {
         let value = address.unwrap();
         assert_eq!(value >> 32, ptr >> 32);
-        assert_eq!(i128::from(value as u32), offset);
+        assert_eq!(i128::from(value as i32), offset);
     } else {
         assert!(address.is_err());
     }

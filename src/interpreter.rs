@@ -132,6 +132,59 @@ fn read(regs: &[u64], v: Val) -> u64 {
 
 include!("buffer.rs");
 include!("buffer_position.rs");
+include!("region.rs");
+
+/// Marshal any number of potentially overlapping slices in a single region.
+pub fn run_with_region(
+    module: &Module,
+    name: &str,
+    bytes: &mut [u8],
+    args: &[RegionArg],
+    fuel: u64,
+) -> Result<u64, String> {
+    call_region::<false>(module, name, bytes, args, fuel)
+}
+
+/// Accept only null or a pointer into the staged region, including one-past.
+/// Return u64::MAX for null or a byte offset for a successful pointer.
+pub fn run_with_region_pointer(
+    module: &Module,
+    name: &str,
+    bytes: &mut [u8],
+    args: &[RegionArg],
+    fuel: u64,
+) -> Result<u64, String> {
+    call_region::<true>(module, name, bytes, args, fuel)
+}
+
+fn call_region<const POINTER: bool>(
+    module: &Module,
+    name: &str,
+    bytes: &mut [u8],
+    args: &[RegionArg],
+    fuel: u64,
+) -> Result<u64, String> {
+    if module.functions.iter().all(|f| f.variadic) {
+        return Err("unknown function".into());
+    }
+    let size = bytes.len() as u64;
+    with_buffer(bytes, &[], fuel, |m, base| {
+        region_words(args, base[0], size, |words| {
+            let id = module
+                .functions
+                .iter()
+                .position(|f| !f.variadic && f.name == name)
+                .ok_or("unknown function")?;
+            let value = eval(module, id, words, m, 0)?;
+            if POINTER {
+                region_result(value, base[0], size)
+            } else {
+                Ok(value)
+            }
+        })
+    })
+    .map_err(String::from)
+}
 
 /// Place a fresh copy of a byte buffer in the first argument, then copy it
 /// back on success. Pass additional scalar arguments (including length) explicitly.

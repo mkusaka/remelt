@@ -25,9 +25,36 @@ define i8 @quotient(i8 %a, i8 %b) {
   %result = udiv i8 %a, %b
   ret i8 %result
 }
+define ptr @identity(ptr %p) {
+  ret ptr %p
+}
 IR
 "$compiler" emit scalar.ll --emit c-abi -o generated
 cat >> generated/lib.rs <<'RS'
+
+#[kani::proof]
+fn abi_null_sentinel() {
+    let offset: u64 = kani::any();
+    let size: u64 = kani::any();
+    let base = 1u64 << 32;
+    let pointer = remelt_region_pointer(offset);
+    let addr = pointer.resolve(base, size);
+    if offset == u64::MAX {
+        assert!(matches!(pointer, RegionArg::Null));
+        assert!(matches!(addr, Ok(0)));
+        assert!(matches!(region_result(0, base, size), Ok(u64::MAX)));
+        assert!(RegionArg::Offset(offset).resolve(base, size).is_err());
+    } else {
+        assert!(matches!(pointer, RegionArg::Offset(n) if n == offset));
+        if offset <= size && offset <= u32::MAX as u64 {
+            assert!(matches!(addr, Ok(n) if n == base + offset));
+            assert!(matches!(region_result(base + offset, base, size), Ok(n) if n == offset));
+        } else {
+            assert!(addr.is_err());
+        }
+    }
+    assert!(matches!(RegionArg::Scalar(offset).resolve(base, size), Ok(n) if n == offset));
+}
 
 #[kani::proof]
 #[kani::unwind(16)]

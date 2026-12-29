@@ -26,7 +26,9 @@ jobs:
           rustup default stable
       - name: Compare year conversion with native musl
         run: bash scripts/compat.sh
-      - name: Compare memcmp results with native musl
+      - name: Compare alignment-sensitive copies and pointer results with native musl
+        run: bash scripts/compat-copy.sh
+      - name: Compare region calls with native musl
         run: bash scripts/compat-extra.sh
       - name: Compare musl decimal parsing with native C and known integers
         run: bash scripts/compat-atoi.sh

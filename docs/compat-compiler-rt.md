@@ -19,3 +19,20 @@ On Linux x86-64, Clang 19 compiled the unmodified LLVM 19.1.7 source at
 translation and with `--opt`, using 1,000 fuel units per call. All 12 runs
 passed 196,608 checks each, or 2,359,296 checks in total. This experiment
 covers one integer builtin in generated Rust, with no external ABI calls.
+
+## All-input check
+
+[The Kani driver](../scripts/prove-parity.sh) uses the same digest-checked
+upstream file and symbolic u32 inputs with a fixed budget of 1,000. For
+each mode, the -O2, -O3, -Os and -Oz emissions must match -O1 byte for
+byte. The driver then checks four generated programs, including both
+-O0 paths. The oracle uses the low bit of the population count.
+This is a proof obligation on the emitted Rust, conditional on Clang
+producing the intended IR and on this reference specification.
+
+A global unwind of 5 failed the symbol lookup in the verifier's memcmp.
+Increasing every loop bound to 14 passed the two scalar paths but
+exhausted local memory on both -O0 programs. The checked-in driver uses
+an unwind of 14 for memcmp.0 only and keeps 5 for the other loops, with
+unwinding assertions enabled. Consult the Kani job for the verdict on
+the exact revision. A timeout or resource failure is inconclusive.

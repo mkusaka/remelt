@@ -98,7 +98,12 @@ fn frame_restore_never_revives_a_pointer() {
     let tail = gep(p, 4, 32, 1).unwrap();
     m.store(tail, 32, 99).unwrap();
     assert_eq!(gep(tail, 4, 32, u64::from(u32::MAX)), Ok(p));
-    assert!(gep(p, 4, 32, u64::from(u32::MAX)).is_err());
+    let before = gep(p, 4, 32, u64::from(u32::MAX)).unwrap();
+    assert_eq!(before >> 32, p >> 32);
+    assert_eq!(before as i32, -4);
+    assert!(m.load(before, 8).is_err());
+    assert!(m.store(before, 8, 1).is_err());
+    assert_eq!(gep(before, 4, 32, 1), Ok(p));
     assert!(gep(p, 4, 32, 1 << 30).is_err());
     m.restore(mark);
     assert_ne!(m.alloc(8).unwrap(), child);
@@ -331,6 +336,21 @@ fn saturating_unsigned_extremes() {
                 Ok(wide.min(u128::from(max)) as u64)
             );
             assert_eq!(bin("usub.sat", w, x, y), Ok(x.saturating_sub(y)));
+        }
+    }
+}
+
+#[test]
+fn signed_offsets_preserve_identity_and_reject_wraparound() {
+    for id in [1u64, 2, u64::from(u32::MAX)] {
+        let base = id << 32;
+        for edge in [i64::from(i32::MIN), i64::from(i32::MAX)] {
+            let before = gep(base, 1, 64, edge as u64).unwrap();
+            assert_eq!(before >> 32, id);
+            assert_eq!(i64::from(before as i32), edge);
+            assert_eq!(gep(before, 1, 64, (-edge) as u64), Ok(base));
+            assert!(gep(before, 1, 64, edge.signum() as u64).is_err());
+            assert!(gep(base, 1, 64, (edge + edge.signum()) as u64).is_err());
         }
     }
 }

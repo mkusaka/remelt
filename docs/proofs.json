@@ -127,6 +127,11 @@
       "source": "scripts/prove-abi.sh",
       "properties": [
         {
+          "name": "abi_null_sentinel",
+          "scope": "Generated ABI mapping for arbitrary offsets and sizes. Verify null, ordinary pointer round trips, bounds rejection and scalar preservation.",
+          "unwind": null
+        },
+        {
           "name": "checked_scalar_abi",
           "scope": "Generated checked scalar ABI with arbitrary i8 add and unsigned division inputs, f32 bit patterns for negation, u64 fuel and trap precedence.",
           "unwind": 16
@@ -153,6 +158,11 @@
       "kind": "bounded_model_check",
       "source": "scripts/prove-buffer.sh",
       "properties": [
+        {
+          "name": "region_pointer_and_scalar",
+          "scope": "Every u32 allocation ID, u64 scalar, size and offset. Preserve scalar bits and the allocation tag. Check pointer result round trips and reject wrong tags or offsets outside either the given region or the low word.",
+          "unwind": null
+        },
         {
           "name": "positioned_guest_pointer",
           "scope": "Arbitrary five u64 words and usize index. Preserve ordered scalars and place the original pointer at the requested position, or reject invalid positions unchanged.",
@@ -261,6 +271,19 @@
           "name": "recursive_call_boundary",
           "scope": "Extracted recursive dispatch and fuel path for one self-call at depth 62. Arbitrary u64 budget. Fuel trap below four units, depth trap otherwise.",
           "unwind": 14
+        }
+      ]
+    },
+    {
+      "tool": "Kani 0.69.0",
+      "kind": "bounded_model_check",
+      "source": "scripts/prove-parity.sh",
+      "properties": [
+        {
+          "name": "compiler_rt_parity",
+          "scope": "Unmodified compiler-rt parity function at fuel 1000 for every u32 input. Four emitted programs covering six optimization levels with both modes. Symbol comparison memcmp.0 has a separate unwind bound of 14.",
+          "unwind": 5,
+          "runs": 4
         }
       ]
     },
@@ -484,7 +507,7 @@
       "kind": "extracted_expression_and_model",
       "source": "proofs/address.py",
       "contract": "docs/formal-verification.md",
-      "verified_obligations": 4,
+      "verified_obligations": 5,
       "functions": [
         "pack",
         "calculate"
@@ -704,7 +727,7 @@
       "kind": "model",
       "source": "proofs/layout.rs",
       "contract": "docs/proof-layout.md",
-      "verified_obligations": 15,
+      "verified_obligations": 16,
       "functions": [
         "rounding",
         "least",
@@ -714,6 +737,7 @@
         "disjoint_fields",
         "array_field",
         "signed_delta",
+        "rebase",
         "distinct_bases",
         "layout_witness"
       ]
@@ -730,6 +754,12 @@
         "positive_divisor",
         "cast_residue"
       ]
+    },
+    {
+      "tool": "Z3 4.16.0",
+      "source": "proofs/pair_steps.py",
+      "kind": "symbolic_execution",
+      "scope": "Unpromoted Clang pair dispatcher over arbitrary u64 input words and fuel with slot, charge, XOR and edge controls under modeled memory operations."
     },
     {
       "tool": "Z3 4.16.0",
@@ -781,18 +811,18 @@
     }
   ],
   "reviewed_sources": {
-    "src/abi_signatures.rs": "b6c0357605c6ef2fdac8a83f0ec0a8f2f52f5d953eec461d598b1ecad219a3d0",
+    "src/abi_signatures.rs": "2236f43beae2709994d641ee9db6d2aa31d85436e094bf7f225a20d0ae586a6a",
     "src/aggregate.rs": "edb936248bff018b7fee46a5d4074c4ddc4ba897b8b1bd9c8e6ef9142ada8933",
     "src/atomic.rs": "d7144bd7798e7d3f0ecff4a8c77a477bd21f7edb71141b8372db199c6e69abf1",
     "src/borrowed.rs": "0a672597d48b4f44cf15855fb4885c63ac8fd0572bfc49fce2746e7407245a1a",
     "src/buffer.rs": "9ed9c8461339929ed867416e1b8c02cd0d0251ac60c03c0109e37750c70e4943",
     "src/buffer_position.rs": "0a67260cb596576a8c8f868d5ef511edee50c7b23bdb62b93dc7bc4a491dbbdc",
     "src/cleanup.rs": "06e4b1b32bf64cb1c8d35f5510097fdc0bee1570ba9c1583618290fee7f60e0b",
-    "src/codegen.rs": "82cb281913a8cfede32fb3c528bcc849570f89097e7b6a3d81579d6aa1329060",
+    "src/codegen.rs": "8c74f986a692320e72e67ab046c8bc1396b02bafe95c97c0339f17b2070c8946",
     "src/counted.rs": "f8692dabbfdad1661ecc8910fed00d724b23c323221c82aed2aec5faa9c77135",
     "src/dag.rs": "6026de6f64aae34fd54d498d6791cf2d06593bc57aea445d052fe1cc65844e39",
     "src/dominance.rs": "db12e57a2764e8913b2a93f3d9afe5ea130974900fdcb799588932ebdbaa735c",
-    "src/driver/abi.rs": "095a111586add04109550a0bf28505c3dffed9dfa906bc7becd93635ad5afd70",
+    "src/driver/abi.rs": "107b1aaeeb80a2472e1e54c75c397d4191d307d8995c52e4651d43474d98287c",
     "src/driver/abi_atomic.rs": "4f382f929b5abcd3fa4eee84cccd1fb825bae6e762ca947039330e366421c23b",
     "src/driver/abi_buffer.rs": "fcdacf792a9f024b720210e4a567ef6811c12982c4dac21af162180a3b43d530",
     "src/driver/abi_handle.rs": "56427de256b25bcef8f610556185ef6aac6ee0eb2612e42bb00eeb43b7a44903",
@@ -802,22 +832,23 @@
     "src/float_tests.rs": "8efdcb12eaf49349a8cbf353cc32d8cab75c9504ca18e2c632af4802593117e8",
     "src/global_tests.rs": "5c0bf6c24bbbd38376564fb1db319111ea0f217478df762834757bdac9deea4f",
     "src/heap_tests.rs": "cef7c6788bb03d966dee506caf7724192d266dba96abe6880f0d41ab74b2c2e9",
-    "src/interpreter.rs": "7e43420a46e2dc56361911a2e7469ad7a7f8a2e03f450dea57b9e332e44c126f",
-    "src/intrinsics.rs": "b83242c73a344d6d7ca148bbcb561c29c74483e20324f88ec42d76c42491a9ef",
+    "src/interpreter.rs": "637a003f7587e716e3983154cfaf83c3fd151426c922a2da6e02746c96c2f05b",
+    "src/intrinsics.rs": "205748a545414a820a10383bbd2a9e82decd57c9f447a66ed42bffd7c6a3ed0f",
     "src/lib.rs": "9401f126b3064d6a8b0af18c89999a4540ecf432a7c2a555fbda1b3c97226dde",
     "src/libc.rs": "e024adbf2d99b7dd87f5e885868d81f4dc9a922c11264c431ce6ee0de75728ff",
     "src/main.rs": "8fba2e60669c306e27049f1a2e76588ead7f9e7d8a49b98333b8ee232894ad64",
     "src/opt.rs": "581e7713f3f0f1fd9d14f872a8fdcb38b5325db305509bba72cd0cc77d6e65e0",
     "src/parser.rs": "12d6ae2f6f3dd5ba156e5d14041cd7865b38511262a2a91ec7cb1698895f8dbe",
     "src/poison.rs": "966133bced55777714fac07c57b375aae4bf1e51133f3dff5e6e5a15b2da933e",
-    "src/proofs.rs": "74c9902ad401c52a8d43d4edf2f81ac97c21310e0f19f704d4635e53a8607b53",
-    "src/properties.rs": "90b20866b3a7f16d912580124d379ab05c5dba27a1518c79e35f55372df0b48f",
-    "src/runtime.rs": "83beb834dbc9d39abdfe6eedd34d96d669862c1ce1c2720ee00d8e1f604915b9",
+    "src/proofs.rs": "675d47adb882bcc8861a0dd69595e3a2b4935d640325fb2fcb87819eba2bde05",
+    "src/properties.rs": "84d49dd491f5ee16306b4f1f6ffc0d4c0e0a4d520c44df44a2723b8b9604ebca",
+    "src/region.rs": "6169cc1361b730258cf1e49fcd2e6e8166a51040698b36c19faa13556c20a916",
+    "src/runtime.rs": "1f3428ecfa5a41145de14eba1419413855224e5d82f1ac2c15f362eef885c6f2",
     "src/session.rs": "4993388763397caeef1d7b8c05783d09afd1cc52d6143d9ea1fd67750901455d",
     "src/variadic.rs": "b161823f571a3258b25da25886876a17a4a4518df52ded9586b1ba145638bc85",
-    "src/vector.rs": "761b0dcdc4ad0ee53a262fec369f0cf7a626fa3cc07e12c0fdda6ef14c779fe6",
+    "src/vector.rs": "f7da38efb1ebee6720abf5b975b24e36cdbb7f4e8b870214646ce819a338223a",
     "src/libc.ll": "34b267db19ff2dbde60e53ca8c209cca91851709b6b6fb1940c584ece436dac0",
-    "src/driver/build_abi.py": "42dbc832faa6e304b8dc166842aa788fb1f855d027e47c916d05aa551f7700da",
+    "src/driver/build_abi.py": "0db44d16fcf9b99c33c8635a1474080cf2c7b1083882ca515c2959d57f2c17d5",
     "proofs/atomic.rs": "169c00cfb4161470b940c8e6abd4d4fdf8c182cde363523a9de2e7f41d7225ab",
     "proofs/borrowed.rs": "652ebf5f154789d398d86c56ddd8fd61d7cc34e820b0e3531622c8ca13509218",
     "proofs/byte_scan.rs": "188869fc95661dd5bd1fc05759009406b66a2b23cdebcaec22b7fafe215ddafd",
@@ -829,7 +860,7 @@
     "proofs/fields.rs": "1c7d02eaf4ad47d2182f6af77522e5efed0e26d9b65810ca2eaef473ef8cd35e",
     "proofs/forward.rs": "246aab437a72337f305a500e6b7ba2d6b64e7344f975823015302d486251dfee",
     "proofs/intrinsics.rs": "926857ac8b9c5560a538dc14e8277636a19cb4ece215b67436fb169c6bc2bb6c",
-    "proofs/layout.rs": "d24d8a27178e2c1343b01602fc18a0c111f8c54a94f67898a30834f524d244b3",
+    "proofs/layout.rs": "90796d8b30e69f6323ff9ec2ec136811a672259dd507c2a890228bb2e771a795",
     "proofs/memory.rs": "1b09f0956d63bc0ca798ffd7f71a2a7b164f94ee39c5d495ba1fbe16993f437a",
     "proofs/overflow.rs": "f2ad8084f7b93e5b752d4d32aa7f7f450cceedccefcabdfe0a25071da78790c7",
     "proofs/session.rs": "7d036fa0efaf2131459a5b50accb494bc8059d9764c5955a1ef1486c0c68651e",
@@ -837,7 +868,7 @@
     "proofs/ssa.rs": "572ad5964c45fa732a18fcebe02264e8b4eaae4f1ff87cf1c77f8e9523ce56c4",
     "proofs/translation.rs": "4f61941c1338a4821310eb015d8863bb5c429168650885948f24412faa3963b0",
     "proofs/worklist.rs": "a37f49242bb8fb75c08aae33dc79ed23e0dc0390c706c2a803c420ce05aafedd",
-    "proofs/address.py": "bc026960b69fbfeb2a7d1f1491e876fed789f077eedae3c37b07d89c7975d5a1",
+    "proofs/address.py": "9a58de570220e315451549449895d267b3a034ec159f879d52359c9fedcda002",
     "proofs/byte_steps.py": "ed276875fa0f7ffa0ccf72ddc41e9f2811a70587860b6fbc7f9f64d119bc4032",
     "proofs/controls.py": "1ef08c7e00bfdabe065f9ab75968197a6323896531c987e719d5119c5d117da0",
     "proofs/conversions.py": "036b10d03b4849a605c5328f038fe05983d76d0376513eee513474f1b394b23c",
@@ -850,6 +881,7 @@
     "proofs/locate.py": "647cd0c29f6adcc5e5172aa218eccf1b765d3b2ce26c15353839aea35b058a75",
     "proofs/optimize.py": "b8c21c505ed69bb4d31f2af177df0f0244a128a67cc2e18ab8551eea5b53f6f0",
     "proofs/pack.py": "ed4428e37051f4122a3f604abfd4afa877c0847ec9e050924b03bcc98960c01c",
+    "proofs/pair_steps.py": "9ca19c2fbc0695f5112423e1a4933907facb0610fe838d2c3c55c763d4528d5e",
     "proofs/parser.py": "ad03e7d6d70b506a0d955bfb4a4b8dd12bbb098a6c1dbf46d05ddfd2529c1a27",
     "proofs/position.py": "5a0453ceadfc4a3db14f59d00e994842ab123625a600a06f987c19ded6172d64",
     "proofs/recursive.py": "7aeeee43a35359a7882f6843e5733585eb8e28d3fc27da52405903a95ce20022",
@@ -857,10 +889,10 @@
     "proofs/runtime.py": "fead7d468f90c0f2dadf7dae198b0f0cd52dd919c72a303b35a9a5a0aa9c8fff",
     "proofs/scalar.py": "bb8c76ee52a7bec54baed5eaa3ab61f9bae904b7aa8d5b246ca976a1bcadab5f",
     "proofs/variadic.py": "fca3d93073900ed67d4b86224cce991d9e2208e7213e462ffbd6b3399840b487",
-    "scripts/prove-abi.sh": "fc846cca67b787ab34dfc9b0af2eba575f3158fd5b473e0a8b11e24885ce900d",
+    "scripts/prove-abi.sh": "fc3a083cfaa467fd5225d143a8c8e1616f3c1c4f0585df466c68afcf94088544",
     "scripts/prove-arithmetic.sh": "37c649365aab78a2fdcee7cbc5f23a3f7581626e438091cc7d68e7ae62d76e3d",
     "scripts/prove-atomic.sh": "38d9ef3d905da7c5e0a96e4dd9ee16c3c81ffc319bda4f353037c651cb745ff4",
-    "scripts/prove-buffer.sh": "0c05785f75da5a0e4c213f2b923f2e321e56ca245fc2fb07cd1a260a2be7127e",
+    "scripts/prove-buffer.sh": "c4f0ffc0ba6ca4b7cc97242e537646f593c654a33b5a54c5049bc972aee81ecf",
     "scripts/prove-byte.sh": "d67d70ab934d8e066db5f8aa1bd4f28e5c9741d86a15de6a54548d749fdfa0e8",
     "scripts/prove-c-buffer.sh": "3053e8749995e1911369df357f3bd4ed52aca37125beae1dc4bfc745ef5a9dd7",
     "scripts/prove-c-pair.sh": "8bb824f5a96f3c0746da8ccaa536fb3028276b83d9af7a4fb050afbbb6be955c",
@@ -871,10 +903,12 @@
     "scripts/prove-interpreter.sh": "608bb527f291e670d1bd302fb2a3b65a2e2fa8d9f14039dbf3f3898fad5e091c",
     "scripts/prove-intrinsics.sh": "1e0ffc8fa794f2f11b0f6854bec4a311e36475594594eb26c91a1066450327c9",
     "scripts/prove-models.sh": "31b563a4ce020dd7adcdb1b5b99964bde2d3a578ef3ab2e6bda7d738e94de35c",
+    "scripts/prove-parity-input.sh": "2c02abfd280278ea31464d3e58be0ce23a60e15e00c8375f441092916dd6efaf",
+    "scripts/prove-parity.sh": "ad490148b4abd5b90b5f16a523fc1e59766aee2b432beaae66c074ad8b6a71c9",
     "scripts/prove-promotion.sh": "1b3c2d78e4fb5bb84cf3347b37b51bf6ee2189ae46685a90cf60d7f85f92435a",
     "scripts/prove-scalar-buffer.sh": "a369ca27bd5989de32a33bf71aedda4cb2c73cfd79e9b6c0cd91b873d74d7e6a",
     "scripts/prove-shift.sh": "5072fbe10806a33022bbb556f12c072c0a1f549625eab2423af8b5b98f5c4e3e",
-    "scripts/prove-symbolic.sh": "663acaaee1bde26c0abb1116b4a2c2f9690853cad3dd8976708809bb7ee8c9c3",
+    "scripts/prove-symbolic.sh": "1fb2042f9538780a50eef245bf39057ad4da0cd1b63c66e965b63b990c4381cf",
     "scripts/prove-vector.sh": "82d5b952c823c80a5376f2166b498eb96318b54fb9323d848c2d7f070e78f937"
   },
   "not_proven": [

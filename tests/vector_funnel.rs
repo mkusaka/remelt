@@ -1,0 +1,192 @@
+#![forbid(unsafe_code)]
+#![cfg(target_endian = "little")]
+
+use remelt::{codegen, interpreter, opt, parser};
+use std::{env, fmt::Write, fs, path::PathBuf, process::Command};
+
+struct Scratch(PathBuf);
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+impl Scratch {
+    fn run(&self, cmd: &mut Command) {
+        let output = cmd.current_dir(&self.0).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{cmd:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+// Stage all three vectors before overwriting the first. The unobserved
+// shuffle lane becomes concrete via insertelement, as in vectorized copies.
+fn kernel(op: &str, width: usize, name: &str) -> String {
+    let v = format!("<4 x i{width}>");
+    let step = 4 * width / 8;
+    format!(
+        r#"
+declare {v} @llvm.{op}.v4i{width}({v}, {v}, {v})
+define void @{name}(ptr %base) {{
+  %rhs = getelementptr i8, ptr %base, i64 {step}
+  %counts = getelementptr i8, ptr %rhs, i64 {step}
+  %a = load {v}, ptr %base, align 1
+  %b = load {v}, ptr %rhs, align 1
+  %k = load {v}, ptr %counts, align 1
+  %mix = shufflevector {v} %a, {v} poison, <4 x i32> <i32 3, i32 poison, i32 2, i32 0>
+  %lane = extractelement {v} %a, i32 1
+  %x = insertelement {v} %mix, i{width} %lane, i32 1
+  %out = call {v} @llvm.{op}.v4i{width}({v} %x, {v} %b, {v} %k)
+  store {v} %out, ptr %base, align 1
+  ret void
+}}
+"#
+    )
+}
+
+// Fixed-size records include padding beyond the active vectors. Check the
+// entire record, so a correct value stored at the wrong offset cannot pass.
+type Record = [u8; 96];
+
+fn sample(width: usize, left: bool, seed: u64) -> (Record, Record) {
+    let bytes = width / 8;
+    let mut input = [0xa5; 96];
+    let mut state = seed.wrapping_add(1);
+    for byte in &mut input[..8 * bytes] {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+        *byte = (state >> 40) as u8;
+    }
+    let counts = [seed, !seed, seed.rotate_right(3), state];
+    for (slot, count) in input[8 * bytes..12 * bytes]
+        .chunks_exact_mut(bytes)
+        .zip(counts)
+    {
+        slot.copy_from_slice(&count.to_le_bytes()[..bytes]);
+    }
+    let read = |i: usize| {
+        let mut lane = [0; 8];
+        lane[..bytes].copy_from_slice(&input[i * bytes..(i + 1) * bytes]);
+        u64::from_le_bytes(lane)
+    };
+    let mut expected = input;
+    for (i, a) in [3, 1, 2, 0].into_iter().enumerate() {
+        let pair = (u128::from(read(a)) << width) | u128::from(read(4 + i));
+        let shift = (read(8 + i) % width as u64) as usize;
+        let start = if left { width - shift } else { shift };
+        expected[i * bytes..(i + 1) * bytes]
+            .copy_from_slice(&(pair >> start).to_le_bytes()[..bytes]);
+    }
+    (input, expected)
+}
+
+#[test]
+fn repaired_funnel_lanes_match_native_and_concatenated_words() {
+    let scratch = Scratch(env::temp_dir().join(format!("remelt-funnel-{}", std::process::id())));
+    fs::create_dir(&scratch.0).unwrap();
+    let mut ir = String::new();
+    let mut driver = String::from("#include <stdio.h>\n");
+    let mut names = Vec::new();
+    let mut input = Vec::new();
+    let mut expected = Vec::new();
+    for width in [8, 16, 32, 64] {
+        for op in ["fshl", "fshr"] {
+            let name = format!("{op}{width}");
+            ir.push_str(&kernel(op, width, &name));
+            writeln!(driver, "extern void {name}(unsigned char *);").unwrap();
+            names.push(name);
+            for seed in 0..256 {
+                let (src, dst) = sample(width, op == "fshl", seed);
+                input.push(src);
+                expected.push(dst);
+            }
+        }
+    }
+    fs::write(scratch.0.join("input.bin"), input.as_flattened()).unwrap();
+    fs::write(scratch.0.join("guest.ll"), &ir).unwrap();
+    writeln!(
+        driver,
+        "static void (*const kernels[])(unsigned char *) = {{{}}};",
+        names.join(",")
+    )
+    .unwrap();
+    driver.push_str(
+        r#"
+int main(void) {
+    FILE *in = fopen("input.bin","rb"), *out = fopen("native.bin","wb");
+    if (!in || !out) return 1;
+    unsigned char record[96];
+    for (unsigned i=0; i < sizeof kernels / sizeof *kernels; ++i) {
+        for (unsigned j=0; j<256; ++j) {
+            if (fread(record,1,96,in) != 96) return 2;
+            kernels[i](record);
+            if (fwrite(record,1,96,out) != 96) return 3;
+        }
+    }
+    return fclose(out) != 0;
+}
+"#,
+    );
+    fs::write(scratch.0.join("driver.c"), driver).unwrap();
+    let mut clang = Command::new(env::var_os("CLANG").unwrap_or_else(|| "clang".into()));
+    if cfg!(target_os = "linux") {
+        clang.arg("-fuse-ld=mold");
+    }
+    let native = scratch.0.join(format!("native{}", env::consts::EXE_SUFFIX));
+    scratch.run(
+        clang
+            .args(["-O2", "driver.c", "guest.ll", "-o"])
+            .arg(&native),
+    );
+    scratch.run(&mut Command::new(native));
+    let actual = fs::read(scratch.0.join("native.bin")).unwrap();
+    let (records, trailing) = actual.as_chunks::<96>();
+    assert!(trailing.is_empty());
+    assert_eq!(records.len(), expected.len());
+    for (i, (got, want)) in records.iter().zip(&expected).enumerate() {
+        assert_eq!(got, want, "native record {i}");
+    }
+
+    let mut module = parser::parse(&ir).unwrap();
+    for optimized in [false, true] {
+        if optimized {
+            opt::fold(&mut module);
+            opt::promote(&mut module);
+            opt::narrow_unsigned(&mut module);
+        }
+        for (i, mut buf) in input.iter().copied().enumerate() {
+            let result =
+                interpreter::run_with_buffer(&module, &names[i / 256], &mut buf, &[], 1000);
+            assert_eq!(result, Ok(0), "record {i}");
+            assert_eq!(buf, records[i], "record {i}");
+        }
+        let mut code = codegen::generate(&module).unwrap();
+        writeln!(code, "fn main() {{ let names = {names:?};").unwrap();
+        code.push_str(
+            r#"
+    let mut bytes = std::fs::read("input.bin").unwrap();
+    let native = std::fs::read("native.bin").unwrap();
+    for (i,buf) in bytes.chunks_exact_mut(96).enumerate() {
+        assert_eq!(run_with_buffer(names[i/256],buf,&[],1000),Ok(0));
+        assert_eq!(buf,&native[i*96..(i+1)*96],"record {i}");
+    }
+}
+"#,
+        );
+        fs::write(scratch.0.join("guest.rs"), code).unwrap();
+        let generated = scratch
+            .0
+            .join(format!("generated{}", env::consts::EXE_SUFFIX));
+        let mut rustc = Command::new("rustc");
+        if cfg!(target_os = "linux") {
+            rustc.args(["-C", "link-arg=-fuse-ld=mold"]);
+        }
+        scratch.run(
+            rustc
+                .args(["--edition=2024", "-Dwarnings", "guest.rs", "-o"])
+                .arg(&generated),
+        );
+        scratch.run(&mut Command::new(generated));
+    }
+}

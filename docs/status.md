@@ -63,7 +63,7 @@ for the separate vectorized execution result.
 ## Candidate review process
 
 Use the [single-revision checker](../scripts/release-evidence.py) with
-the full main commit ID. It requires 15 hosted jobs across seven workflows,
+the full main commit ID. It requires 16 hosted jobs across eight workflows,
 including provenance verification and retention of the reproducible archive.
 Never combine green jobs from different SHAs. The [CI guide](ci.md)
 describes the offline tests and the limits of that evidence.

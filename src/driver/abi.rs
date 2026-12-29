@@ -13,7 +13,7 @@ fn types(s: AbiScalar) -> (&'static str, &'static str) {
         AbiScalar::Integer(1..=8) => ("u8", "uint8_t"),
         AbiScalar::Integer(9..=16) => ("u16", "uint16_t"),
         AbiScalar::Integer(17..=32) => ("u32", "uint32_t"),
-        AbiScalar::Integer(33..=64) => ("u64", "uint64_t"),
+        AbiScalar::Integer(33..=64) | AbiScalar::RegionOffset => ("u64", "uint64_t"),
         AbiScalar::Float(32) => ("f32", "float"),
         AbiScalar::Float(64) => ("f64", "double"),
         AbiScalar::Void => ("()", "void"),
@@ -44,7 +44,11 @@ pub fn emit(dir: &Path, ir: &str, module: &Module, mut rust: String) -> Result<(
     rust.push('\n');
     rust.push_str(include_str!("abi_atomic.rs"));
     rust.push_str(include_str!("abi_handle.rs"));
-    if signatures.iter().flatten().any(|sig| sig.buffer.is_none()) {
+    if signatures
+        .iter()
+        .flatten()
+        .any(|sig| sig.pointers.is_empty())
+    {
         rust.push_str("#[cfg(remelt_sessions)] pub mod remelt_sessions {\n");
         rust.push_str(include_str!("abi_session.rs"));
         rust.push_str("}\n");
@@ -52,12 +56,27 @@ pub fn emit(dir: &Path, ir: &str, module: &Module, mut rust: String) -> Result<(
             "uint64_t remelt_session_new(void);\nuint32_t remelt_session_free(uint64_t id);\n",
         );
     }
-    if signatures.iter().flatten().any(|sig| sig.buffer.is_some()) {
+    if signatures
+        .iter()
+        .flatten()
+        .any(|sig| !sig.pointers.is_empty())
+    {
         rust.push_str(include_str!("abi_buffer.rs"));
         header.push_str(BUFFER_HEADER);
         for op in ["new", "write", "read", "free", "size", "store", "load"] {
             writeln!(symbols, "{op} remelt_buffer_{op}").unwrap();
         }
+    }
+    if signatures.iter().flatten().any(|sig| sig.uses_region()) {
+        header.push_str("/* For pointer parameters and results of remelt_region_call_* only. Zero is the first byte. */\n#define REMELT_REGION_NULL UINT64_MAX\n");
+        rust.push_str(
+            r#"
+#[inline]
+fn remelt_region_pointer(offset: u64) -> RegionArg {
+    if offset == u64::MAX { RegionArg::Null } else { RegionArg::Offset(offset) }
+}
+"#,
+        );
     }
     let ids = |prefix: &str| -> std::collections::BTreeSet<usize> {
         rust.lines()
@@ -69,19 +88,30 @@ pub fn emit(dir: &Path, ir: &str, module: &Module, mut rust: String) -> Result<(
     for (i, signature) in signatures.into_iter().enumerate() {
         let Some(sig) = signature else { continue };
         let f = &module.functions[i];
-        if sig.name != f.name || sig.args.len() + usize::from(sig.buffer.is_some()) != f.args.len()
-        {
+        if sig.name != f.name || sig.args.len() + sig.pointers.len() != f.args.len() {
             return Err("C ABI signature order mismatch".into());
         }
         let mut params = String::from("fuel:u64");
         let mut c_params = String::from("uint64_t fuel");
         let mut bits = String::new();
         let mut values = String::new();
+        let region = sig.uses_region();
+        if region {
+            params.push_str(",id:u64");
+            c_params.push_str(", uint64_t id");
+        }
         let mut scalars = sig.args.iter().copied();
+        let mut pointers = sig.pointers.iter().copied().peekable();
         for j in 0..f.args.len() {
-            if sig.buffer == Some(j) {
-                params.push_str(",id:u64");
-                c_params.push_str(", uint64_t id");
+            if pointers.next_if_eq(&j).is_some() {
+                if region {
+                    write!(params, ",offset{j}:u64").unwrap();
+                    write!(c_params, ", uint64_t offset{j}").unwrap();
+                    write!(bits, "remelt_region_pointer(offset{j}),").unwrap();
+                } else {
+                    params.push_str(",id:u64");
+                    c_params.push_str(", uint64_t id");
+                }
                 continue;
             }
             let ty = scalars.next().ok_or("C ABI argument order mismatch")?;
@@ -94,7 +124,11 @@ pub fn emit(dir: &Path, ir: &str, module: &Module, mut rust: String) -> Result<(
             } else {
                 ""
             };
-            write!(bits, "a{j}{to_bits} as u64,").unwrap();
+            if region {
+                write!(bits, "RegionArg::Scalar(a{j}{to_bits} as u64),").unwrap();
+            } else {
+                write!(bits, "a{j}{to_bits} as u64,").unwrap();
+            }
         }
         let name = sig.name;
         let mut fields = String::new();
@@ -110,23 +144,26 @@ pub fn emit(dir: &Path, ir: &str, module: &Module, mut rust: String) -> Result<(
             };
         }
         let entry = format!("entry_{i}");
-        let prefix = if sig.buffer.is_some() {
-            "remelt_buffer_call"
-        } else {
-            "remelt_call"
+        let prefix = match sig.pointers.as_slice() {
+            [] => "remelt_call",
+            [_] if !region => "remelt_buffer_call",
+            _ => "remelt_region_call",
         };
-        let call = if sig.buffer == Some(0) && buffers.contains(&i) {
-            format!(
+        let call = match sig.pointers.as_slice() {
+            [] if entries.contains(&i) => format!("{entry}(&[{bits}],fuel)"),
+            [] => format!("run({name:?},&[{bits}],fuel)"),
+            _ if matches!(sig.ret, AbiScalar::RegionOffset) => format!(
+                r#"remelt_stage(id, |bytes| Some(run_with_region_pointer({name:?},bytes,&[{bits}],fuel))).unwrap_or_else(|| Err("invalid buffer".into()))"#
+            ),
+            [0] if buffers.contains(&i) => format!(
                 r#"remelt_stage(id, |bytes| Some(buffer_{i}(bytes,&[{bits}],fuel))).unwrap_or(Err("invalid buffer"))"#
-            )
-        } else if let Some(position) = sig.buffer {
-            format!(
+            ),
+            [position] => format!(
                 r#"remelt_stage(id, |bytes| Some(run_with_buffer_at::<{position}>({name:?},bytes,&[{bits}],fuel))).unwrap_or_else(|| Err("invalid buffer".into()))"#
-            )
-        } else if entries.contains(&i) {
-            format!("{entry}(&[{bits}],fuel)")
-        } else {
-            format!("run({name:?},&[{bits}],fuel)")
+            ),
+            _ => format!(
+                r#"remelt_stage(id, |bytes| Some(run_with_region({name:?},bytes,&[{bits}],fuel))).unwrap_or_else(|| Err("invalid buffer".into()))"#
+            ),
         };
         writeln!(
             rust,
@@ -142,11 +179,14 @@ pub extern "C" fn remelt_bridge_{i}_export({params})->RemeltResult{i}{{
 }}"#
         )
         .unwrap();
+        if matches!(sig.ret, AbiScalar::RegionOffset) {
+            header.push_str("/* On success value is a region offset or REMELT_REGION_NULL. */\n");
+        }
         writeln!(header,
             "struct remelt_result_{name} {{ uint32_t status;{c_fields} }};\nstruct remelt_result_{name} {prefix}_{name}({c_params});"
         ).unwrap();
         writeln!(symbols, "{i} {prefix}_{name}").unwrap();
-        if sig.buffer.is_some() {
+        if !sig.pointers.is_empty() {
             if rust.len() > 32 * 1024 * 1024 {
                 return Err("C ABI output too large".into());
             }

@@ -144,12 +144,14 @@ LLVM integers are signless. The C representation is the smallest unsigned
 fixed-width integer of 8, 16, 32 or 64 bits that fits. Only the low IR bits
 are significant. For example, pass a signed i32 value by converting it to
 `uint32_t`. Float and double use their native C types and cross the internal
-Rust dispatch boundary as IEEE bits. An eligible input has a fixed scalar
+Rust dispatch boundary as IEEE bits. An eligible input has a fixed
 signature, an ASCII alphanumeric or underscore name and default calling
 convention. A void return is permitted. Private, internal, hidden,
 available-externally, variadic and fastcc signatures are skipped.
-One default-address-space pointer at any position uses the buffer API below. Other pointer
-signatures, including pointer returns, are skipped.
+One pointer argument and a scalar or void return use the buffer API below.
+Two or more pointer arguments, or a pointer return with at least one
+pointer argument, use the shared region API. Pointer returns without a
+pointer argument and non-default address spaces are skipped.
 Use `exports.txt` to review the complete list. Emission fails when there
 are no eligible functions. Synthesized helpers are never appended to it.
 
@@ -160,8 +162,8 @@ and [security policy](../SECURITY.md) still apply.
 
 ## Checked byte buffers
 
-For an eligible definition taking a single pointer and otherwise scalar
-arguments, the checked API exports `remelt_buffer_call_NAME`. Pass a fuel
+For a single pointer argument, otherwise scalar arguments and a scalar or
+void return, the checked API exports `remelt_buffer_call_NAME`. Pass a fuel
 budget followed by the original arguments in order, replacing the pointer
 with its staging handle. For example, [zlib Adler-32](compat-abi.md) takes
 `(fuel, seed, handle, length)`. The generated wrapper selects the correct
@@ -234,6 +236,95 @@ the word corresponds to the first byte at the given offset. The store
 ignores unused high bits. Load returns a status and a zero-extended value,
 or a trap status and zero on error. Invalid stores leave the slot unchanged.
 
+### Pointer arguments and results in one byte region
+
+Functions taking two or more pointers and functions taking a single
+pointer and returning a pointer export `remelt_region_call_NAME`.
+Supply a fuel budget, one staging handle, then all original arguments
+in declaration order. Replace each pointer with its unsigned 64-bit byte
+offset in the staged region. In the header `offsetN` refers to argument
+index `N`, starting at zero. Scalars keep their usual types. The C
+wrapper builds the Rust `RegionArg` list from the validated signature.
+
+For example, compare two three-byte strings with a translated `memcmp`.
+
+```c
+#include "remelt.h"
+int example(void) {
+    uint8_t data[] = { 'c', 'a', 't', 'c', 'a', 't' };
+    uint64_t id = remelt_buffer_new(sizeof data);
+    if (!id) return 1;
+    int failed = 1;
+    if (remelt_buffer_copy_in(id, 0, data, sizeof data) == REMELT_OK) {
+        struct remelt_result_memcmp result =
+            remelt_region_call_memcmp(10000, id, 0, 3, 3);
+        failed = result.status != REMELT_OK || result.value != 0;
+    }
+    remelt_buffer_free(id);
+    return failed;
+}
+```
+
+Offsets share one guest allocation. Equal offsets alias and overlapping
+ranges are permitted when the original function allows them. A write is
+visible to later reads through aliases in that invocation. The entire
+region commits on success. A trap after a partial write preserves the
+original staging area. An offset equal to the region length can be
+formed but cannot be dereferenced. Offset zero means the first byte.
+
+Use `REMELT_REGION_NULL` (`UINT64_MAX`) for a null guest pointer when
+the original function permits null. The wrapper maps this sentinel to
+`RegionArg::Null` only in a pointer argument of a region call. Other
+offsets larger than the staging area fail, including `UINT64_MAX - 1`.
+Use `RegionArg::Null` explicitly in generated Rust. Passing
+`RegionArg::Offset(u64::MAX)` is invalid. Scalar values, staging handles,
+byte accessors and `remelt_buffer_call_NAME` keep their existing semantics.
+Even an all-null call requires a live staging handle. Dereferencing a
+null guest pointer traps without committing writes.
+
+For a pointer return, check `status == REMELT_OK` before using `value`.
+The returned `uint64_t` is a byte offset in the staged region (including
+one-past) or `REMELT_REGION_NULL`. For example, a successful
+`remelt_region_call_memmove(fuel, id, dst, src, n)` returns `dst`.
+You can pass this offset into another region call using the same handle.
+A return outside the region, including a pointer into a guest global,
+traps before committing any writes. Never cast a result to a host pointer.
+
+The region represents one allocation. The caller remains responsible
+for lengths, object layout and non-aliasing promises
+made by the original C function. As with buffer calls, budget
+two fuel units per byte of the whole region plus guest execution.
+
+The [upstream regression](../scripts/compat-regions.sh) links three
+unmodified musl translation units, `memcmp.c`, `strncmp.c` and `memmove.c`, at
+revision [0784374](https://github.com/ifduyue/musl/tree/0784374d561435f7c787a555aeab8ede699ed298/src/string).
+Run `bash scripts/compat-regions.sh` with the Linux tools above plus
+`llvm-link` and curl. Set `MUSL_MEMCMP_SOURCE`, `MUSL_STRNCMP_SOURCE`
+and `MUSL_MEMMOVE_SOURCE` to matching local files for offline replay.
+Set `REMELT` to a trusted extracted CLI to exercise that artifact.
+SHA-256 checks precede compilation.
+The native objects alone receive renamed symbols to avoid replacing the
+host libc. No source adapter or hand-edited LLVM IR is involved.
+
+On Linux x86-64 with Clang 19.1.7, Ohm 1.100.0-18 and mold 2.37.1,
+`memcmp` and `strncmp` matched their native implementations for 69,891 cases
+each at each of `-O0` and `-O2`. The cases include all one-byte pairs,
+identical and overlapping ranges, and differences at every position of
+lengths up to 64 bytes. The `memmove` regression checks 2,276 return offsets
+and complete output regions at each optimization level, including overlapping
+moves in both directions and a zero-length copy at one-past. At `-O2`,
+copying four bytes from offset 1 to offset 2 exercises a temporary
+negative displacement in Clang 19's vector loop. The first GEP computes
+`src - 3` and a later GEP brings the address back into range before
+the load. This case previously trapped during address calculation.
+
+The [C integration tests](../tests/abi.rs) also exercise three pointers
+with an intervening scalar, alias-visible
+writes, rollback after a failed read or an out-of-region pointer return,
+null pointer round trips and pointer equality with a floating result.
+These tests do not establish compatibility with arbitrary libc routines
+or multiple independent allocations.
+
 ## Why the archive builder is needed
 
 The code generator emits `extern "C"` wrappers with `repr(C)` results.
@@ -267,6 +358,12 @@ floating sign inversion and unsigned division, including error precedence
 and zero output on traps. It reasons about the Rust bodies, leaving C
 layout, calling convention, linker renaming and process abort behavior
 to the integration tests.
+
+The `abi_null_sentinel` harness checks the emitted region conversion using
+every u64 offset and size with a fixed guest allocation ID of one.
+It checks that only the sentinel maps to null, valid offsets and null
+round-trip through result conversion, out-of-range offsets fail and scalar
+values remain unchanged. This checks the conversions independently of TLS.
 
 The same script checks a two-byte staging slot with arbitrary byte and
 u64 index, including failed writes, preservation of the other byte, release

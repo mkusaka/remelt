@@ -46,7 +46,7 @@ With Clang 19.1.7, Ohm 1.100.0-18 and mold 2.37.1 on x86-64 Linux,
 all 1,048,576 comparisons passed. Kani 0.69.0 reported zero failures
 among 534 checks for `pair_clang_translation`, with 12 unreachable.
 
-## Additional dispatcher experiment
+## Dedicated dispatcher check
 
 A separate local experiment attempted to model-check the full -O0
 if/else dispatch, including three unpromoted allocations and their
@@ -57,9 +57,54 @@ this path exhaustively at fixed fuel under native execution and both
 Remelt engines. Its Kani harness covers the three scalar translations
 identified above.
 
-Run `bash scripts/experiment-pair.sh` on a larger runner for the optional
+Run `bash scripts/experiment-pair.sh` on a larger runner for the mandatory
 unwind-5 check. It extracts the exact C source from the regular script,
 builds the explicit branch at -O0 and requires three guest byte slots.
 The script invokes Kani on the complete plain module with no replacement
 runtime, stubs or disabled checks. It verifies the harness name and
-success summary independently of the ordinary proof inventory.
+success summary independently of the ordinary proof inventory. The
+release checker requires the separate dispatcher job on the same SHA.
+
+## Symbolic check of the unpromoted branch
+
+[The Z3 checker](../proofs/pair_steps.py) runs from
+`bash scripts/prove-symbolic.sh`. To run only this certificate after
+building the CLI, use
+`python3 -B proofs/pair_steps.py target/debug/remelt "$(command -v z3)"`.
+It extracts the same C branch fixture, asks Clang for -O0 IR and invokes
+Remelt without optimization. It checks the actual Rust text of the
+dispatcher. There is no precomputed copy of the emitted program.
+
+The checker requires the named route, argument masking and four-block
+control-flow shape. It symbolically executes the entry instructions,
+forks the register and byte maps at the actual conditional, and follows
+each successor through the common return. Three one-byte stack slots
+have distinct guest allocation IDs. Unsupported instruction forms,
+unknown edges and reads of an uninitialized byte stop the check.
+The register expressions model wrapping arithmetic, signed comparison
+and bit masking with bit vectors.
+
+All bits of the two u64 argument words and the u64 fuel budget are
+symbolic. The specification uses only each argument's low byte. It
+requires success exactly when fuel covers the 18-instruction entry,
+one 6-instruction branch and the 2-instruction return block. On success
+the result must equal the wrapping byte sum XOR the unsigned-comparison
+mask. Z3 must find no counterexample. Four separate controls change the
+XOR constant, a charge, the final slot and the branch targets. Each must
+produce an actual counterexample. A syntax failure or timeout does not
+count as a successful control.
+
+This proof checks the emitted instructions under a model of a fresh
+machine with three distinct byte allocations. It relies on the runtime
+contract for allocation, access, fuel charging and restoration. Matching
+the embedded runtime against the repository source detects drift in the
+emission. The checker does not symbolically execute the Rust allocator,
+prove the parser for arbitrary C or replace the separate full-machine
+experiment.
+
+In a local cross-check, the original dispatcher and a temporary acyclic
+schedule retaining the actual machine both matched the independent
+specification on all 65,536 input pairs at nine budgets around the
+block boundaries. The acyclic Kani experiment reached a five-minute
+watchdog without a verdict. The instruction-level Z3 check and all
+four counterexample controls completed successfully.

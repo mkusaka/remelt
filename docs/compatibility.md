@@ -24,6 +24,20 @@ IR directly bypasses validation.
   and failed calls never commit writes to the host slice. The Rust API
   accepts raw bit patterns, so the caller must select the correct position.
   The [generated C header](c-abi.md) derives it from the LLVM signature.
+- `run_with_region(name, bytes, args, fuel)` takes arguments in declaration
+  order. Use `RegionArg::Scalar(bits)` for a scalar and `RegionArg::Offset(n)`
+  for each pointer into one shared byte slice. `RegionArg::Null` supplies a null
+  pointer. Equal offsets alias. An offset
+  equal to the slice length forms a one-past pointer. Reading or writing a
+  byte there fails. Regions have one allocation boundary, so they do not
+  enforce separate bounds on logical subranges. For overlapping inputs the
+  caller must still respect any non-aliasing contract of the original C.
+  The guest sees a private copy and only successful calls commit writes.
+  Input and output each cost one fuel unit per byte of the entire slice.
+  The Rust caller is responsible for matching argument kinds to the signature.
+  For a guest pointer return, `run_with_region_pointer` checks the result
+  before copy-back. It returns an offset, including one-past, or `u64::MAX`
+  for null. A different allocation tag or excessive offset traps.
 - `entry_N` and `NAME_N` are optional generated specializations. They are
   stable only within the generated artifact. The same restriction applies
   to read-only buffer entries `buffer_N` and `BUFFER_NAME_N`. Regenerate consumers together

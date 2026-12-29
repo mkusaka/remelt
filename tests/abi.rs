@@ -56,6 +56,25 @@ uint32_t middle(uint16_t x, const uint8_t *p, uint32_t y) {
     return x * 257u + *p + y;
 }
 void last(uint8_t x, uint8_t y, uint8_t *p) { p[0] = x - y; }
+uint8_t scatter(uint8_t *dst, uint8_t delta, const uint8_t *src, const uint8_t *readback) {
+    *dst = *src + delta;
+    return *readback;
+}
+uint8_t *shift_bytes(uint8_t *dst, const uint8_t *src, uint64_t n) {
+    return __builtin_memmove(dst, src, n);
+}
+uint8_t *pass_through(uint8_t *p) { return p; }
+uint8_t *foreign_result(uint8_t *p) {
+    static uint8_t outside = 32;
+    *p = 255;
+    return &outside;
+}
+uint64_t nullable(const uint8_t *a, const uint8_t *b, uint64_t value) {
+    return !a && b ? value : 0;
+}
+float direction(const uint8_t *a, float x, const uint8_t *b) {
+    return a == b ? x : -x;
+}
 uint8_t update(uint8_t *buf, uint64_t index) {
     buf[0] += 1;
     buf[index] ^= 0x80;
@@ -92,6 +111,7 @@ static void *other_thread(void *unused) {
     assert(remelt_buffer_read(buffer, 0) == -1);
     assert(remelt_buffer_write(buffer, 0, 42) == REMELT_TRAP);
     assert(remelt_buffer_call_update(1000, buffer, 1).status == REMELT_TRAP);
+    assert(remelt_region_call_scatter(1000, buffer, 0, 1, 1, 0).status == REMELT_TRAP);
     assert(remelt_buffer_free(buffer) == REMELT_TRAP);
     assert(remelt_buffer_free(local) == REMELT_OK);
 #ifdef NATIVE
@@ -103,6 +123,57 @@ static void *other_thread(void *unused) {
     assert(remelt_session_free(own) == REMELT_OK);
 #endif
     return 0;
+}
+static void check_regions(void) {
+    uint64_t id = remelt_buffer_new(4);
+    uint8_t data[] = { 9, 10, 11, 12 };
+    assert(id && remelt_buffer_copy_in(id, 0, data, sizeof data) == REMELT_OK);
+    /* The readback pointer aliases the destination, so it must see the store. */
+    struct remelt_result_scatter a = remelt_region_call_scatter(1000, id, 1, 30, 3, 1);
+    assert(a.status == REMELT_OK && a.value == 42);
+    assert(remelt_buffer_read(id, 1) == 42);
+    /* A store followed by a load from one-past must roll back the store. */
+    struct remelt_result_scatter b = remelt_region_call_scatter(1000, id, 1, 1, 0, 4);
+    assert(b.status == REMELT_TRAP && b.value == 0);
+    assert(remelt_region_call_scatter(0, id, 1, 1, 0, 2).status == REMELT_OUT_OF_FUEL);
+    assert(remelt_buffer_read(id, 1) == 42);
+    assert(remelt_region_call_scatter(1000, id, 1, 2, 1, 1).value == 44);
+    assert(remelt_buffer_read(id, 1) == 44);
+    /* One-past is valid for comparison. The next offset and overflow are invalid. */
+    struct remelt_result_direction equal = remelt_region_call_direction(1000, id, 4, 1.25f, 4);
+    assert(equal.status == REMELT_OK && equal.value == 1.25f);
+    assert(remelt_region_call_direction(1000, id, 0, 1.25f, 4).value == -1.25f);
+    assert(remelt_region_call_direction(1000, id, 5, 1.25f, 0).status == REMELT_TRAP);
+    assert(remelt_region_call_direction(1000, id, 0, 1.25f, UINT64_MAX - 1).status == REMELT_TRAP);
+    assert(REMELT_REGION_NULL == UINT64_MAX);
+    struct remelt_result_nullable null = remelt_region_call_nullable(1000, id, REMELT_REGION_NULL, 0, UINT64_MAX);
+    assert(null.status == REMELT_OK && null.value == UINT64_MAX);
+    assert(remelt_region_call_direction(1000, id, 0, 1.25f, REMELT_REGION_NULL).value == -1.25f);
+    assert(remelt_region_call_direction(1000, id, REMELT_REGION_NULL, 1.25f, REMELT_REGION_NULL).value == 1.25f);
+    assert(remelt_region_call_scatter(1000, id, 1, 1, 0, REMELT_REGION_NULL).status == REMELT_TRAP);
+    assert(remelt_buffer_read(id, 1) == 44);
+    assert(remelt_region_call_scatter(1000, id, REMELT_REGION_NULL, 1, 0, 0).status == REMELT_TRAP);
+    assert(remelt_buffer_read(id, REMELT_REGION_NULL) == -1);
+    struct remelt_result_pass_through p = remelt_region_call_pass_through(1000, id, REMELT_REGION_NULL);
+    assert(p.status == REMELT_OK && p.value == REMELT_REGION_NULL);
+    p = remelt_region_call_pass_through(1000, id, 4);
+    assert(p.status == REMELT_OK && p.value == 4);
+    p = remelt_region_call_pass_through(1000, id, 0);
+    assert(p.status == REMELT_OK && p.value == 0);
+    struct remelt_result_foreign_result bad = remelt_region_call_foreign_result(1000, id, 1);
+    assert(bad.status == REMELT_TRAP && bad.value == 0);
+    assert(remelt_buffer_read(id, 1) == 44);
+    assert(remelt_buffer_copy_in(id, 0, data, sizeof data) == REMELT_OK);
+    struct remelt_result_shift_bytes moved = remelt_region_call_shift_bytes(1000, id, 1, 0, 3);
+    assert(moved.status == REMELT_OK && moved.value == 1);
+    assert(remelt_buffer_copy_out(id, 0, data, sizeof data) == REMELT_OK);
+    assert(data[0] == 9 && data[1] == 9 && data[2] == 10 && data[3] == 11);
+    moved = remelt_region_call_shift_bytes(1000, id, 0, moved.value, 3);
+    assert(moved.status == REMELT_OK && moved.value == 0);
+    assert(remelt_buffer_copy_out(id, 0, data, sizeof data) == REMELT_OK);
+    assert(data[0] == 9 && data[1] == 10 && data[2] == 11 && data[3] == 11);
+    assert(remelt_buffer_free(id) == REMELT_OK);
+    assert(remelt_region_call_scatter(1000, id, 0, 0, 0, 0).status == REMELT_TRAP);
 }
 static void check_copies(void) {
     uint64_t id = remelt_buffer_new(35);
@@ -147,6 +218,7 @@ static void check_copies(void) {
     assert(remelt_buffer_copy_out(id, 0, NULL, 0) == REMELT_TRAP);
 }
 int main(void) {
+    check_regions();
     check_copies();
     assert(remelt_buffer_new(UINT64_MAX) == 0);
     buffer = remelt_buffer_new(2);
@@ -256,6 +328,12 @@ int main(void) {
         ok(root, BIN, &args);
         let text = fs::read_to_string(root.join("package/lib.rs")).unwrap();
         assert!(text.contains("#![forbid(unsafe_code)]"));
+        let header = fs::read_to_string(root.join("package/remelt.h")).unwrap();
+        assert!(header.contains("remelt_region_call_scatter(uint64_t fuel, uint64_t id, uint64_t offset0, uint8_t a1, uint64_t offset2, uint64_t offset3)"));
+        for optional in ["remelt_native.h", "remelt_sessions.h", "remelt_aliases.h"] {
+            let declarations = fs::read_to_string(root.join("package").join(optional)).unwrap();
+            assert!(!declarations.contains("scatter"));
+        }
         assert!(!text.contains("#[unsafe"));
         let define = if level == "-O2" {
             ok(
@@ -308,7 +386,7 @@ fn only_eligible_public_definitions_cross_the_boundary() {
     let dir = Fixture::new("exports");
     let root = &dir.0;
     let input = root.join("input.ll");
-    let hidden = "define internal i32 @helper() {\n ret i32 0\n}\ndefine ptr @pointer(ptr %p) {\n ret ptr %p\n}\ndefine i32 @has.dot() {\n ret i32 1\n}\ndefine i8 @many(ptr %x, ptr %y) {\n ret i8 7\n}\n";
+    let hidden = "define internal i32 @helper() {\n ret i32 0\n}\ndefine ptr @pointer(i64 %x) {\n ret ptr null\n}\ndefine i32 @has.dot() {\n ret i32 1\n}\ndefine ptr @missing() {\n ret ptr null\n}\n";
     fs::write(&input, hidden).unwrap();
     let args = ["emit", "input.ll", "--emit", "c-abi", "-o", "package"];
     let run = Command::new(BIN)

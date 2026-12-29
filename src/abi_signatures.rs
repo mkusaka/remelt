@@ -2,6 +2,8 @@
 #[derive(Clone, Copy)]
 pub enum AbiScalar {
     Void,
+    /// Checked offset or null, allowed only for results of region calls.
+    RegionOffset,
     Integer(u32),
     Float(u32),
 }
@@ -19,9 +21,17 @@ impl AbiScalar {
 
 pub struct AbiSignature {
     pub name: String,
-    pub buffer: Option<usize>,
+    /// Argument positions of default-address-space pointers, in declaration order.
+    pub pointers: Vec<usize>,
+    /// Non-pointer arguments in declaration order.
     pub args: Vec<AbiScalar>,
     pub ret: AbiScalar,
+}
+
+impl AbiSignature {
+    pub fn uses_region(&self) -> bool {
+        self.pointers.len() > 1 || matches!(self.ret, AbiScalar::RegionOffset)
+    }
 }
 
 /// Re-read signatures from the same validated text used for lowering.
@@ -50,18 +60,23 @@ pub fn abi_signatures(input: &str) -> Result<Vec<Option<AbiSignature>>, String> 
             {
                 return None;
             }
-            let buffer = sig.args.iter().position(|(_, t)| matches!(t, Ty::Ptr));
+            let mut pointers = Vec::new();
+            let mut args = Vec::new();
+            for (index, (_, ty)) in sig.args.iter().enumerate() {
+                match ty {
+                    Ty::Ptr => pointers.push(index),
+                    _ => args.push(AbiScalar::from_ir(*ty)?),
+                }
+            }
+            let ret = match sig.ret {
+                Ty::Ptr if !pointers.is_empty() => AbiScalar::RegionOffset,
+                ty => AbiScalar::from_ir(ty)?,
+            };
             Some(AbiSignature {
-                buffer,
+                pointers,
                 name: sig.name.into(),
-                args: sig
-                    .args
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| Some(*i) != buffer)
-                    .map(|(_, (_, t))| AbiScalar::from_ir(*t))
-                    .collect::<Option<_>>()?,
-                ret: AbiScalar::from_ir(sig.ret)?,
+                args,
+                ret,
             })
         };
         exports.push(export());
