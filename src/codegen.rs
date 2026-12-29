@@ -1,5 +1,7 @@
 //! Rust source lowering. Only numeric IDs and escaped literals cross into Rust syntax.
 use crate::{Inst, Module, Val};
+#[path = "dag.rs"]
+mod dag;
 use std::fmt::Write;
 
 const SOURCE_LIMIT: usize = 32 * 1024 * 1024;
@@ -33,6 +35,7 @@ impl Frame {
 }
 
 pub fn run(name: &str, args: &[u64], fuel: u64) -> Result<u64, String> {
+    if let Some(value)=direct(name,args,fuel){return value.map_err(String::from)}
     execute(name, args, &mut Machine::new(fuel)).map_err(String::from)
 }
 
@@ -91,6 +94,7 @@ pub fn generate(module: &Module) -> Result<String, String> {
         return scalar_module(s, module);
     }
     s.push_str(include_str!("buffer.rs"));
+    dag::emit(&mut s, module)?;
     s.push_str(PRELUDE);
     for (id, f) in module.functions.iter().enumerate() {
         if f.regs > 65536 || f.regs < f.args.len() {
@@ -206,13 +210,80 @@ fn scalar(s: &mut String, inst: &Inst) -> std::fmt::Result {
     match *inst {
         Nop => Ok(()),
         Unary(d, ref op, w, a) => writeln!(s, "r[{d}] = unary({op:?}, {w}, {})?;", expr(a)),
-        Bin(d, ref op, w, a, b) | Cmp(d, ref op, w, a, b) => {
-            let fun = if matches!(inst, Bin(..)) {
-                "bin"
-            } else {
-                "cmp"
+        Bin(d, ref op, w, a, b) if matches!(op.as_str(), "add" | "sub" | "mul") => {
+            writeln!(
+                s,
+                "r[{d}] = {}.wrapping_{op}({}) & mask({w});",
+                expr(a),
+                expr(b)
+            )
+        }
+        Bin(d, ref op, w, a, b) if matches!(op.as_str(), "and" | "or" | "xor") => {
+            let symbol = match op.as_str() {
+                "and" => "&",
+                "or" => "|",
+                _ => "^",
             };
-            writeln!(s, "r[{d}] = {fun}({op:?}, {w}, {}, {})?;", expr(a), expr(b))
+            writeln!(
+                s,
+                "r[{d}] = ({} {symbol} {}) & mask({w});",
+                expr(a),
+                expr(b)
+            )
+        }
+        Cmp(d, ref op, w, a, b) => {
+            let symbol = match op.as_str() {
+                "eq" => "==",
+                "ne" => "!=",
+                "ugt" | "sgt" => ">",
+                "uge" | "sge" => ">=",
+                "ult" | "slt" => "<",
+                "ule" | "sle" => "<=",
+                _ => return writeln!(s, "r[{d}]=cmp({op:?},{w},{},{})?;", expr(a), expr(b)),
+            };
+            let value = |v| {
+                if op.starts_with('s') {
+                    format!("signed({}, {w})", expr(v))
+                } else {
+                    format!("({} & mask({w}))", expr(v))
+                }
+            };
+            writeln!(s, "r[{d}] = u64::from({} {symbol} {});", value(a), value(b))
+        }
+        Bin(d, ref op, w, a, Val::Imm(b))
+            if matches!(op.as_str(), "sdiv" | "srem") && crate::runtime::signed(b, w) > 0 =>
+        {
+            let symbol = if op == "sdiv" { "/" } else { "%" };
+            let denominator = crate::runtime::signed(b, w);
+            writeln!(
+                s,
+                "r[{d}] = ((signed({}, {w}) {symbol} {denominator}i64) as u64) & mask({w});",
+                expr(a)
+            )
+        }
+        Bin(d, ref op, w, a, Val::Imm(b))
+            if matches!(op.as_str(), "ashr" | "lshr" | "shl") && b < u64::from(w.min(64)) =>
+        {
+            match op.as_str() {
+                "ashr" => writeln!(
+                    s,
+                    "r[{d}] = ((signed({}, {w}) >> {b}) as u64) & mask({w});",
+                    expr(a)
+                ),
+                "lshr" => writeln!(s, "r[{d}] = ({} & mask({w})) >> {b};", expr(a)),
+                _ => writeln!(s, "r[{d}] = ({} << {b}) & mask({w});", expr(a)),
+            }
+        }
+        Cast(d, ref op, w, a, out) if op == "sext" => writeln!(
+            s,
+            "r[{d}] = (signed({}, {w}) as u64) & mask({out});",
+            expr(a)
+        ),
+        Cast(d, ref op, w, a, out) if op == "zext" || op == "trunc" => {
+            writeln!(s, "r[{d}] = {} & mask({});", expr(a), w.min(out))
+        }
+        Bin(d, ref op, w, a, b) => {
+            writeln!(s, "r[{d}] = bin({op:?}, {w}, {}, {})?;", expr(a), expr(b))
         }
         Cast(d, ref op, w, a, out) => {
             writeln!(s, "r[{d}] = cast({op:?}, {w}, {}, {out})?;", expr(a))

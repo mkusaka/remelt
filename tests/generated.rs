@@ -233,3 +233,36 @@ fn main() {
     );
     build_and_run(&code, "bulk");
 }
+
+#[test]
+fn acyclic_order_follows_edges_not_source_order() {
+    let m = remelt::parser::parse(
+        "define i32 @choose(i32 %x) {
+entry:
+ %test = icmp ult i32 %x, 10
+ br i1 %test, label %small, label %large
+exit:
+ %a = phi i32 [ %sum, %small ], [ %diff, %large ]
+ ret i32 %a
+small:
+ %sum = add i32 %x, 1
+ br label %exit
+large:
+ %diff = sub i32 %x, 1
+ br label %exit
+}",
+    )
+    .unwrap();
+    let mut s = generate(&m).unwrap();
+    assert!(s.contains("fn dag0("));
+    s.push_str(
+        r#"
+ fn main(){
+   for x in 0..=255 {
+     assert_eq!(run("choose",&[x],6),Ok(if x<10{x+1}else{x-1}));
+     assert_eq!(run("choose",&[x],5),Err("out of fuel".into()));
+   }
+ }"#,
+    );
+    build_and_run(&s, "dag");
+}

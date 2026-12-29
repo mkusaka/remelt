@@ -46,10 +46,23 @@ a separately compiled native function with a call through the generated
 library's public entry point. Both start with Clang -O2. The translated path
 uses Remelt --opt and rustc -O. Each variant reports the median of seven
 20,001-call samples and the script checks that all unsigned sums agree.
-One run gave 5.28 ns per native call and 262.7 ns per generated call, about
-49.8 times slower. These short samples are sensitive to scheduling noise.
 
-The generated measurement includes name lookup, a fresh guest machine per
-call, fuel checks and register storage. The workload has multiple blocks and
-does not qualify for the scalar fast path. Measure reusable frame storage and
-direct entry points separately before attributing the slowdown to any one cost.
+| Experiment | Native ns/call | Generated ns/call | Ratio |
+| --- | ---: | ---: | ---: |
+| General dispatcher | 5.28 | 262.70 | 49.8x |
+| Forward-only prototype with direct comparisons and wrapping arithmetic | 5.08 | 78.69 | 15.5x |
+| Topologically ordered DAG with additional direct integer lowering | 3.82 | 10.06 | 2.63x |
+
+The prototype required blocks to appear in forward order. The retained emitter
+orders eligible acyclic graphs itself and handles PHI assignments on incoming
+edges. The generated call still includes name lookup and fuel checks. It avoids
+allocating a guest frame for the optimized scalar wrapper. The implementation
+also lowers positive constant signed divisors, in-range immediate shifts and
+integer casts directly. Signed minimum divided by minus one, zero divisors and
+invalid shift counts stay on the checked path.
+
+The short measurements are sensitive to scheduling and CPU frequency. The
+native baseline varied between runs. Treat these numbers as evidence for this
+particular kernel, with no independent attribution to individual changes.
+The benchmark times the non-null wrapper after Clang inlining. The full
+compatibility matrix separately checks the memory-using function.
