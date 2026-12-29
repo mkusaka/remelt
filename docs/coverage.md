@@ -4,7 +4,7 @@ This inventory follows the [LLVM 19.1.7 instruction definitions](https://github.
 IDs 58 and 59 are internal pass placeholders, leaving 65 assembly opcodes.
 The table uses assembly spellings. `subset` means at least one covered form
 has an executable example. `reject` means the frontend rejects the opcode
-itself. The totals (53 and 12) measure syntax categories, not program coverage
+itself. The totals (56 and 9) measure syntax categories, not program coverage
 or proof of semantic equivalence.
 
 Run `cargo test --locked --test contract` with the selected frontend. The test
@@ -20,7 +20,7 @@ additional context to be valid standalone LLVM programs.
 | 1 | `ret` | subset | term |
 | 2 | `br` | subset | term |
 | 3 | `switch` | subset | term |
-| 4 | `indirectbr` | reject | term |
+| 4 | `indirectbr` | subset | term |
 | 5 | `invoke` | reject | term |
 | 6 | `resume` | reject | term |
 | 7 | `unreachable` | subset | term |
@@ -66,7 +66,7 @@ additional context to be valid standalone LLVM programs.
 | 47 | `ptrtoint` | subset | cast |
 | 48 | `inttoptr` | subset | cast |
 | 49 | `bitcast` | subset | cast |
-| 50 | `addrspacecast` | reject | cast |
+| 50 | `addrspacecast` | subset | cast |
 | 51 | `cleanuppad` | reject | funcletpad |
 | 52 | `catchpad` | reject | funcletpad |
 | 53 | `icmp` | subset | other |
@@ -74,7 +74,7 @@ additional context to be valid standalone LLVM programs.
 | 55 | `phi` | subset | other |
 | 56 | `call` | subset | other |
 | 57 | `select` | subset | other |
-| 60 | `va_arg` | reject | other |
+| 60 | `va_arg` | subset | other |
 | 61 | `extractelement` | subset | other |
 | 62 | `insertelement` | subset | other |
 | 63 | `shufflevector` | subset | other |
@@ -107,17 +107,21 @@ additional context to be valid standalone LLVM programs.
   guest allocation IDs and bounded byte offsets. Pointer equality compares guest addresses.
   Unsigned ordering requires matching allocation IDs. Identity bitcasts are accepted.
   `ptrtoint` and `inttoptr` preserve 64-bit guest addresses. See the
-  [address contract](frontend.md#guest-addresses). General provenance, aliasing and
+  [address contract](frontend.md#guest-addresses). For an explicit x86-64 Linux
+  flat layout, `addrspacecast` can cross between data address spaces 0 and 1. General provenance, aliasing and
   alignment promises are not verified. See [private-memory atomic operations](atomics.md). Volatile access is rejected.
 - Calls resolve by name after module linking, with exact argument and return
   types for defined functions. Recognized intrinsic families and C absolute
   value shims and [heap operations](heap.md) are listed in [the frontend contract](frontend.md). Declaration
-  lines do not authorize arbitrary native calls. Local indirect calls require a matching guest function token. Varargs and
-  exception handling have no execution model.
+  lines do not authorize arbitrary native calls. Local indirect calls require a matching guest function token.
+  Direct [variadic calls](frontend.md#variadic-calls) support a general-purpose
+  register subset of SysV AMD64. Exception handling has no execution model.
 - Control flow requires reachable blocks with explicit terminators and no
   edge back to entry. The decoder checks dominance and incoming phi edges.
   Switch lowering uses equality comparisons and branches. Fuel measures
-  lowered operations, so a switch need not cost one unit.
+  lowered operations, so a switch need not cost one unit. An
+  [indirect branch](frontend.md#computed-goto) also performs explicit
+  comparisons. An unlisted token reaches a trap.
 - Execution assumes valid IR and satisfied semantic promises. Some attributes
   and flags, including `nsw`, `nuw`, `exact` and `inbounds`, are consumed
   without checking their preconditions. A scalar `freeze` preserves a concrete operand
@@ -144,7 +148,7 @@ python3 -B scripts/opcode_fixtures.py
 ```
 
 The script uses the literal match arms in [contract.rs](../tests/contract.rs).
-It checks both fixture sets against the inventory, assembles the 53 positive
+It checks both fixture sets against the inventory, assembles the 56 positive
 examples and builds a native Clang -O2 executable. It also emits two Rust
 programs with default and `--opt` translation, then builds both with rustc.
 Each of the three executables must print one matching name and expected
@@ -181,3 +185,15 @@ edge. These checks establish the fixture outcomes only.
 The checked-in script subsequently passed all 53 rows in each of the three
 modes with LLVM 19.1.7, Ohm 1.100.0-18 and mold 2.37.1 on x86-64 Linux.
 All five offline tests of the reader and comparison checks passed.
+
+On 2026-12-30 the computed-goto and variadic fixtures brought the total to
+55 positive and 10 rejected opcodes. The same tool versions matched all 55
+returns in all three modes. The variadic fixture uses a [guest wrapper](../tests/variadic.ll)
+to run a real `va_arg` following `llvm.va_start`. Native replays use the
+x86-64 Linux ABI. The five inventory checks and the ten rejection diagnostics
+also passed.
+
+The subsequent flat address-space fixture raised the inventory to 56
+positive and 9 rejected opcodes. Its store through space 1 aliases a load
+through space 0. All 56 expected results matched native Clang and both
+Rust translation modes. All five inventory checks passed.

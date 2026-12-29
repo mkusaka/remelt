@@ -40,14 +40,18 @@ with 2 to 64 reachable blocks, at most 128 registers and no calls or memory
 operations. All blocks must be reachable, with no edges into the entry block.
 A depth-first traversal orders blocks in reverse postorder. For acyclic
 functions this gives a topological ordering independent of source layout.
-Each edge stages all incoming PHI values before assigning them. A block guard
-and a checked fuel subtraction replace repeated dispatcher visits. For cycles,
-the emitter wraps the guards in a Rust loop. A self edge or backward edge
+Each edge stages all incoming PHI values before assigning them. Eligible
+[unit-stride self-edges](counted-loops.md) precharge their full visit count
+and use a Rust range. If all remaining edges are forward, nested labeled
+blocks represent targets in reverse order. A break skips directly to the
+target's fuel check. The resulting function has no program counter.
+For remaining cycles the emitter wraps the guards
+in a Rust loop. An uncollapsed self-edge or backward edge
 updates the destination and continues the loop. Forward edges fall through
 to the selected guard. Each iteration must enter at least one block and
 charge its fuel, even when the guest loop has no exit. The fixed-arity
-path uses stack registers and no guest machine. This still incurs guard
-checks, especially for nested loops. When every function qualifies, the emitter omits the
+path uses stack registers and no guest machine. Cycles that require
+a dispatcher retain guard checks, especially for nested loops. When every function qualifies, the emitter omits the
 dispatcher and shares one implementation between regular calls and buffer
 calls. In mixed modules, the buffer API and internal calls retain the general
 path. See the [measurement](compat.md).
@@ -55,7 +59,8 @@ path. See the [measurement](compat.md).
 When a whole module uses straight-line scalar functions or a complete register-only
 plan, the emitter leaves out the memory machine, heap allocator, pointer
 arithmetic and dispatcher. It shares the exact masking and sign-extension
-helpers with the interpreter. A call to a checked arithmetic helper pulls in
+helpers with the interpreter. Unsigned division and remainder use checked Rust operations directly on
+masked operands. A call to a shared arithmetic helper pulls in
 the arithmetic family together so floating-point and integer conversions
 keep their dependencies. The [size recheck](recheck.md) measures this change.
 
@@ -227,3 +232,53 @@ boundary does not add a fuel charge. PHIs read the predecessor frame
 before committing assignments. The regression includes two adjacent
 calls before a group boundary, a PHI immediately after it and budgets
 of exactly 264 and 263 units.
+
+## Forward branches and checked unsigned division
+
+[The Verus model](../proofs/forward.rs) checks the equivalence of scanning
+every guard and jumping directly to its selected rank, for any strictly
+forward graph and arbitrary block state transitions. Return and trap both
+transfer to a terminal rank. The block action includes fuel and staged PHIs.
+The proof assumes the same action on both paths and a valid forward order.
+It also checks the depth of the destination label. Four obligations passed.
+[The generated-code regression](../tests/counted_loops.rs) compiles a
+64-block chain with an early exit and checks skipped traps, PHIs and exact
+fuel boundaries. The generated Kani harness in `scripts/prove-generated.sh`
+checks a smaller branch with arbitrary input words and budgets.
+
+The [calendar benchmark](compat.md) ran with 500 repeats per sample in
+`scripts/compat.sh --bench-direct` for 10,000,500 calls each. This local
+diagnostic used Clang 19.1.7, Ohm 1.100.0-18 and mold on Linux x86-64.
+Checksums agreed for all nine rounds in each run. Each cell reports
+median process CPU nanoseconds per call with range in parentheses.
+
+| Emission | Native | Dynamic | Fixed entry |
+| --- | ---: | ---: | ---: |
+| Guards | 13.33 (6.91–53.76) | 14.89 (5.61–33.08) | 23.33 (11.63–39.10) |
+| Labels | 14.11 (7.32–83.27) | 8.47 (5.92–43.63) | 9.80 (4.03–24.66) |
+
+The runs were separate and the ranges overlap. A standalone fixed-entry
+consumer with fuel 1,000 retained 11 LLVM branch instructions in both
+cases under rustc -O. The compiler could eliminate many guards on its
+own. The measurements do not establish a speedup or native parity.
+
+For a single function `q` returning unsigned i32 division of two i32
+arguments, the standalone Rust source shrank from 8,366 to 1,311 bytes.
+Compiling this consumer appended to the library with
+`rustc --edition=2024 --crate-type lib -O --emit llvm-ir` previously
+retained a call into the binary arithmetic dispatcher. The direct version
+emitted one zero check, a conditional i32 division and a merged result
+with no calls.
+
+```rust
+pub fn consume(a: u32, b: u32) -> u32 {
+    entry_0(&[a.into(), b.into()], 2).unwrap_or(0) as u32
+}
+```
+
+[The regression](../tests/unsigned_division.rs) exercises checked quotient
+and remainder for seven widths, including all byte pairs, width truncation
+to a zero divisor and budget failure before arithmetic. The
+[unsigned division lemma](../proofs/division.rs) bounds the quotient by
+the dividend and the remainder by the positive divisor, so a successful
+result already fits the masked width.

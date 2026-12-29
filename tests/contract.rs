@@ -94,8 +94,20 @@ fn accepted(op: &str) -> (&'static str, u64) {
             3,
         ),
         "freeze" => ("%x = freeze i8 poison\n%y = xor i8 %x, %x\nret i8 %y", 0),
+        "addrspacecast" => (
+            "%a = alloca i8\n%p = addrspacecast ptr %a to ptr addrspace(1)\nstore i8 51, ptr addrspace(1) %p\n%v = load i8, ptr %a\nret i8 %v",
+            51,
+        ),
+        "va_arg" => (
+            "%r = va_arg ptr %ap, i64\ncall void @llvm.va_end(ptr %ap)\n%v = trunc i64 %r to i8\nret i8 %v",
+            42,
+        ),
         "ret" => ("ret i8 42", 42),
         "br" => ("br label %exit\nexit:\nret i8 9", 9),
+        "indirectbr" => (
+            "indirectbr ptr blockaddress(@probe_indirectbr, %b), [label %a, label %b]\na:\nret i8 1\nb:\nret i8 2",
+            2,
+        ),
         "switch" => (
             "switch i8 3, label %a [ i8 3, label %b ]\na:\nret i8 0\nb:\nret i8 7",
             7,
@@ -136,7 +148,6 @@ fn accepted(op: &str) -> (&'static str, u64) {
 
 fn rejected(op: &str) -> &'static str {
     match op {
-        "indirectbr" => "indirectbr ptr %p, [label %dest]",
         "invoke" => "invoke void @g() to label %next unwind label %error",
         "resume" => "resume {ptr, i32} %e",
 
@@ -144,10 +155,8 @@ fn rejected(op: &str) -> &'static str {
         "catchret" => "catchret from %pad to label %next",
         "catchswitch" => "%r = catchswitch within none [label %exit] unwind to caller",
         "callbr" => "callbr void asm sideeffect \"\", \"!i\"() to label %a [label %b]",
-        "addrspacecast" => "%r = addrspacecast ptr null to ptr addrspace(1)",
         "cleanuppad" => "%r = cleanuppad within none []",
         "catchpad" => "%r = catchpad within %scope []",
-        "va_arg" => "%r = va_arg ptr %p, i32",
         "landingpad" => "%r = landingpad {ptr,i32} cleanup",
 
         _ => panic!("no rejection example for {op}"),
@@ -178,8 +187,16 @@ fn documented_llvm19_inventory() {
                 supported += 1;
                 let (body, value) = accepted(op);
                 assert!(body.split_whitespace().any(|s| s == op));
+                let symbol = format!("probe_{op}");
+                let case = if op == "va_arg" {
+                    include_str!("variadic.ll").replace("; INSERT_BODY", body)
+                } else {
+                    format!(
+                        "define i8 @{symbol}() {{\nentry:\n{body}\n}}\ndefine i8 @helper() {{\nret i8 11\n}}"
+                    )
+                };
                 let ir = format!(
-                    "define i8 @probe() {{\nentry:\n{body}\n}}\ndefine i8 @helper() {{\nret i8 11\n}}"
+                    "target datalayout = \"e-p:64:64-i64:64\"\ntarget triple = \"x86_64-pc-linux-gnu\"\n{case}"
                 );
                 let mut m = parser::parse(&ir).unwrap_or_else(|e| panic!("{op}: {e}"));
                 for optimized in [false, true] {
@@ -187,7 +204,7 @@ fn documented_llvm19_inventory() {
                         opt::promote(&mut m);
                         opt::fold(&mut m);
                     }
-                    assert_eq!(interpreter::run(&m, "probe", &[], 100), Ok(value), "{op}");
+                    assert_eq!(interpreter::run(&m, &symbol, &[], 100), Ok(value), "{op}");
                     assert!(codegen::generate(&m).is_ok(), "{op}");
                 }
             }
@@ -205,7 +222,7 @@ fn documented_llvm19_inventory() {
         }
     }
     assert_eq!(ids, (1..=67).filter(|id| !matches!(id, 58 | 59)).collect());
-    assert_eq!(supported, 53);
+    assert_eq!(supported, 56);
 }
 
 #[test]

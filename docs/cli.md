@@ -8,6 +8,7 @@ remelt check examples/triangular.ll
 remelt run examples/triangular.ll --opt --fuel 1000 -- triangular 10
 remelt examples/triangular.ll -o triangular.rs
 remelt emit examples/triangular.ll --emit crate -o generated
+remelt emit examples/triangular.ll --emit c-abi -o generated-c
 ```
 
 - `check` validates the supported IR subset and prints the function count.
@@ -20,6 +21,9 @@ remelt emit examples/triangular.ll --emit crate -o generated
   The generated directory contains `Cargo.toml` and `src/lib.rs`. The package
   uses Rust 2024, has no dependencies and disables publishing. A write error
   can leave a partial directory. Inspect it before retrying with a new name.
+
+- `--emit c-abi -o DIR` creates a [Linux C ABI package](c-abi.md). Run
+  its Python builder for a checked scalar and buffer API and optional direct calls.
 
 Use `--opt` to enable private slot promotion, unsigned narrowing and constant folding. To resolve
 direct calls across files, repeat `--link MODULE` in input order, for example

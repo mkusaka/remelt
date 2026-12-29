@@ -12,8 +12,8 @@ See the [e85560d review](candidate-e85560d.md) for scoped results.
 | M2 | SSA validation, freeze, PHI, select, shift poison tracking and [undef refinements](frontend.md) | Only the documented poison and undef forms have defined lowering |
 | M3 | Initialization and range checks, allocation IDs, [Clang layout oracle](../tests/layout_properties.rs) | Complete target layouts, alias and provenance rules |
 | M4 | [Standalone source and dependency-free crate](cli.md), native comparison | Expand semantic checks with each supported feature |
-| M5 | [LLVM 19 opcode tests](coverage.md) cover 53 subsets and 12 rejections | 12 unsupported categories explicitly rejected. Extend with paired fixtures |
-| M6 | Local callbacks, linking, slice I/O, private and internal globals, [heap](heap.md), intrinsics and abs shims | External state, varargs and host interfaces |
+| M5 | [LLVM 19 opcode tests](coverage.md) cover 56 subsets and 9 rejections | 9 unsupported categories explicitly rejected. Extend with paired fixtures |
+| M6 | Local callbacks, linking, slice I/O, private and internal globals, [heap](heap.md), intrinsics, [library calls](libc.md), [C ABI](c-abi.md) and [persistent state](instances.md) | External state, platform-specific varargs and host interfaces |
 | M7 | [jsmn suite](jsmn.md), [scalar and buffer checks](final-regression.md), [zlib Adler](library-gaps.md), [musl atoi](atoi.md) and [LZ4 round trips](lz4-roundtrip.md) and [stack VM](compat-stack-vm.md), [Lua VM shifts](compat-vm.md) | See [six optimization levels](optimization-levels.md). No whole-library guarantee |
 | M8 | [Property, fuzz, mutation and coverage evidence](ci.md) | [Local line and branch measurement](candidate-coverage.md) has incomplete match-arm coverage |
 | M9 | [Kani, Verus, Z3 and translation checks](formal-verification.md) | Conditional trace refinement. Universal compiler correspondence remains open |

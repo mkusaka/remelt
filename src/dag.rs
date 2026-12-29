@@ -1,13 +1,17 @@
 //! Emit bounded scalar functions in reverse postorder. A branch
-//! assigns the incoming PHIs on its edge before the next guard can run.
+//! assigns the incoming PHIs on its edge before control reaches the target.
 use super::{Inst, Module, SOURCE_LIMIT, expr, scalar};
 use crate::Function;
 use std::fmt::Write;
+
+#[path = "counted.rs"]
+mod counted;
 
 struct Plan {
     blocks: Vec<usize>,
     rank: Vec<usize>,
     cyclic: bool,
+    loops: Vec<Option<counted::Counted>>,
 }
 
 // The 64-block eligibility limit also bounds the recursion depth.
@@ -23,7 +27,7 @@ fn visit(b: usize, edges: &[Vec<usize>], seen: &mut [bool], post: &mut Vec<usize
 }
 
 fn order(f: &Function) -> Option<Plan> {
-    if !(2..=64).contains(&f.blocks.len()) || f.regs > 128 || f.regs < f.args.len() {
+    if f.variadic || !(2..=64).contains(&f.blocks.len()) || f.regs > 128 || f.regs < f.args.len() {
         return None;
     }
     let mut edges = vec![Vec::new(); f.blocks.len()];
@@ -60,18 +64,39 @@ fn order(f: &Function) -> Option<Plan> {
     for (pos, &b) in blocks.iter().enumerate() {
         rank[b] = pos;
     }
-    let cyclic = edges
+    let loops: Vec<_> = f
+        .blocks
         .iter()
         .enumerate()
-        .any(|(b, targets)| targets.iter().any(|&t| rank[t] <= rank[b]));
+        .map(|(b, body)| counted::recognize(b, body))
+        .collect();
+    let cyclic = edges.iter().enumerate().any(|(b, targets)| {
+        targets
+            .iter()
+            .any(|&t| rank[t] <= rank[b] && (t != b || loops[b].is_none()))
+    });
     Some(Plan {
         blocks,
         rank,
         cyclic,
+        loops,
     })
 }
 
-fn edge(out: &mut String, f: &Function, b: usize, t: usize, rank: &[usize]) -> Result<(), String> {
+fn edge(out: &mut String, f: &Function, b: usize, t: usize, plan: &Plan) -> Result<(), String> {
+    assign_phis(out, f, b, t)?;
+    if !plan.cyclic {
+        writeln!(out, "break 'b{t};").unwrap();
+        return Ok(());
+    }
+    writeln!(out, "pc={t};").unwrap();
+    if plan.rank[t] <= plan.rank[b] {
+        out.push_str("continue;\n");
+    }
+    Ok(())
+}
+
+fn assign_phis(out: &mut String, f: &Function, b: usize, t: usize) -> Result<(), String> {
     let mut writes = Vec::new();
     for i in &f.blocks[t] {
         let Inst::Phi(dst, items) = i else { break };
@@ -84,10 +109,6 @@ fn edge(out: &mut String, f: &Function, b: usize, t: usize, rank: &[usize]) -> R
     }
     for dst in writes {
         writeln!(out, "r[{dst}]=p{dst};").unwrap()
-    }
-    writeln!(out, "pc={t};").unwrap();
-    if rank[t] <= rank[b] {
-        out.push_str("continue;\n");
     }
     Ok(())
 }
@@ -124,30 +145,50 @@ pub(super) fn emit(out: &mut String, module: &Module) -> Result<bool, String> {
         {
             out.push_str("#[inline(always)]\n");
         }
-        writeln!(out,"fn dag{id}(args:&[u64],fuel:&mut u64)->Trap<u64>{{if args.len()!={}{{return Err(\"argument count\")}} let mut r=[0u64;{}];let mut pc=0usize;",f.args.len(),f.regs).unwrap();
+        writeln!(out,"fn dag{id}(args:&[u64],fuel:&mut u64)->Trap<u64>{{if args.len()!={}{{return Err(\"argument count\")}} let mut r=[0u64;{}];",f.args.len(),f.regs).unwrap();
         for (i, w) in f.args.iter().enumerate() {
             writeln!(out, "r[{i}]=args[{i}]&mask({w});").unwrap();
         }
         if plan.cyclic {
-            out.push_str("loop {\n");
+            out.push_str("let mut pc=0usize; loop {\n");
+        } else {
+            // Each forward target begins immediately after its labeled block.
+            for b in plan.blocks.iter().skip(1).rev() {
+                writeln!(out, "'b{b}: {{").unwrap();
+            }
         }
-        for b in plan.blocks {
+        for &b in &plan.blocks {
             let body = &f.blocks[b];
+            if plan.cyclic {
+                writeln!(out, "if pc=={b}{{").unwrap();
+            } else if b != 0 {
+                out.push_str("}\n");
+            }
+            if let Some(repeat) = &plan.loops[b] {
+                repeat.emit(out, f, b, &plan)?;
+                if plan.cyclic {
+                    out.push_str("}\n");
+                }
+                if out.len() > SOURCE_LIMIT {
+                    return Err("generated source size limit".into());
+                }
+                continue;
+            }
             writeln!(
                 out,
-                "if pc=={b}{{*fuel=fuel.checked_sub({}).ok_or(\"out of fuel\")?;",
+                "*fuel=fuel.checked_sub({}).ok_or(\"out of fuel\")?;",
                 body.len()
             )
             .unwrap();
             for inst in body {
                 match inst {
                     Inst::Phi(..) => (),
-                    Inst::Br(t) => edge(out, f, b, *t, &plan.rank)?,
+                    Inst::Br(t) => edge(out, f, b, *t, &plan)?,
                     Inst::Cond(v, t, u) => {
                         writeln!(out, "if {}!=0{{", expr(*v)).unwrap();
-                        edge(out, f, b, *t, &plan.rank)?;
+                        edge(out, f, b, *t, &plan)?;
                         out.push_str("}else{\n");
-                        edge(out, f, b, *u, &plan.rank)?;
+                        edge(out, f, b, *u, &plan)?;
                         out.push_str("}\n");
                     }
                     Inst::Ret(v) => writeln!(
@@ -160,7 +201,9 @@ pub(super) fn emit(out: &mut String, module: &Module) -> Result<bool, String> {
                     _ => scalar(out, inst).unwrap(),
                 }
             }
-            out.push_str("}\n");
+            if plan.cyclic {
+                out.push_str("}\n");
+            }
             if out.len() > SOURCE_LIMIT {
                 return Err("generated source size limit".into());
             }
@@ -168,7 +211,7 @@ pub(super) fn emit(out: &mut String, module: &Module) -> Result<bool, String> {
         if plan.cyclic {
             out.push_str("return Err(\"invalid block\")} }\n");
         } else {
-            out.push_str("Err(\"invalid block\")}\n");
+            out.push_str("}\n");
         }
     }
     Ok(complete)

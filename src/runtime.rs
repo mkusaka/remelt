@@ -7,6 +7,7 @@ const GLOBAL_BASE: u32 = 0x8000_0000;
 pub(crate) type Trap<T> = Result<T, &'static str>;
 
 pub(crate) struct Machine {
+    installed: bool,
     fuel: u64,
     next_id: u32,
     // Shared dense storage lets copy borrow disjoint regions without scratch
@@ -26,6 +27,7 @@ struct Allocation {
 impl Machine {
     pub(crate) fn new(fuel: u64) -> Self {
         Self {
+            installed: false,
             fuel,
             next_id: 0,
             storage: Vec::new(),
@@ -34,6 +36,13 @@ impl Machine {
             globals: Vec::new(),
             live: 0,
         }
+    }
+
+    pub(crate) fn refuel(&mut self, fuel: u64) {
+        self.fuel = fuel;
+    }
+    pub(crate) fn first_entry(&mut self) -> bool {
+        !std::mem::replace(&mut self.installed, true)
     }
 
     pub(crate) fn charge(&mut self, n: u64) -> Trap<()> {
@@ -513,6 +522,20 @@ pub(crate) fn fma(w: u32, a: u64, b: u64, c: u64) -> Trap<u64> {
             .to_bits()),
         _ => Err("invalid floating width"),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn persistent_meter_and_initialization() {
+    let mut m = Machine::new(0);
+    assert!(m.first_entry());
+    assert!(!m.first_entry());
+    m.refuel(12);
+    assert_eq!(m.charge(12), Ok(()));
+    assert_eq!(m.charge(1), Err("out of fuel"));
+    m.refuel(7);
+    assert_eq!(m.charge(7), Ok(()));
+    assert!(!m.first_entry());
 }
 
 #[cfg(test)]

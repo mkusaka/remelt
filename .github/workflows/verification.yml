@@ -72,7 +72,7 @@ jobs:
           cargo kani setup
           set -eo pipefail
           cargo kani --lib --output-format terse 2>&1 | tee "$RUNNER_TEMP/kani-results"
-          for suite in generated shift promotion vector commit buffer; do
+          for suite in generated shift promotion vector commit buffer abi instance; do
             bash "scripts/prove-$suite.sh" 2>&1 | tee -a "$RUNNER_TEMP/kani-results"
           done
       - name: Verify recursive evaluator and reconcile Kani results
@@ -94,8 +94,8 @@ jobs:
           cargo install --locked --version 27.1.0 cargo-mutants
           # See docs/ci.md. Only the two reviewed, equivalent changes are excluded.
           cargo mutants --file src/runtime.rs --jobs 2 --timeout 90 \
-            --exclude-re '^src/runtime\.rs:234:35: replace < with <= in Machine::copy$' \
-            --exclude-re '^src/runtime\.rs:322:38: replace \| with \^ in pack$' \
+            --exclude-re '^src/runtime\.rs:243:35: replace < with <= in Machine::copy$' \
+            --exclude-re '^src/runtime\.rs:331:38: replace \| with \^ in pack$' \
             --cargo-arg=--lib
 
   compatibility:

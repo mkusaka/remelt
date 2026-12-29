@@ -26,7 +26,7 @@ charge = section(runtime, "    pub(crate) fn charge(", "    fn check_allocation(
 body = section(interpreter, "fn eval(", "fn read(")
 # This fixture starts below the entry frame. The only argument and register
 # lists are empty. There is no PHI, branch, destination or returning frame.
-entry = section(body, "fn eval(", "    if depth == 0 {")
+entry = section(body, "fn eval(", "    if depth == 0 && m.first_entry() {")
 args = section(body, "    let f = &module.functions[id];", "    let mut regs =")
 block = section(body, "        let block = &f.blocks[pc];", "        let mut start =")
 dispatch = section(body, "        for inst in &block[start..] {", "                Nop =>")
@@ -103,6 +103,7 @@ pub(crate) fn recursive_sweep() {
         globals: vec![],
         writable: vec![],
         functions: vec![crate::Function {
+            variadic: false,
             name: String::new(),
             args: vec![],
             ret: 0,

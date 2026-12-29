@@ -11,6 +11,7 @@ fn standalone_safe_rust_handles_calls_and_parallel_phi() {
         writable: vec![],
         functions: vec![
             Function {
+                variadic: false,
                 name: "swap".into(),
                 args: vec![32, 32],
                 ret: 32,
@@ -34,6 +35,7 @@ fn standalone_safe_rust_handles_calls_and_parallel_phi() {
                 ],
             },
             Function {
+                variadic: false,
                 name: "read".into(),
                 args: vec![64],
                 ret: 32,
@@ -41,6 +43,7 @@ fn standalone_safe_rust_handles_calls_and_parallel_phi() {
                 blocks: vec![vec![Load(1, 32, Reg(0)), Ret(Some(Reg(1)))]],
             },
             Function {
+                variadic: false,
                 name: "inc".into(),
                 args: vec![32],
                 ret: 32,
@@ -51,6 +54,7 @@ fn standalone_safe_rust_handles_calls_and_parallel_phi() {
                 ]],
             },
             Function {
+                variadic: false,
                 name: "recurse".into(),
                 args: vec![],
                 ret: 0,
@@ -200,6 +204,7 @@ fn bulk_memory_preserves_byte_state_and_charges_fuel() {
         globals: vec![],
         writable: vec![],
         functions: vec![Function {
+            variadic: false,
             name: "bulk".into(),
             args: vec![8],
             ret: 32,
@@ -730,4 +735,55 @@ define i32 @descend(i32 %n) {
     }"#,
     );
     build_and_run(&code, "callback-depth");
+}
+
+#[test]
+fn instances_persist_heap_and_globals_and_close_on_failure() {
+    let m = remelt::parser::parse(
+        r#"
+@c = internal global i8 18
+declare ptr @malloc(i64)
+declare void @free(ptr)
+define ptr @make() {
+  %p = call ptr @malloc(i64 1)
+  %x = load i8, ptr @c
+  store i8 %x, ptr %p
+  %n = add i8 %x, 1
+  store i8 %n, ptr @c
+  ret ptr %p
+}
+define i8 @consume(ptr %p) {
+  %x = load i8, ptr %p
+  call void @free(ptr %p)
+  ret i8 %x
+}
+"#,
+    )
+    .unwrap();
+    let checks = r#"
+let p = a.run("make",&[],100).unwrap();
+let q = a.run("make",&[],100).unwrap();
+assert_ne!(p,q);
+assert_eq!(a.run("consume",&[p],100),Ok(18));
+assert_eq!(a.run("consume",&[q],100),Ok(19));
+assert!(a.run("consume",&[p],100).is_err());
+assert_eq!(a.run("make",&[],100),Err("instance closed".into()));
+let r = b.run("make",&[],100).unwrap();
+assert_eq!(b.run("consume",&[r],100),Ok(18));
+assert!(b.run("make",&[],0).is_err());
+assert_eq!(b.run("make",&[],100),Err("instance closed".into()));
+"#;
+    let mut a = remelt::interpreter::Instance::new(&m);
+    let p = a.run("make", &[], 100).unwrap();
+    let q = a.run("make", &[], 100).unwrap();
+    assert_ne!(p, q);
+    assert_eq!(a.run("consume", &[p], 100), Ok(18));
+    assert_eq!(a.run("consume", &[q], 100), Ok(19));
+    assert!(a.run("consume", &[p], 100).is_err());
+    assert_eq!(a.run("make", &[], 100), Err("instance closed".into()));
+    let mut code = generate(&m).unwrap();
+    code.push_str("fn main(){let mut a=Instance::new(); let mut b=Instance::new();");
+    code.push_str(checks);
+    code.push('}');
+    build_and_run(&code, "instances");
 }

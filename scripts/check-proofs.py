@@ -9,7 +9,7 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[1]
 inventory = json.loads((root / "docs/proofs.json").read_text())
 sources = {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
-           for folder,pattern in (("src","*.rs"), ("proofs","*.rs"), ("proofs","*.py"),
+           for folder,pattern in (("src","*.rs"), ("src","*.ll"), ("src","*.py"), ("proofs","*.rs"), ("proofs","*.py"),
                                   ("scripts","prove-*.sh"))
            for p in (root/folder).rglob(pattern)}
 changes = sorted(set(sources.items()) ^ set(inventory["reviewed_sources"].items()))
@@ -44,7 +44,7 @@ if expected != kani:
 models = {name for name in sources if name.startswith("proofs/") and name.endswith(".rs")}
 models.remove("proofs/atomic.rs")
 tracked = {s["source"] for s in inventory["suites"] if s["tool"].startswith("Verus")}
-if tracked != models | {"proofs/pack.py", "proofs/runtime.py", "proofs/limits.py", "proofs/dispatch.py", "proofs/address.py", "proofs/locate.py", "proofs/global.py", "proofs/parser.py", "proofs/optimize.py", "proofs/recursive.py"}:
+if tracked != models | {"proofs/pack.py", "proofs/runtime.py", "proofs/limits.py", "proofs/dispatch.py", "proofs/address.py", "proofs/locate.py", "proofs/global.py", "proofs/parser.py", "proofs/optimize.py", "proofs/recursive.py", "proofs/labels.py", "proofs/variadic.py"}:
     raise SystemExit("missing or extraneous Verus proof source")
 entries = {s["source"]: s for s in inventory["suites"]}
 if len(entries) != len(inventory["suites"]):
@@ -58,7 +58,7 @@ for name in sorted(tracked):
         unit = subprocess.check_output([sys.executable, "-B", name], cwd=root, text=True)
     if re.search(r"\b(?:admit|assume|axiom|external_body|assume_specification|external|assume_specification_for)\b", unit):
         raise SystemExit(f"check trusted assumptions in {name}")
-    functions = re.findall(r"^ *(?:pub\(crate\) )?(?:proof )?fn (?!main\()(\w+)\(", unit, re.M)
+    functions = re.findall(r"^ *(?:pub\(crate\) )?(?:proof )?fn (?!main\()(\w+)(?:<[^>]+>)?\(", unit, re.M)
     if not functions or functions != entries[name]["functions"]:
         raise SystemExit(f"review Verus functions in {name}: {functions}")
 print(f"Reviewed {len(sources)} sources, {sum(map(len,kani.values()))} Kani harnesses and {len(tracked)} Verus units")

@@ -21,8 +21,12 @@ IR directly bypasses validation.
   stable only within the generated artifact. Regenerate consumers together
   with their module. Function order, code layout, diagnostic wording,
   internal register IDs and exact fuel required can change across versions.
-- Each call has fresh state. No cross-call memory, host pointer, C ABI,
+- Free functions have fresh state. [Instance](instances.md) preserves guest memory. No host pointer,
   threading or process isolation guarantee is implied.
+- The optional [Linux C ABI package](c-abi.md) exports checked scalar
+  and buffer calls and, on request, direct scalar calls that abort on traps. Its
+  generated C header defines the contract. Native object compatibility
+  with arbitrary original C declarations is outside this guarantee.
 
 ## Changes and release evidence
 
@@ -41,3 +45,12 @@ wrong result on a supported input blocks promotion. Preserve a reproducer
 and test the affected revision and proposed fix. Review the [security
 boundary](../SECURITY.md) and [release gates](status.md) with the evidence.
 The current development build carries no 1.0 compatibility claim.
+
+## Migrating from 0.1 to 0.2
+
+Re-emit generated sources and headers together. Existing free functions
+retain fresh state. Use an explicit instance only for stateful guest calls.
+Check any previously unresolved declarations against the new [guest
+library](libc.md) and review callback IDs after relinking. Recalibrate
+fuel with the same optimization settings. Clients constructing development
+IR manually must set the new function variadic flag.

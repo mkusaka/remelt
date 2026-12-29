@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+#[path = "driver/abi.rs"]
+mod abi;
 #[path = "driver/process.rs"]
 mod process;
 #[path = "driver/verify.rs"]
@@ -13,10 +15,10 @@ use std::{
     process::{Command, ExitCode, Stdio},
 };
 
-const HELP:&str="remelt [check|run|verify|emit] INPUT.ll|INPUT.bc [--link MODULE]... [--emit rust|crate] [-o OUTPUT | --check-output FILE] [--opt] [--fuel N] [-- FUNCTION [U64 ...]]
+const HELP:&str="remelt [check|run|verify|emit] INPUT.ll|INPUT.bc [--link MODULE]... [--emit rust|crate|c-abi] [-o OUTPUT | --check-output FILE] [--opt] [--fuel N] [-- FUNCTION [U64 ...]]
 Default command: emit. Generated Rust goes to stdout by default. Use -o to create a new file.
 Use --check-output FILE to compare generated Rust without writing.
-Crate output requires -o followed by a new directory name.
+Crate and C ABI output require -o followed by a new directory name.
 Bitcode requires llvm-dis in PATH. Linking requires llvm-link. Use trusted inputs.\nVerify invokes rustc and runs the emitted program.";
 const LIMIT: u64 = 8 * 1024 * 1024;
 fn bounded(r: impl Read) -> Result<String, String> {
@@ -141,7 +143,7 @@ fn cli() -> Result<(), String> {
     let mut paths = vec![path];
     let mut output = None;
     let mut compare = false;
-    let mut crate_output = None;
+    let mut output_format = None;
     let mut optimize = false;
     let mut fuel = 1_000_000;
     while let Some(flag) = args.next() {
@@ -151,11 +153,12 @@ fn cli() -> Result<(), String> {
                 output = Some(args.next().ok_or(HELP)?);
                 compare = true;
             }
-            "--emit" if mode == "emit" && crate_output.is_none() => {
-                crate_output = Some(match args.next().as_deref() {
-                    Some("rust") => false,
-                    Some("crate") => true,
-                    _ => return Err("expected --emit rust or --emit crate".into()),
+            "--emit" if mode == "emit" && output_format.is_none() => {
+                output_format = Some(match args.next().as_deref() {
+                    Some("rust") => "rust",
+                    Some("crate") => "crate",
+                    Some("c-abi") => "c-abi",
+                    _ => return Err("expected --emit rust, --emit crate or --emit c-abi".into()),
                 });
             }
             "--link" => paths.push(args.next().ok_or(HELP)?),
@@ -171,11 +174,12 @@ fn cli() -> Result<(), String> {
             _ => return Err(HELP.into()),
         }
     }
-    let emit_package = crate_output.unwrap_or_default();
-    if emit_package && (output.is_none() || compare) {
-        return Err("--emit crate requires -o DIR".into());
+    let output_format = output_format.unwrap_or("rust");
+    if output_format != "rust" && (output.is_none() || compare) {
+        return Err(format!("--emit {output_format} requires -o DIR"));
     }
-    let mut module = parser::parse(&linked(&paths)?)?;
+    let ir = linked(&paths)?;
+    let mut module = parser::parse(&ir)?;
     if optimize && mode != "verify" {
         opt::promote(&mut module);
         opt::narrow_unsigned(&mut module);
@@ -207,7 +211,9 @@ fn cli() -> Result<(), String> {
             if let Some(out) = output {
                 if compare {
                     check_output(Path::new(&out), &source)?;
-                } else if emit_package {
+                } else if output_format == "c-abi" {
+                    abi::emit(Path::new(&out), &ir, &module, source)?;
+                } else if output_format == "crate" {
                     emit_crate(Path::new(&out), &source)?;
                 } else {
                     write_new(Path::new(&out), &source)?;

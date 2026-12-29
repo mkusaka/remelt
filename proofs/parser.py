@@ -14,6 +14,10 @@ def capture(text, pattern):
 parser = Path("src/parser.rs").read_text(encoding="utf-8")
 dominance = Path("src/dominance.rs").read_text(encoding="utf-8")
 ty = capture(parser, r"^(enum Ty \{.*?^\})")
+pair = capture(parser, r"^fn address_pair\(from: Ty, to: Ty\) -> bool (\{.*?^\})")
+if parser.count('if !address_pair(from, to) {') != 1 or parser.count(
+        'Inst::Cast(self.define(dst, to)?, "bitcast".into(), 64, x, 64)') != 1:
+    raise SystemExit("Review the addrspacecast guard and representation")
 use = capture(parser, r"^(struct Use \{.*?^\})")
 definitions = capture(parser, r"^    (defs: Vec<[^\n]+,)$")
 clock = capture(dominance, r"^pub\(crate\) (struct Dominance \{.*?^\})")
@@ -74,6 +78,12 @@ impl Decoder {
         Ok(())
     }
 }
+
+fn address_pair(from: Ty, to: Ty) -> (valid: bool)
+    ensures valid <==> from != to &&
+            (from == Ty::Ptr || from == Ty::Addr1) &&
+            (to == Ty::Ptr || to == Ty::Addr1),
+""" + pair + """
 }
 fn main() {}
 """)

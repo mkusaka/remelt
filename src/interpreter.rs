@@ -5,12 +5,12 @@ pub fn run(module: &Module, name: &str, args: &[u64], fuel: u64) -> Result<u64, 
     let id = module
         .functions
         .iter()
-        .position(|f| f.name == name)
+        .position(|f| !f.variadic && f.name == name)
         .ok_or("unknown function")?;
     eval(module, id, args, &mut Machine::new(fuel), 0).map_err(String::from)
 }
 fn eval(module: &Module, id: usize, args: &[u64], m: &mut Machine, depth: usize) -> Trap<u64> {
-    if depth == 0 {
+    if depth == 0 && m.first_entry() {
         for bytes in &module.globals {
             m.install_global(bytes)?
         }
@@ -144,7 +144,39 @@ pub fn run_with_buffer(
     let id = module
         .functions
         .iter()
-        .position(|f| f.name == name)
+        .position(|f| !f.variadic && f.name == name)
         .ok_or("unknown function")?;
     with_buffer(bytes, args, fuel, |m, all| eval(module, id, all, m, 0)).map_err(String::from)
+}
+
+include!("session.rs");
+
+/// Retain the guest heap and globals between successful calls.
+pub struct Instance<'a> {
+    module: &'a Module,
+    session: Session,
+}
+
+impl<'a> Instance<'a> {
+    pub fn new(module: &'a Module) -> Self {
+        Self {
+            module,
+            session: Session::new(),
+        }
+    }
+
+    /// Any error closes this instance. A fresh instance starts from initial data.
+    pub fn run(&mut self, name: &str, args: &[u64], fuel: u64) -> Result<u64, String> {
+        self.session
+            .call(fuel, |m| {
+                let id = self
+                    .module
+                    .functions
+                    .iter()
+                    .position(|f| !f.variadic && f.name == name)
+                    .ok_or("unknown function")?;
+                eval(self.module, id, args, m, 0)
+            })
+            .map_err(String::from)
+    }
 }

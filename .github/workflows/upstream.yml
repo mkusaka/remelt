@@ -30,6 +30,8 @@ jobs:
         run: bash scripts/compat-extra.sh
       - name: Compare musl decimal parsing with native C and known integers
         run: bash scripts/compat-atoi.sh
+      - name: Compare musl search and span functions
+        run: bash scripts/compat-search.sh
       - name: Compare compiler-rt parity with bit counts
         run: bash scripts/compat-compiler-rt.sh
       - name: Compare zlib Adler-32 with native C and Rust

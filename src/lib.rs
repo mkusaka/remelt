@@ -11,6 +11,8 @@ pub struct Module {
 }
 #[derive(Debug, Clone)]
 pub struct Function {
+    /// Lowered guest-only variadic body. The last argument is an internal frame pointer.
+    pub variadic: bool,
     pub name: String,
     pub args: Vec<u32>,
     pub ret: u32,

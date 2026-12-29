@@ -1,0 +1,86 @@
+// Compiled into the generated module only for first-pointer exports.
+// A handle names one staging area on its creating thread. Never reuse IDs.
+use std::sync::atomic::{AtomicU64, Ordering};
+static NEXT_BUFFER: AtomicU64 = AtomicU64::new(1);
+struct Staging {
+    id: u64,
+    bytes: Vec<u8>,
+}
+struct BufferSlot(Option<Staging>);
+
+impl BufferSlot {
+    fn allocate(&mut self, size: u64) -> Option<u64> {
+        if self.0.is_some() || size > 16 * 1024 * 1024 {
+            return None;
+        }
+        let mut id = NEXT_BUFFER.load(Ordering::Relaxed);
+        loop {
+            match NEXT_BUFFER.compare_exchange(
+                id,
+                id.checked_add(1)?,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(current) => id = current,
+            }
+        }
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(size as usize).ok()?;
+        bytes.resize(size as usize, 0);
+        self.0 = Some(Staging { id, bytes });
+        Some(id)
+    }
+
+    fn bytes(&mut self, id: u64) -> Option<&mut [u8]> {
+        let buffer = self.0.as_mut().filter(|b| b.id == id)?;
+        Some(&mut buffer.bytes)
+    }
+
+    fn write(&mut self, id: u64, offset: u64, value: u8) -> Option<u32> {
+        *self.bytes(id)?.get_mut(usize::try_from(offset).ok()?)? = value;
+        Some(0)
+    }
+
+    fn read(&mut self, id: u64, offset: u64) -> Option<i32> {
+        Some(i32::from(
+            *self.bytes(id)?.get(usize::try_from(offset).ok()?)?,
+        ))
+    }
+
+    fn free(&mut self, id: u64) -> Option<u32> {
+        self.bytes(id)?;
+        self.0 = None;
+        Some(0)
+    }
+}
+
+thread_local! {
+    static STAGING: std::cell::RefCell<BufferSlot> = const { std::cell::RefCell::new(BufferSlot(None)) };
+}
+
+fn remelt_slot<T>(f: impl FnOnce(&mut BufferSlot) -> Option<T>) -> Option<T> {
+    STAGING
+        .try_with(|cell| f(&mut *cell.try_borrow_mut().ok()?))
+        .ok()?
+}
+
+fn remelt_stage<T>(id: u64, f: impl FnOnce(&mut [u8]) -> Option<T>) -> Option<T> {
+    remelt_slot(|slot| f(slot.bytes(id)?))
+}
+
+pub extern "C" fn remelt_bridge_new_export(size: u64) -> u64 {
+    remelt_slot(|slot| slot.allocate(size)).unwrap_or(0)
+}
+
+pub extern "C" fn remelt_bridge_write_export(id: u64, offset: u64, value: u8) -> u32 {
+    remelt_slot(|slot| slot.write(id, offset, value)).unwrap_or(2)
+}
+
+pub extern "C" fn remelt_bridge_read_export(id: u64, offset: u64) -> i32 {
+    remelt_slot(|slot| slot.read(id, offset)).unwrap_or(-1)
+}
+
+pub extern "C" fn remelt_bridge_free_export(id: u64) -> u32 {
+    remelt_slot(|slot| slot.free(id)).unwrap_or(2)
+}

@@ -7,6 +7,7 @@ mod atomic;
 #[path = "vector.rs"]
 mod vector;
 use std::collections::{BTreeMap, BTreeSet};
+include!("abi_signatures.rs");
 
 const BLOCK_LIMIT: usize = 4096;
 const FUNCTION_LINES: usize = 65_536;
@@ -140,21 +141,26 @@ impl Cursor<'_> {
 enum Ty {
     Void,
     Ptr,
+    Addr1,
     Int(u32),
     Float(u32),
+}
+
+fn address_pair(from: Ty, to: Ty) -> bool {
+    matches!((from, to), (Ty::Ptr, Ty::Addr1) | (Ty::Addr1, Ty::Ptr))
 }
 
 impl Ty {
     fn bits(self) -> u32 {
         match self {
             Self::Void => 0,
-            Self::Ptr => 64,
+            Self::Ptr | Self::Addr1 => 64,
             Self::Int(w) | Self::Float(w) => w,
         }
     }
     fn bytes(self) -> Parsed<usize> {
         match self {
-            Self::Int(1 | 8 | 16 | 32 | 64) | Self::Float(_) | Self::Ptr => {
+            Self::Int(1 | 8 | 16 | 32 | 64) | Self::Float(_) | Self::Ptr | Self::Addr1 => {
                 Ok(self.bits().div_ceil(8) as usize)
             }
             _ => Err("unsupported memory layout".into()),
@@ -312,6 +318,37 @@ struct StructLayout {
     i64_natural: bool,
 }
 
+// AS1 is an ordinary flat data address on this target. Reject custom
+// representations, special pointer flags, non-integral spaces and alternate
+// stack/program/global defaults, even when pointer sizes happen to agree.
+fn flat_address_layout(layout: &str) -> bool {
+    let mut seen = [false; 2];
+    for field in layout.split('-') {
+        let key = field.split(':').next().unwrap_or_default();
+        if key == "ni" || key.starts_with(['A', 'P', 'G']) && !matches!(key, "A0" | "P0" | "G0") {
+            return false;
+        }
+        if let Some(number) = key.strip_prefix('p') {
+            let space = match number {
+                "" | "0" => 0,
+                "1" => 1,
+                _ if number.parse::<u32>().is_ok_and(|n| n > 1) => continue,
+                _ => return false,
+            };
+            if seen[space]
+                || !matches!(
+                    field.split_once(':').map(|p| p.1),
+                    Some("64:64" | "64:64:64" | "64:64:64:64")
+                )
+            {
+                return false;
+            }
+            seen[space] = true;
+        }
+    }
+    true
+}
+
 impl StructLayout {
     fn from_layout(layout: &str) -> Self {
         let mut natural = true;
@@ -357,6 +394,16 @@ impl Cursor<'_> {
     fn ty(&mut self) -> Parsed<Ty> {
         let t = self.next()?;
         match t {
+            "ptr" if self.take("addrspace") => {
+                self.expect("(")?;
+                let space = match self.next()? {
+                    "0" => Ty::Ptr,
+                    "1" => Ty::Addr1,
+                    _ => return Err("unsupported pointer address space".into()),
+                };
+                self.expect(")")?;
+                Ok(space)
+            }
             "ptr" => Ok(Ty::Ptr),
             "float" => Ok(Ty::Float(32)),
             "double" => Ok(Ty::Float(64)),
@@ -450,6 +497,7 @@ impl Cursor<'_> {
 }
 
 struct Signature<'a> {
+    variadic: bool,
     fast: bool,
     name: &'a str,
     args: Vec<(&'a str, Ty)>,
@@ -486,10 +534,16 @@ fn header(line: &str) -> Parsed<Signature<'_>> {
     let name = c.name('@')?;
     c.expect("(")?;
     let mut args = Vec::new();
+    let mut variadic = false;
     if !c.take(")") {
         loop {
             if args.len() >= 256 {
                 return Err("too many arguments".into());
+            }
+            if c.take("...") {
+                variadic = true;
+                c.expect(")")?;
+                break;
             }
             let ty = c.ty()?;
             c.attributes()?;
@@ -504,12 +558,17 @@ fn header(line: &str) -> Parsed<Signature<'_>> {
         return Err("expected opening brace on definition line".into());
     }
     Ok(Signature {
+        variadic,
         name,
         args,
         ret,
         fast,
     })
 }
+
+include!("libc.rs");
+#[path = "variadic.rs"]
+mod variadic;
 
 type Source<'a> = (usize, &'a str);
 struct Body<'a> {
@@ -530,6 +589,10 @@ fn collect<'a>(sig: Signature<'a>, lines: &[Source<'a>]) -> Parsed<Body<'a>> {
         if name.parse::<usize>().is_ok() {
             implicit += 1;
         }
+    }
+    if sig.variadic {
+        // The empty key cannot appear in LLVM text. Preserve implicit label numbering.
+        registers.insert("", registers.len());
     }
     let mut blocks: Vec<Vec<Source<'a>>> = Vec::new();
     for &(n, s) in lines {
@@ -655,9 +718,34 @@ fn byte_string(c: &mut Cursor<'_>, out: &mut Vec<u8>, expected: usize) -> Parsed
     Ok(())
 }
 
-fn constant_array(c: &mut Cursor<'_>, budget: usize) -> Parsed<Vec<u8>> {
+// Block labels occupy a disjoint range of virtual IDs. The parser allows
+// at most 1024 functions and 4096 blocks in each function.
+fn block_token(function: usize, block: usize) -> u64 {
+    (0xa000_0000u64 | ((function as u64) << 12) | block as u64) << 32
+}
+
+type CodeIndex<'a, 'b> = BTreeMap<&'a str, (usize, &'b BTreeMap<String, usize>)>;
+
+fn block_address(c: &mut Cursor<'_>, code: &CodeIndex<'_, '_>) -> Parsed<u64> {
+    c.expect("blockaddress")?;
+    c.expect("(")?;
+    let (function, labels) = code
+        .get(c.name('@')?)
+        .ok_or("unknown blockaddress function")?;
+    c.expect(",")?;
+    let block = *labels
+        .get(c.name('%')?)
+        .ok_or("unknown blockaddress label")?;
+    if block == 0 {
+        return Err("entry block has no address".into());
+    }
+    c.expect(")")?;
+    Ok(block_token(*function, block))
+}
+
+fn constant_array(c: &mut Cursor<'_>, budget: usize, code: &CodeIndex<'_, '_>) -> Parsed<Vec<u8>> {
     if !c.take("[") {
-        return Err("expected integer array initializer".into());
+        return Err("expected array initializer".into());
     }
     let count = c
         .next()?
@@ -665,10 +753,10 @@ fn constant_array(c: &mut Cursor<'_>, budget: usize) -> Parsed<Vec<u8>> {
         .map_err(|_| "invalid constant array length")?;
     c.expect("x")?;
     let ty = c.ty()?;
-    let width = ty.integer()?;
-    if !matches!(width, 8 | 16 | 32 | 64) {
+    if !matches!(ty, Ty::Int(8 | 16 | 32 | 64) | Ty::Ptr) {
         return Err("unsupported constant element width".into());
     }
+    let width = ty.bits();
     let bytes = ty.bytes()?;
     let size = count
         .checked_mul(bytes)
@@ -689,7 +777,18 @@ fn constant_array(c: &mut Cursor<'_>, budget: usize) -> Parsed<Vec<u8>> {
             if c.ty()? != ty {
                 return Err("global element type mismatch".into());
             }
-            let bits = int_literal(c.next()?, width)?;
+            let bits = if ty != Ty::Ptr {
+                int_literal(c.next()?, width)?
+            } else if c.take("null") {
+                0
+            } else if c.peek() == Some("blockaddress") {
+                block_address(c, code)?
+            } else {
+                let (id, _) = code
+                    .get(c.name('@')?)
+                    .ok_or("unknown function in pointer array")?;
+                crate::function_token(*id)
+            };
             data.extend_from_slice(&bits.to_le_bytes()[..bytes]);
         }
         c.expect("]")?;
@@ -701,6 +800,7 @@ fn constant_global<'a>(
     line: &'a str,
     budget: usize,
     types: &BTreeMap<&str, Storage>,
+    code: &CodeIndex<'_, '_>,
 ) -> Parsed<(&'a str, Vec<u8>, bool)> {
     let mut c = Cursor(line);
     let name = c.name('@')?;
@@ -755,7 +855,7 @@ fn constant_global<'a>(
             };
             bits.to_le_bytes()[..n].to_vec()
         } else {
-            constant_array(&mut c, budget)?
+            constant_array(&mut c, budget, code)?
         }
     };
     let mut aligned = false;
@@ -804,6 +904,9 @@ struct Decoder<'a, 'b> {
     expansion_budget: &'b mut usize,
     field_base: Option<Inst>,
     lp64: bool,
+    sysv: bool,
+    va_frame: Option<(usize, usize)>,
+    code: &'b CodeIndex<'a, 'b>,
     globals: &'b BTreeMap<&'a str, usize>,
     types: &'b BTreeMap<&'a str, Storage>,
     layout: StructLayout,
@@ -854,6 +957,9 @@ impl Decoder<'_, '_> {
             });
             return Ok(Val::Reg(reg));
         }
+        if ty == Ty::Ptr && c.peek() == Some("blockaddress") {
+            return block_address(c, self.code).map(Val::Imm);
+        }
         if ty == Ty::Ptr && c.0.trim_start().starts_with('@') {
             let name = c.name('@')?;
             if let Some(&(id, _)) = self.signatures.get(name) {
@@ -864,7 +970,7 @@ impl Decoder<'_, '_> {
         }
         let s = c.next()?;
         match (ty, s) {
-            (Ty::Ptr, "null") => Ok(Val::Imm(0)),
+            (Ty::Ptr | Ty::Addr1, "null") => Ok(Val::Imm(0)),
             (Ty::Float(width), _) => float_constant(s, width),
             (Ty::Int(w), _) => int_literal(s, w).map(Val::Imm),
             _ => Err("unsupported constant".into()),
@@ -885,6 +991,14 @@ impl Decoder<'_, '_> {
     fn typed(&mut self, c: &mut Cursor<'_>) -> Parsed<(Ty, Val)> {
         let t = c.ty()?;
         Ok((t, self.value(c, t)?))
+    }
+
+    fn memory_pointer(&mut self, c: &mut Cursor<'_>) -> Parsed<(Ty, Val)> {
+        let ty = c.ty()?;
+        if !matches!(ty, Ty::Ptr | Ty::Addr1) {
+            return Err("expected ptr".into());
+        }
+        Ok((ty, self.value(c, ty)?))
     }
 
     fn pointer(&mut self, c: &mut Cursor<'_>) -> Parsed<Val> {
@@ -1134,6 +1248,7 @@ impl Decoder<'_, '_> {
             return self.aggregate_inst(op, c, dst);
         }
         let ins = match op {
+            "va_arg" => self.va_arg(&mut c, dst)?,
             "unreachable" => Inst::Unreachable,
             "freeze" => {
                 let ty = c.ty()?;
@@ -1200,6 +1315,16 @@ impl Decoder<'_, '_> {
                     y,
                 )
             }
+            "addrspacecast" => {
+                let (from, x) = self.typed(&mut c)?;
+                c.expect("to")?;
+                let to = c.ty()?;
+                if !address_pair(from, to) {
+                    return Err("expected distinct compatible pointer address spaces".into());
+                }
+                // The target gate validates flat, integral 64-bit representations.
+                Inst::Cast(self.define(dst, to)?, "bitcast".into(), 64, x, 64)
+            }
             "fptoui" | "fptosi" | "uitofp" | "sitofp" | "fptrunc" | "fpext" | "bitcast"
             | "ptrtoint" | "inttoptr" => {
                 let (from, x) = self.typed(&mut c)?;
@@ -1213,8 +1338,8 @@ impl Decoder<'_, '_> {
                     ("ptrtoint", Ty::Ptr, Ty::Int(64)) | ("inttoptr", Ty::Int(64), Ty::Ptr) => true,
                     ("bitcast", a, b) => {
                         a == b
-                            || (!matches!(a, Ty::Ptr | Ty::Void)
-                                && !matches!(b, Ty::Ptr | Ty::Void)
+                            || (!matches!(a, Ty::Ptr | Ty::Addr1 | Ty::Void)
+                                && !matches!(b, Ty::Ptr | Ty::Addr1 | Ty::Void)
                                 && a.bits() == b.bits())
                     }
                     _ => false,
@@ -1244,7 +1369,7 @@ impl Decoder<'_, '_> {
                 if matches!(t, Ty::Float(_)) {
                     return Err("icmp cannot compare floats".into());
                 }
-                let pred = if t == Ty::Ptr {
+                let pred = if matches!(t, Ty::Ptr | Ty::Addr1) {
                     if pred.starts_with('s') {
                         return Err("signed pointer comparisons unsupported".into());
                     }
@@ -1318,7 +1443,7 @@ impl Decoder<'_, '_> {
                 let t = c.ty()?;
                 t.bytes()?;
                 c.expect(",")?;
-                let p = self.pointer(&mut c)?;
+                let (_, p) = self.memory_pointer(&mut c)?;
                 c.memory_suffix()?;
                 Inst::Load(self.define(dst, t)?, t.bits(), p)
             }
@@ -1326,7 +1451,7 @@ impl Decoder<'_, '_> {
                 let (t, v) = self.typed(&mut c)?;
                 t.bytes()?;
                 c.expect(",")?;
-                let p = self.pointer(&mut c)?;
+                let (_, p) = self.memory_pointer(&mut c)?;
                 c.memory_suffix()?;
                 Inst::Store(t.bits(), v, p)
             }
@@ -1337,7 +1462,7 @@ impl Decoder<'_, '_> {
                 let storage = c.resolve_storage(self.layout, self.types)?;
                 let mut stride = storage.size;
                 c.expect(",")?;
-                let mut p = self.pointer(&mut c)?;
+                let (space, mut p) = self.memory_pointer(&mut c)?;
                 c.expect(",")?;
                 let (mut t, mut i) = self.typed(&mut c)?;
                 if c.take(",") {
@@ -1373,7 +1498,7 @@ impl Decoder<'_, '_> {
                         (stride, t, i) = self.project(&mut c, &storage, &mut p)?;
                     }
                 }
-                Inst::Gep(self.define(dst, Ty::Ptr)?, p, stride, t.integer()?, i)
+                Inst::Gep(self.define(dst, space)?, p, stride, t.integer()?, i)
             }
             "call" => {
                 let fast = c.take("fastcc");
@@ -1382,6 +1507,9 @@ impl Decoder<'_, '_> {
                 }
                 c.attributes()?;
                 let ret = c.ret_ty()?;
+                if c.peek() == Some("(") {
+                    return self.variadic_call(&mut c, ret, dst, fast);
+                }
                 if c.0.trim_start().starts_with('%') {
                     let callee = self.value(&mut c, Ty::Ptr)?;
                     c.expect("(")?;
@@ -1408,7 +1536,8 @@ impl Decoder<'_, '_> {
                     c.end()?;
                     let mut targets = vec![];
                     for &(id, sig) in self.signatures.values() {
-                        if sig.fast == fast
+                        if !sig.variadic
+                            && sig.fast == fast
                             && sig.ret == ret
                             && sig.args.iter().map(|a| a.1).eq(types.iter().copied())
                         {
@@ -1429,6 +1558,26 @@ impl Decoder<'_, '_> {
                     return Ok(Inst::Indirect(dst, callee, targets, args));
                 }
                 let name = c.name('@')?;
+                if matches!(
+                    name,
+                    "llvm.va_start"
+                        | "llvm.va_start.p0"
+                        | "llvm.va_end"
+                        | "llvm.va_end.p0"
+                        | "llvm.va_copy"
+                        | "llvm.va_copy.p0"
+                        | "llvm.va_copy.p0.p0"
+                ) {
+                    if !self.sysv
+                        || fast
+                        || ret != Ty::Void
+                        || dst.is_some()
+                        || self.signatures.contains_key(name)
+                    {
+                        return Err("unsupported va intrinsic ABI".into());
+                    }
+                    return self.va_intrinsic(&mut c, name);
+                }
                 if !self.signatures.contains_key(name)
                     && matches!(name, "malloc" | "calloc" | "realloc" | "free")
                 {
@@ -1552,6 +1701,9 @@ impl Decoder<'_, '_> {
                     ));
                 }
                 let &(id, sig) = self.signatures.get(name).ok_or("unresolved call")?;
+                if sig.variadic {
+                    return Err("expected explicit variadic signature".into());
+                }
                 if sig.ret != ret {
                     return Err("call result type mismatch".into());
                 }
@@ -1614,7 +1766,8 @@ struct Switch {
     selector: Val,
     width: u32,
     cases: Vec<(Val, usize)>,
-    default: usize,
+    // An indirect branch without an explicit default traps on a miss.
+    default: Option<usize>,
 }
 
 // Validate the original SSA graph first. A PHI may have several equal operands
@@ -1630,15 +1783,20 @@ fn lower_switches(
         if s.cases.is_empty() {
             continue;
         }
-        if blocks.len() + s.cases.len() - 1 > BLOCK_LIMIT || regs + s.cases.len() > 16384 {
+        let extra = s.cases.len() - 1 + usize::from(s.default.is_none());
+        if blocks.len() + extra > BLOCK_LIMIT || regs + s.cases.len() > 16384 {
             return Err("switch exceeds lowered function limits".into());
         }
         blocks[origin].pop();
+        let default = s.default.unwrap_or_else(|| {
+            blocks.push(vec![Inst::Unreachable]);
+            blocks.len() - 1
+        });
         let mut here = origin;
         let count = s.cases.len();
         for (j, (value, target)) in s.cases.into_iter().enumerate() {
             let next = if j + 1 == count {
-                s.default
+                default
             } else {
                 blocks.push(Vec::new());
                 blocks.len() - 1
@@ -1701,7 +1859,41 @@ impl Decoder<'_, '_> {
             selector,
             width,
             cases,
-            default,
+            default: Some(default),
+        })
+    }
+
+    fn indirect_branch(&mut self, lines: &[Source<'_>]) -> Parsed<Switch> {
+        let text = lines.iter().map(|x| x.1).collect::<Vec<_>>().join(" ");
+        let mut c = Cursor(&text);
+        c.expect("indirectbr")?;
+        let selector = self.pointer(&mut c)?;
+        c.expect(",")?;
+        c.expect("[")?;
+        let function = self
+            .code
+            .get(self.body.sig.name)
+            .ok_or("missing function ID")?
+            .0;
+        let mut cases = Vec::new();
+        let mut seen = BTreeSet::new();
+        while !c.take("]") {
+            if !cases.is_empty() {
+                c.expect(",")?;
+            }
+            c.expect("label")?;
+            let target = self.label(&mut c)?;
+            if target == 0 || !seen.insert(target) || cases.len() >= 512 {
+                return Err("invalid, duplicate or excessive indirect destinations".into());
+            }
+            cases.push((Val::Imm(block_token(function, target)), target));
+        }
+        c.end()?;
+        Ok(Switch {
+            selector,
+            width: 64,
+            cases,
+            default: None,
         })
     }
 }
@@ -1719,13 +1911,16 @@ impl Decoder<'_, '_> {
             for (pos, &(n, line)) in lines.iter().enumerate() {
                 self.pos = pos;
                 self.line = n;
-                if Cursor(line).peek() == Some("switch") {
-                    let switch = self
-                        .switch(&lines[pos..])
-                        .map_err(|s| format!("line {n}: {s}"))?;
+                if let Some(op @ ("switch" | "indirectbr")) = Cursor(line).peek() {
+                    let switch = if op == "switch" {
+                        self.switch(&lines[pos..])
+                    } else {
+                        self.indirect_branch(&lines[pos..])
+                    }
+                    .map_err(|s| format!("line {n}: {s}"))?;
                     edges[i].extend(switch.cases.iter().map(|p| p.1));
-                    edges[i].push(switch.default);
-                    out.push(Inst::Br(switch.default));
+                    edges[i].extend(switch.default);
+                    out.push(switch.default.map_or(Inst::Unreachable, Inst::Br));
                     switches.push((i, switch));
                     break;
                 }
@@ -1786,6 +1981,13 @@ impl Decoder<'_, '_> {
         }
         let dom = crate::dominance::Dominance::compute(&edges, &preds)
             .ok_or("back edge to entry or unreachable block")?;
+        if let Some((reg, bytes)) = self.va_frame {
+            *self.expansion_budget = self
+                .expansion_budget
+                .checked_sub(1)
+                .ok_or("scalar expansion budget exceeded")?;
+            blocks[0].insert(0, Inst::Alloca(reg, bytes));
+        }
         for u in self.uses {
             let (t, b, pos) = self.defs[u.reg].ok_or("undefined register")?;
             if u.ty != t {
@@ -1801,8 +2003,14 @@ impl Decoder<'_, '_> {
         let sig = &self.body.sig;
         let regs = lower_switches(&mut blocks, self.defs.len(), switches)?;
         Ok(Function {
+            variadic: sig.variadic,
             name: sig.name.into(),
-            args: sig.args.iter().map(|a| a.1.bits()).collect(),
+            args: sig
+                .args
+                .iter()
+                .map(|a| a.1.bits())
+                .chain(sig.variadic.then_some(64))
+                .collect(),
             ret: sig.ret.bits(),
             regs: crate::poison::lower(&mut blocks, regs)?,
             blocks,
@@ -1821,6 +2029,9 @@ pub fn parse(input: &str) -> Parsed<Module> {
     let mut instructions = 0;
     let mut struct_layout = None;
     let mut lp64 = true;
+    let mut sysv = None;
+    let mut flat_layout = false;
+    let mut uses_spaces = false;
     let mut type_lines = Vec::new();
     let mut global_lines = Vec::new();
     let mut globals = Vec::new();
@@ -1834,6 +2045,17 @@ pub fn parse(input: &str) -> Parsed<Module> {
         let line = strip_comment(raw).trim();
         if line.is_empty() {
             continue;
+        }
+        // Ignore comments, quoted byte strings, paths and metadata. Keep the
+        // gate independent of where the target lines occur in the module.
+        if !uses_spaces && line.contains("addrspace") && !line.starts_with('!') {
+            uses_spaces = line
+                .split('"')
+                .step_by(2)
+                .flat_map(|part| {
+                    part.split(|ch: char| ch.is_whitespace() || ",()[]=:{}".contains(ch))
+                })
+                .any(|token| token == "addrspace");
         }
         if line == "}" {
             let sig = current
@@ -1865,6 +2087,12 @@ pub fn parse(input: &str) -> Parsed<Module> {
             current = Some(header(line).map_err(|s| format!("line {n}: {s}"))?);
         } else if line.starts_with("target triple ") {
             let triple = line.split('"').nth(1).ok_or("invalid target triple")?;
+            if sysv
+                .replace(triple.starts_with("x86_64-") && triple.split('-').any(|p| p == "linux"))
+                .is_some()
+            {
+                return Err("duplicate target triple".into());
+            }
             // Only infer LP64 for a small set of conventional 64-bit Unix targets.
             // A 64-bit pointer alone does not distinguish LP64 from LLP64.
             lp64 &= matches!(
@@ -1878,6 +2106,7 @@ pub fn parse(input: &str) -> Parsed<Module> {
                     .any(|abi| triple.contains(abi));
         } else if line.starts_with("target datalayout") {
             let layout = line.split('"').nth(1).ok_or("invalid target layout")?;
+            flat_layout = flat_address_layout(layout);
             if struct_layout
                 .replace(StructLayout::from_layout(layout))
                 .is_some()
@@ -1930,10 +2159,18 @@ pub fn parse(input: &str) -> Parsed<Module> {
         records.resolve(name, 1)?;
     }
     let types = records.resolved;
+    if lp64 {
+        link_libc(input, &mut bodies)?;
+    }
+    let code: CodeIndex<'_, '_> = bodies
+        .iter()
+        .enumerate()
+        .map(|(id, body)| (body.sig.name, (id, &body.labels)))
+        .collect();
     let mut writable = Vec::new();
     for (n, line) in global_lines {
-        let (name, data, mutable) =
-            constant_global(line, budget, &types).map_err(|e| format!("line {n}: global: {e}"))?;
+        let (name, data, mutable) = constant_global(line, budget, &types, &code)
+            .map_err(|e| format!("line {n}: global: {e}"))?;
         let index = if mutable {
             0x4000_0000 + writable.len()
         } else {
@@ -1949,8 +2186,23 @@ pub fn parse(input: &str) -> Parsed<Module> {
             globals.push(data)
         }
     }
+    let sysv = sysv == Some(true) && lp64;
+    if uses_spaces && !(sysv && flat_layout) {
+        return Err("requires an explicit flat x86-64 Linux address layout".into());
+    }
     let mut signatures = BTreeMap::new();
     for (i, body) in bodies.iter().enumerate() {
+        if body.sig.variadic
+            && (!sysv
+                || body.sig.fast
+                || body
+                    .sig
+                    .args
+                    .iter()
+                    .any(|a| !matches!(a.1, Ty::Int(1 | 8 | 16 | 32 | 64) | Ty::Ptr)))
+        {
+            return Err("unsupported variadic target or calling convention".into());
+        }
         if global_ids.contains_key(body.sig.name) {
             return Err("global name conflicts with function".into());
         }
@@ -1973,6 +2225,9 @@ pub fn parse(input: &str) -> Parsed<Module> {
                 vectors: BTreeMap::new(),
                 field_base: None,
                 lp64,
+                sysv,
+                va_frame: None,
+                code: &code,
                 globals: &global_ids,
                 layout,
                 types: &types,
@@ -2033,7 +2288,7 @@ define ptr @get() {
             "private constant [1 x i8] [i8 256]",
             "private constant [1 x i8] [i8 -129]",
             "private constant [1 x i7] [i7 1]",
-            "private constant [1 x ptr] [ptr null]",
+            "private constant [1 x ptr] [ptr @unknown]",
             "private constant [1 x [1 x i8]] zeroinitializer",
             "private constant [1 x i32] zeroinitializer, align 3",
             "private constant [1 x i32] zeroinitializer, align 1, align 4",

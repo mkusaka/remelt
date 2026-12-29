@@ -51,7 +51,7 @@ pub fn run_with_buffer(name:&str,bytes:&mut [u8],args:&[u64],fuel:u64)->Result<u
 }
 
 fn execute(name: &str, args: &[u64], m: &mut Machine) -> Trap<u64> {
-    install(m)?;
+    if m.first_entry() { install(m)?; }
     let mut callers = Vec::<Frame>::new();
     let mut phis = Vec::<(usize,u64)>::new();
     let mut fr = match name {
@@ -97,7 +97,23 @@ pub fn run_with_buffer(name:&str,bytes:&mut [u8],args:&[u64],fuel:u64)->Result<u
 
 // Share exact definitions with the interpreter. Only register-only backends
 // reach this point. They never need GEP, allocation, or the machine itself.
+const PURE_INSTANCE: &str = r#"
+#[derive(Default)]
+pub struct Instance { closed: bool }
+impl Instance {
+    pub fn new()->Self { Self::default() }
+    pub fn run(&mut self, name:&str,args:&[u64],fuel:u64)->Result<u64,String>{
+        if self.closed { return Err("instance closed".into()) }
+        self.closed = true;
+        let value = run(name,args,fuel)?;
+        self.closed = false;
+        Ok(value)
+    }
+}
+"#;
+
 fn finish_pure(mut s: String, runtime: &str) -> Result<String, String> {
+    s.push_str(PURE_INSTANCE);
     let section = |start: &str| runtime.find(start).ok_or("missing runtime section");
     let machine = section("pub(crate) struct Machine")?;
     let mask = section("pub(crate) fn mask(")?;
@@ -124,6 +140,21 @@ pub fn generate(module: &Module) -> Result<String, String> {
     let mut s = String::from(
         "#![forbid(unsafe_code)]\n#![allow(dead_code, unused_mut, unused_variables, unused_assignments)]\n",
     );
+    if module.functions.iter().all(|f| f.variadic) {
+        // A library consisting only of guest variadic helpers has no public entry.
+        s.push_str(
+            r#"
+pub fn run(_: &str, _: &[u64], _: u64) -> Result<u64, String> {
+    Err("unknown function".into())
+}
+pub fn run_with_buffer(_: &str, _: &mut [u8], _: &[u64], _: u64) -> Result<u64, String> {
+    Err("unknown function".into())
+}
+"#,
+        );
+        s.push_str(PURE_INSTANCE);
+        return Ok(s);
+    }
     let runtime = include_str!("runtime.rs")
         .split("#[cfg(test)]")
         .next()
@@ -133,7 +164,8 @@ pub fn generate(module: &Module) -> Result<String, String> {
         && !module.functions.is_empty()
         && module.functions.len() <= 128
         && module.functions.iter().all(|f| {
-            f.regs <= 128
+            !f.variadic
+                && f.regs <= 128
                 && f.regs >= f.args.len()
                 && f.blocks.len() == 1
                 && matches!(f.blocks[0].last(), Some(Inst::Ret(_)))
@@ -160,6 +192,19 @@ pub fn generate(module: &Module) -> Result<String, String> {
     }
     s.push_str(runtime);
     s.push_str(include_str!("buffer.rs"));
+    s.push_str(include_str!("session.rs"));
+    s.push_str(
+        r#"
+pub struct Instance(Session);
+impl Instance {
+    pub fn new() -> Self { Self(Session::new()) }
+    pub fn run(&mut self, name:&str,args:&[u64],fuel:u64)->Result<u64,String>{
+        self.0.call(fuel,|m| execute(name,args,m)).map_err(String::from)
+    }
+}
+impl Default for Instance { fn default()->Self { Self::new() } }
+"#,
+    );
     s.push_str("fn install(m: &mut Machine) -> Trap<()> {\n");
     for (slot, bytes) in module.globals.iter().map(|x| (None, x)).chain(
         module
@@ -190,6 +235,9 @@ pub fn generate(module: &Module) -> Result<String, String> {
     for (id, f) in module.functions.iter().enumerate() {
         if f.regs > 65536 || f.regs < f.args.len() {
             return Err("invalid register count".into());
+        }
+        if f.variadic {
+            continue;
         }
         writeln!(s, "{:?} => {{", f.name).unwrap();
         writeln!(
@@ -415,6 +463,19 @@ fn scalar(s: &mut String, inst: &Inst) -> std::fmt::Result {
             };
             writeln!(s, "r[{d}] = u64::from({} {symbol} {});", value(a), value(b))
         }
+        Bin(d, ref op, w, a, b) if matches!(op.as_str(), "udiv" | "urem") => {
+            let method = if op == "udiv" {
+                "checked_div"
+            } else {
+                "checked_rem"
+            };
+            writeln!(
+                s,
+                "r[{d}] = ({} & mask({w})).{method}({} & mask({w})).ok_or(\"division by zero\")?;",
+                expr(a),
+                expr(b)
+            )
+        }
         Bin(d, ref op, w, a, Val::Imm(b))
             if matches!(op.as_str(), "sdiv" | "srem") && crate::runtime::signed(b, w) > 0 =>
         {
@@ -545,7 +606,12 @@ mod tests {
             assert!(!code.contains("struct Machine"));
             assert!(!code.contains("fn heap_alloc"));
             assert!(!code.contains("fn gep("));
-            assert_eq!(code.contains("fn bin("), checked);
+            if body.contains("udiv") {
+                assert!(code.contains("checked_div("));
+                assert!(!code.contains("fn bin("));
+            } else {
+                assert_eq!(code.contains("fn bin("), checked);
+            }
             assert_eq!(
                 code.contains("fn run_with_buffer("),
                 body.contains("br label")

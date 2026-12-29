@@ -7,6 +7,9 @@ library. The compiler, interpreter, runtime and emitted crate forbid unsafe
 Rust. The emitted crate uses the standard library and needs no LLVM at runtime.
 This is a [development build](docs/status.md). See the [input contract](docs/frontend.md)
 before selecting a workload. It has no general C ABI or sandbox guarantee.
+Version 0.2 adds [C callers](docs/c-abi.md), [guest library calls](docs/libc.md),
+[persistent instances](docs/instances.md), computed jumps and a subset of
+x86-64 Linux variadic calls. See the [migration notes](docs/compatibility.md).
 
 ## Try it
 

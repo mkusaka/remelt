@@ -61,6 +61,7 @@ jobs:
             grep -Em1 "version ${LLVM_MAJOR}[.]" <<< "$version"
           done
           mold --version
+          llvm-as src/libc.ll -o /dev/null
           rustup toolchain install "$RUST_VERSION" --profile minimal
           rustup run "$RUST_VERSION" cargo --version
       - name: Compare Clang output and exercise LLVM tools
@@ -70,3 +71,4 @@ jobs:
           cargo test --locked --offline
           --test clang --test heap_clang --test buffer
           --test floating --test cli --test layout_properties
+          --test computed_goto --test libc_calls --test variadic

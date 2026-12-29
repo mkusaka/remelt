@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TABLE = ROOT / "docs/coverage.md"
 CONTRACT = ROOT / "tests/contract.rs"
 # LLVM 19.1.7 rows, normalized to LF. Review IDs, status and family before updating.
-ROW_SHA256 = "cd4ea9494f2c747d6c903aecb0bb0fc23a1695451f18adef6c195d0b9f9781a8"
+ROW_SHA256 = "20242dba77342bc425828ebd97108d07c72ec250390bb68479978689703a7a5c"
 
 
 def inventory(markdown):
@@ -74,12 +74,17 @@ def exercise(work, cases, remelt):
         return subprocess.run(args, cwd=work, check=True, timeout=180, text=True,
                               stdout=subprocess.PIPE if capture else None).stdout
 
-    ir = ["define i8 @helper() {\nret i8 11\n}"]
+    ir = ['target datalayout = "e-p:64:64-i64:64"', 'target triple = "x86_64-pc-linux-gnu"',
+           "define i8 @helper() {\nret i8 11\n}"]
     native = ["#include <stdio.h>", "int main(void) {"]
     generated = ["fn main() {"]
     for name, (body, _) in cases.items():
         symbol = "probe_" + name
-        ir.append(f"define i8 @{symbol}() {{\nentry:\n{body}\n}}")
+        if name == "va_arg":
+            wrapper = (ROOT / "tests/variadic.ll").read_text()
+            ir.append(wrapper.replace("; INSERT_BODY", body))
+        else:
+            ir.append(f"define i8 @{symbol}() {{\nentry:\n{body}\n}}")
         native.append(f'extern unsigned char {symbol}(void); printf("{name} %u\\n", (unsigned){symbol}());')
         generated.append(f'println!("{name} {{}}", run("{symbol}", &[], 500).unwrap());')
     (work / "cases.ll").write_text("\n".join(ir) + "\n")

@@ -32,7 +32,7 @@ execution model needs. It is not a general replacement for the LLVM verifier.
   that requires separate multiply and add operations.
 - Supported operations cover integer arithmetic and shifts, bitwise operations,
   integer and pointer comparisons, integer extension and truncation, select,
-  phi, alloca, load, store, GEP, direct and local indirect calls, branches, switch and returns. The scalar
+  phi, alloca, load, store, GEP, direct and local indirect calls, branches, switch, indirectbr and returns. The scalar
   LLVM minimum, maximum, unsigned saturating addition and unsigned saturating
   subtraction intrinsics lower to binary ops. [Atomic operations](atomics.md)
   assume private single-thread guest memory. Nonvolatile memcpy, memmove and
@@ -51,7 +51,7 @@ execution model needs. It is not a general replacement for the LLVM verifier.
   graphs without incoming edges to entry. It tests reachable graphs for
   dominance and checks that disconnected graphs are rejected.
 - Calls require a definition in the same module, a supported intrinsic or a
-  matching external C absolute-value or allocation shim. Local definitions take
+  matching external [C library](libc.md), absolute-value or allocation shim. Local definitions take
   precedence over `abs` (i32), `labs` (i32 or i64) and `llabs` (i64). The shims
   trap on signed minimum. No system symbols are dynamically resolved.
   Scalar `llvm.abs`, `llvm.ctpop`, `llvm.ctlz`, `llvm.cttz`, `llvm.bswap` and
@@ -94,11 +94,81 @@ and AArch64 Linux and macOS. It rejects Windows LLP64 and 32-bit size
 arguments. This check is specific to these shims and is not an ABI classifier.
 Only direct, default C calling convention calls use the guest allocator.
 
+## Computed goto
+
+`blockaddress(@function, %label)` resolves after the whole module has
+been indexed. It represents a non-entry block with a guest code token.
+The high 32 bits contain 0xa0000000 plus the function index shifted left
+12 bits plus the original block index. The low 32 bits are zero. The
+function and block limits keep these IDs outside all installed data
+objects and callback IDs. These are module-relative values, not native
+addresses or unforgeable capabilities.
+
+`indirectbr` accepts up to 512 distinct non-entry destinations. The
+validator checks the original incoming edges before lowering to the same
+comparison chain used for switch. An unlisted destination, a token from
+another function or an empty destination list reaches a trap. A valid
+jump always lands in the current function. The extra comparison and
+trap blocks count toward the block and fuel budgets. PHI operands are
+reassigned to the comparison blocks that take the respective edges.
+
+[Label proofs](../proofs/labels.py) extract the packing expression and
+check the decoding, uniqueness and address-space separation properties.
+Changing the shift from 12 to 11 caused the decoding proof to fail.
+The native Clang comparison in [computed_goto.rs](../tests/computed_goto.rs)
+checks 256 inputs at each of -O0, -O1, -O2, -O3, -Os and -Oz against
+the interpreter and emitted Rust before and after optimization. The proof
+does not establish correctness of the whole control-flow rewrite.
+
+## Variadic calls
+
+For explicitly targeted x86_64 Linux LP64 modules, a direct C-convention
+call with an explicit variadic function type can resolve to a local
+definition. Fixed arguments are pointers or i1/i8/i16/i32/i64. Anonymous
+arguments are promoted i32, i64 or pointer values, with at most 256 total
+arguments and at most 255 fixed ones. Variadic definitions are callable
+only from guest code. The interpreter, generated Rust entry points, local
+indirect dispatch and C exports all omit them from public entry lookup.
+This does not resolve printf or forward calls to the host.
+
+The caller reserves one guest stack area, sized to the largest variadic
+call in the function and reused across loop iterations. Each recursive
+activation owns its own area. A hidden guest pointer follows the named
+arguments. Six eight-byte general-purpose slots occupy offsets 0 through
+47. The remaining register-save area is reserved through offset 175.
+Stack arguments start at offset 176 with an eight-byte stride. Only
+the anonymous values are materialized. A maximum-size area costs 2,176
+bytes plus one guest allocation. Lowered instructions count toward fuel,
+register and expansion limits.
+
+`llvm.va_start` initializes a 24-byte System V AMD64 cursor. Clang's
+explicit loads, comparisons and pointer arithmetic can then traverse it.
+`llvm.va_copy` copies the cursor, and `llvm.va_end` requires no guest
+cleanup. An explicit `va_arg` on a supported promoted type advances the
+GP offset until exhausted and then the overflow pointer. As with C, the
+guest must use a live cursor, read only supplied arguments and use the
+correct promoted types. The frontend does not infer these preconditions
+from Clang's lowered loads. Floating, aggregate, vector and nonstandard
+calling conventions are outside this ABI.
+
+[Variadic proofs](../proofs/variadic.py) extract the slot helper and check
+its offset, alignment and bounds. Additional arithmetic lemmas establish
+frame separation between slots and cursor progression at the GP boundary.
+The latter proofs model the expected arithmetic and check source anchors.
+They do not verify the entire lowering. [Tests](../tests/variadic.rs)
+exercise repeated calls, overflow, fixed stack parameters and unsupported
+shapes. The [Clang differential](../tests/computed_goto.rs) also exercises
+an unedited C translation unit using va_copy, pointers, 32-bit and 64-bit
+integers across the register boundary at all six optimization levels.
+
 ## Module globals
 
 The module can contain 1,024 private or internal global definitions totaling
 at most 1 MiB of decoded bytes. The budget includes `zeroinitializer` arrays.
-Supported array elements are i8, i16, i32 and i64, with little-endian storage.
+Supported array elements are i8, i16, i32, i64 and opaque pointers,
+with little-endian storage. Pointer arrays permit null, local function
+symbols and block addresses, including zero initialization. Other
+relocations and nested pointer arrays are outside this contract.
 Each initializer must match the declared length and element type exactly.
 
 ```llvm
@@ -276,7 +346,27 @@ budgets. See the [zlib experiment](library-gaps.md).
 `ptrtoint ptr ... to i64` and `inttoptr i64 ... to ptr` preserve the guest
 address bits. Identity bitcasts are supported for scalars including pointers.
 Use explicit pointer conversions when crossing between pointer and integer
-types. Other integer widths and address spaces are rejected.
+types. Pointer-to-integer conversions require the default space and i64.
+
+For x86-64 Linux LP64 a flat address-space-1 data pointer may cross
+to or from the default space using `addrspacecast`. This subset requires
+an explicit little-endian data layout. Spaces 0 and 1 must use ordinary
+integral 64-bit pointers, natural alignment and 64-bit indices, with the
+standard layout defaults when a pointer entry is absent. Special pointer
+flags, non-integral spaces, alternate program, global or stack defaults,
+narrow pointers and other cast destinations are rejected. This is a
+target-specific aliasing rule. Pointer width alone cannot establish it
+on GPUs or segmented targets.
+
+The two LLVM types remain distinct through SSA validation, calls, PHIs,
+selects, memory accesses and GEP. Assignment between them requires a cast.
+Only after validation does the cast lower to an identity bitcast on the
+guest allocation and byte offset. No new allocation or host address is
+created. The parser proof checks the accepted type pairs. Kani's
+`bitcasts_and_float_signs_preserve_payloads` covers the runtime identity
+operation. The target assumptions are checked against native Clang with
+a C address-space attribute and a read-modify-write through both aliases
+in [computed_goto.rs](../tests/computed_goto.rs).
 
 An allocation begins at offset zero. The high 32 bits identify its guest
 allocation and the low 32 bits hold the byte offset. Null encodes as zero.
@@ -305,7 +395,7 @@ The function IDs start at 0xb0000000 in the upper address word.
 They do not designate data allocations. Tokens are predictable and
 are not capabilities. The contract assumes a valid target and satisfied
 LLVM calling attributes. There is no support for foreign callbacks,
-varargs, loading a native address or dynamic symbol resolution.
+indirect variadic calls, loading a native address or dynamic symbol resolution.
 
 The generated tests compile a C function pointer selection with Clang
 at -O0, execute the same assembly natively and compare 512 results with
