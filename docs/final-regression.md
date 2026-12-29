@@ -35,7 +35,7 @@ year. The byte comparison harness passes two ranges inside one guest buffer.
 For the remaining rows set `MUSL_ATOI_DIR`, `ZLIB_DIR` and `LZ4_DIR` to
 the input directories described in [decimal parsing](atoi.md),
 [Adler-32](library-gaps.md) and [LZ4 extraction](lz4.md). LZ4 results
-cover only the two extracted functions. None of the checks demonstrate
+cover only the two extracted functions. Those six checks do not demonstrate
 a complete library translation or an end-to-end compression round trip.
 
 ## C++ scope
@@ -67,3 +67,12 @@ constructors, RTTI, C++ standard library dependencies or a general C or C++
 ABI. The [frontend limits](frontend.md) still apply to every input language.
 These checks cover specific routines and input ranges. They do not establish
 whole-library compatibility or verify all floating-point behavior.
+
+## Additional full-module and VM experiments
+
+A [separate scalar LZ4 run](lz4-roundtrip.md) compares a generated module
+containing all upstream functions plus two test entry points against
+native compressed bytes and checks all 57 decompressed outputs. It uses
+one specific set of scalar Clang flags. The [Lua shift test](compat-vm.md)
+checks 500,736 calls to one extracted VM helper across twelve configurations.
+The upstream workflow executes both scripts in addition to the table above.

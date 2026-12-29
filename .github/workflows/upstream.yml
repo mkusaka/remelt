@@ -36,3 +36,7 @@ jobs:
         run: bash scripts/compat-zlib.sh
       - name: Compare extracted LZ4 sizing functions with native LZ4
         run: bash scripts/compat-lz4.sh
+      - name: Compare complete scalar LZ4 compression and decompression
+        run: bash scripts/compat-lz4-roundtrip.sh --whole
+      - name: Compare Lua VM shifts
+        run: bash scripts/compat-vm.sh

@@ -2,6 +2,12 @@ name: Signed Linux candidate
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/candidate.yml
+      - scripts/package.py
+      - scripts/release-check.sh
 
 permissions:
   contents: read
@@ -39,6 +45,13 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: candidate/remelt.tar.gz
+      - name: Verify signed provenance against this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh attestation verify candidate/remelt.tar.gz --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/candidate.yml" \
+            --source-ref refs/heads/main --source-digest "$GITHUB_SHA"
       - name: Retain candidate files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

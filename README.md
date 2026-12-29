@@ -65,6 +65,9 @@ Use `remelt verify INPUT --opt -- FUNCTION ARG` for one concrete differential ch
 
 ## Design and evidence
 
+- [Full scalar LZ4 compression and decompression](docs/lz4-roundtrip.md)
+- [Lua VM shifts](docs/compat-vm.md)
+
 - [CLI and standalone crate generation](docs/cli.md)
 - [Upstream regression measurements](docs/final-regression.md)
 - [Proof manifest](docs/proofs.json)

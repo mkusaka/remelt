@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# Compare whole-module LZ4 compression and decompression with native C.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+revision=ebb370ca83af193212df4dcbadcc5d87bc0de2f0
+if [[ -n ${LZ4_DIR:-} ]]; then LZ4_DIR=$(realpath "$LZ4_DIR"); fi
+: "${CLANG:=clang}"
+for tool in "$CLANG" mold rustc cargo sha256sum; do
+    command -v "$tool" >/dev/null || { echo "Missing tool: $tool" >&2; exit 1; }
+done
+cargo build --offline --locked --quiet --bin remelt
+remelt=$(realpath "${CARGO_TARGET_DIR:-target}/debug/remelt")
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+cat > manifest <<'DIGEST'
+9396f7de527bc8435de9c7569fb7998e56545a84b4f3c2d808c0235c01774539  lz4.c
+26b82efc53d1570f3b54eef02e9c4764c1ad374ff03cac04e2ced5ea4d4c552f  lz4.h
+DIGEST
+while read -r _ file; do
+    if [[ -n ${LZ4_DIR:-} ]]; then
+        cp "$LZ4_DIR/$file" "$file"
+    else
+        curl -fsSL --retry 2 --max-time 60 \
+            "https://raw.githubusercontent.com/lz4/lz4/$revision/lib/$file" -o "$file"
+    fi
+done < manifest
+sha256sum --check --status manifest || { echo 'LZ4 digest mismatch' >&2; exit 1; }
+
+cat > oracle.c <<'C'
+#include <stdio.h>
+#include <string.h>
+#include "lz4.h"
+int main(void) {
+    const int sizes[] = {0,1,4,7,11,12,13,15,16,17,31,32,63,64,255,256,511,1024,4096};
+    char src[4096], packed[8192], dst[4096];
+    for (int mode=0; mode<3; ++mode) {
+        unsigned x = 43;
+        for (int i=0; i<4096; ++i) {
+            x = x * 1664525u + 1013904223u;
+            src[i] = (char)(mode==0 ? 42 : mode==1 ? i%19 : x>>24);
+        }
+        for (size_t j=0; j<sizeof sizes / sizeof *sizes; ++j) {
+            int n = sizes[j];
+            int m = LZ4_compress_default(src, packed, n, sizeof packed);
+            if (m<=0 || LZ4_decompress_safe(packed, dst, m, sizeof dst)!=n || memcmp(src,dst,n)) return 1;
+            printf("%d %d\n", n, m);
+            fwrite(src,1,n,stdout);
+            fwrite(packed,1,m,stdout);
+        }
+    }
+    return ferror(stdout);
+}
+C
+"$CLANG" -O2 -fuse-ld=mold oracle.c lz4.c -o native
+./native > answers
+"$CLANG" -Os -fno-vectorize -fno-slp-vectorize -S -emit-llvm lz4.c -o module.ll
+cat >> module.ll <<'IR'
+define i32 @compress_block(ptr %p, i32 %n) {
+  %src = getelementptr i8, ptr %p, i64 64
+  %dst = getelementptr i8, ptr %p, i64 4160
+  %r = call i32 @LZ4_compress_default(ptr %src, ptr %dst, i32 %n, i32 8192)
+  ret i32 %r
+}
+define i32 @decode_block(ptr %p, i32 %m) {
+  %src = getelementptr i8, ptr %p, i64 4160
+  %dst = getelementptr i8, ptr %p, i64 12352
+  %r = call i32 @LZ4_decompress_safe(ptr %src, ptr %dst, i32 %m, i32 4096)
+  ret i32 %r
+}
+IR
+"$remelt" check module.ll
+"$remelt" emit module.ll -o whole.rs
+case ${1:-} in
+    --whole) mv whole.rs generated.rs ;;
+    "")
+        "${LLVM_OPT:-opt}" -S -passes=internalize,globaldce \
+            -internalize-public-api-list=compress_block,decode_block module.ll -o reachable.ll
+        "$remelt" emit reachable.ll -o generated.rs
+        ;;
+    *) echo "Use --whole or no arguments" >&2; exit 2 ;;
+esac
+cat >> generated.rs <<'RS'
+fn main() {
+    use std::io::{BufRead, Read};
+    let mut input = std::io::BufReader::new(std::fs::File::open("answers").unwrap());
+    let mut count = 0;
+    loop {
+        let mut line = String::new();
+        if input.read_line(&mut line).unwrap()==0 {break}
+        let (n,m) = line.trim().split_once(' ').unwrap();
+        let n:usize = n.parse().unwrap();
+        let m:usize = m.parse().unwrap();
+        let mut src = vec![0;n];
+        let mut packed = vec![0;m];
+        input.read_exact(&mut src).unwrap();
+        input.read_exact(&mut packed).unwrap();
+        let mut data = vec![0xa5;16448];
+        data[64..64+n].copy_from_slice(&src);
+        let c = run_with_buffer("compress_block", &mut data, &[n as u64], 10_000_000);
+        assert_eq!(c, Ok(m as u64), "compression case {count}, {n} bytes");
+        assert_eq!(&data[4160..4160+m], &packed, "packed case {count}");
+        assert_eq!(&data[64..64+n], &src);
+        let d = run_with_buffer("decode_block", &mut data, &[m as u64], 10_000_000);
+        assert_eq!(d, Ok(n as u64), "decode case {count}, {n} bytes");
+        assert_eq!(&data[12352..12352+n], &src, "output case {count}");
+        count+=1;
+    }
+    assert_eq!(count,57);
+    println!("{count} native and generated LZ4 round trips matched");
+}
+RS
+rustc --edition=2024 -C link-arg=-fuse-ld=mold -Dwarnings generated.rs -o check
+./check

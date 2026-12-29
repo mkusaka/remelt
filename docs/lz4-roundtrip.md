@@ -1,0 +1,48 @@
+# LZ4 compression and decompression
+
+Run `bash scripts/compat-lz4-roundtrip.sh` with Clang 19, LLVM 19, mold and Rust on
+x86-64 Linux. Use Ohm locally and official Cargo in CI. To avoid a download,
+set `LZ4_DIR` to a directory containing the original `lz4.c` and `lz4.h`.
+The script checks SHA-256 digests for the same [LZ4 v1.10.0 sources](lz4.md)
+in either mode. All outputs stay in a temporary directory.
+
+The native oracle compiles the complete C file at -O2. It compresses each
+input with `LZ4_compress_default`, decompresses with `LZ4_decompress_safe` and
+checks the length and bytes before writing the fixture. The translated
+build uses -Os with `-fno-vectorize -fno-slp-vectorize`. Both vectorizers
+must stay off for this configuration. Two small IR entry points appended
+to the original module split the guest buffer into source, compressed and
+decoded regions. Remelt checks and emits the complete 56-function module.
+
+By default, the script then runs LLVM `opt` with `internalize,globaldce`
+to retain the two wrappers and their three reachable LZ4 functions.
+Set `LLVM_OPT=opt-19` for a versioned executable name. Pass `--whole` to compile
+the original emission instead. The script compiles the selected Rust
+source with warnings denied and runs it through
+`run_with_buffer` with a separate fuel budget for each call.
+
+The fixture combines 19 lengths from zero to 4,096 bytes with constant,
+periodic and deterministic pseudorandom data. The checks compare exact
+compressed lengths and bytes, verify the source was preserved, and compare
+decoded lengths and bytes against the input. This exercises two entry points
+and their dependencies. Streaming, dictionaries, malformed blocks, larger
+inputs and other target layouts require separate tests.
+
+## Local result
+
+On Linux x86-64 with Clang and LLVM 19.1.7, Ohm 1.100.0-18 and mold
+2.37.1, all 57 round trips matched in the compiled five-function version.
+A separate interpreter run on the full module matched the same 57 cases.
+The first attempt to compile the complete module as a single dispatcher
+was killed with exit status 137. After splitting dispatch into groups of
+32 basic blocks, all 56 functions compiled and the same 57 cases passed
+in generated Rust. The full Rust input including the test driver measured
+954,955 bytes. The measured source and fixture were byte-identical to the
+ones assembled for `--whole`.
+
+The full Rust compilation took 157.04 seconds on a busy host and reported
+568,256 KiB peak RSS via Python's `resource.getrusage(RUSAGE_CHILDREN)`
+around the rustc command. This single observation excludes C compilation,
+translation and execution. It does not set a performance threshold.
+This experiment does not cover the vector instructions produced by
+default Clang optimization.

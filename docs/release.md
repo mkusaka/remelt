@@ -70,8 +70,8 @@ signatures or checksums for a distributed release.
 
 ## Signed Linux candidates
 
-The manual [candidate workflow](../.github/workflows/candidate.yml) accepts
-the main branch only. It uses official Rust 1.100.1 and mold on Ubuntu 24.04.
+The [candidate workflow](../.github/workflows/candidate.yml) accepts
+the main branch only. It runs on manual dispatch or changes to its own workflow or packaging scripts. It uses official Rust 1.100.1 and mold on Ubuntu 24.04.
 After tests, two independent builds must match, including their tarballs.
 GitHub Actions signs build provenance for the exact inner tarball using
 OIDC. The workflow keeps the tarball and SHA256SUMS as a workflow artifact
