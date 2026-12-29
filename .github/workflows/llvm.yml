@@ -72,3 +72,4 @@ jobs:
           --test clang --test heap_clang --test buffer
           --test floating --test cli --test layout_properties
           --test computed_goto --test libc_calls --test variadic
+          --test counted_loops --test vectors --test zero_copy

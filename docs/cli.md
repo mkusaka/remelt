@@ -23,7 +23,10 @@ remelt emit examples/triangular.ll --emit c-abi -o generated-c
   can leave a partial directory. Inspect it before retrying with a new name.
 
 - `--emit c-abi -o DIR` creates a [Linux C ABI package](c-abi.md). Run
-  its Python builder for a checked scalar and buffer API and optional direct calls.
+  `python3 generated-c/build.py` for checked scalar and buffer calls.
+  Add `--sessions` for persistent checked scalar calls or `--native` for
+  direct scalar calls that abort the host on traps. Both options can be
+  combined. Choose a new directory before changing the build options.
 
 Use `--opt` to enable private slot promotion, unsigned narrowing and constant folding. To resolve
 direct calls across files, repeat `--link MODULE` in input order, for example
@@ -59,7 +62,7 @@ A mismatch exits with status 1 and reports `generated Rust differs from output`.
 Missing or unreadable files also fail with a diagnostic. The command never
 creates or replaces the target. Use a regular file in a trusted directory.
 The final path component cannot be a symbolic link. The option is exclusive
-with `-o` and `--emit crate`. To check only the Rust source in a generated
+with `-o`, `--emit crate` and `--emit c-abi`. To check only the Rust source in a generated
 crate, point it at `generated/src/lib.rs`.
 
 ## Concrete verification
@@ -75,3 +78,26 @@ checks the executable against that result. Success prints `5050`. Arguments
 and fuel follow `run`. A reference trap fails the command before compilation.
 Use trusted inputs and a trusted compiler. On Linux this command requires mold.
 It does not invoke a native LLVM oracle or prove correctness for other inputs.
+
+## Binary inputs and outputs
+
+```sh
+printf 'ABC' > input.bin
+remelt verify examples/byte.ll --buffer input.bin --buffer-out output.bin --opt -- exchange 90
+```
+
+The call prints 65 and creates a new file containing ZBC. Both run and
+verify accept a regular file up to 16 MiB as the first guest pointer.
+Supply remaining integer arguments explicitly, including any length.
+Globals and guest allocations share the memory budget with the buffer.
+Fuel pays for both transfers. Omitting the output flag discards the final
+bytes after checking them. The output file must be new, even if the input
+and intended output are identical. Unix creation mode is 0600 before the
+umask. A guest trap or verification failure creates no output. An I/O
+error while writing can leave a partial new file.
+
+Verification compares all bytes and the scalar return with the unoptimized
+interpreter. It stages the two byte arrays as data files in a private
+temporary directory and keeps paths and bytes out of the generated Rust.
+Use trusted inputs and a private temporary filesystem. As with scalar
+verification, the executable runs locally with the caller's privileges.

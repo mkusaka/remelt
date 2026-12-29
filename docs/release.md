@@ -3,7 +3,7 @@
 Run `bash scripts/release-check.sh` from a Linux checkout. Install the chosen
 Rust toolchain in advance and put its Cargo frontend on PATH. The script
 supports the Ohm toolchain locally and standard Cargo in CI. It also requires
-mold, a C linker driver that accepts `-fuse-ld=mold`, GNU binutils, Python 3
+mold, a C linker driver that accepts `-fuse-ld=mold`, GNU binutils, Python 3,
 GNU tar and coreutils.
 
 The check snapshots the package manifests and source tree once. It then builds
@@ -71,8 +71,14 @@ signatures or checksums for a distributed release.
 ## Signed Linux candidates
 
 The [candidate workflow](../.github/workflows/candidate.yml) accepts
-the main branch only. It runs on manual dispatch or changes to its own workflow or packaging scripts. It uses official Rust 1.100.1 and mold on Ubuntu 24.04.
+the main branch only. It runs on manual dispatch and selected main-branch
+changes including the workflow, packaging scripts, proof inventory and
+release evidence checker. It uses official Rust 1.100.1 and mold on Ubuntu 24.04.
 After tests, two independent builds must match, including their tarballs.
+The [external consumer](consumer-check.md) then checks the extracted
+CLI in an isolated temporary directory before signing. The tarball
+contains no precompiled guest code or C archive. C packages generated
+downstream depend on the consumer’s installed toolchain.
 GitHub Actions signs build provenance for the exact inner tarball using
 OIDC. The workflow keeps the tarball and SHA256SUMS as a workflow artifact
 for 14 days. It does not create a GitHub release or publish a crate.
@@ -103,3 +109,7 @@ GitHub artifact wrapper digest was
 Do not compare that digest to the inner tarball. Use the archive checks
 above for the signed subject. This candidate predates vector lowering
 and writable globals. It is not a signature for later commits.
+
+The [0.2.0 development snapshot](consumer-check.md#local-020-development-snapshot)
+also passed the external Rust and C checks locally. Historical results
+apply only to the named artifacts.

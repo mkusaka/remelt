@@ -93,3 +93,44 @@ fn strided_vector_phi_reduces_exactly() {
 RS
     RUSTFLAGS=--edition=2024 "$verifier" --output-format terse "$mode.rs"
 done
+
+cat > extrema.ll <<'IR'
+define i16 @extrema(i8 %x, i8 %y) {
+  %lo = insertelement <2 x i8> poison, i8 %x, i32 0
+  %v = insertelement <2 x i8> %lo, i8 %y, i32 1
+  %signed = sext <2 x i8> %v to <2 x i16>
+  %unsigned = zext <2 x i8> %v to <2 x i16>
+  %low = call <2 x i16> @llvm.smax.v2i16(<2 x i16> %signed, <2 x i16> <i16 -4, i16 -4>)
+  %high = call <2 x i16> @llvm.umin.v2i16(<2 x i16> %unsigned, <2 x i16> <i16 199, i16 199>)
+  %small = trunc <2 x i16> %low to <2 x i8>
+  %a = call i8 @llvm.vector.reduce.smin.v2i8(<2 x i8> %small)
+  %b = call i16 @llvm.vector.reduce.umax.v2i16(<2 x i16> %high)
+  %bits = zext i8 %a to i16
+  %top = shl i16 %bits, 8
+  %result = or i16 %top, %b
+  ret i16 %result
+}
+declare <2 x i16> @llvm.smax.v2i16(<2 x i16>, <2 x i16>)
+declare <2 x i16> @llvm.umin.v2i16(<2 x i16>, <2 x i16>)
+declare i8 @llvm.vector.reduce.smin.v2i8(<2 x i8>)
+declare i16 @llvm.vector.reduce.umax.v2i16(<2 x i16>)
+IR
+"$compiler" emit extrema.ll -o extrema_plain.rs
+"$compiler" emit extrema.ll --opt -o extrema_optimized.rs
+for mode in extrema_plain extrema_optimized; do
+    cat >> "$mode.rs" <<'RS'
+
+#[kani::proof]
+#[kani::unwind(16)]
+fn vector_casts_preserve_integer_extrema() {
+    let x: u8 = kani::any();
+    let y: u8 = kani::any();
+    let expected = u16::from_le_bytes([
+        x.max(y).min(199),
+        (x as i8).min(y as i8).max(-4) as u8,
+    ]);
+    assert_eq!(entry_0(&[x.into(),y.into()],100),Ok(expected.into()));
+}
+RS
+    RUSTFLAGS=--edition=2024 "$verifier" --output-format terse "$mode.rs"
+done

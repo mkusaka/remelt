@@ -430,3 +430,128 @@ fn main(){
         }
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn clang_array_kernels_match_entire_buffers() {
+    let build = Build::new("kernels");
+    let mut c = String::new();
+    let mut driver = String::from("#include <stdio.h>\n");
+    let cases = [
+        ("peak", "unsigned", "if (p[i]>x) x=p[i]"),
+        ("floor_value", "unsigned", "if (p[i]<x) x=p[i]"),
+        ("highest", "int", "if ((int)p[i]>(int)x) x=(unsigned)p[i]"),
+        ("lowest", "int", "if ((int)p[i]<(int)x) x=(unsigned)p[i]"),
+        ("energy", "unsigned char", "x+=p[i]*p[i]"),
+        ("intensity", "unsigned char", "x+=p[i]"),
+        ("integrate", "signed char", "x+=(unsigned)p[i]"),
+        ("dot", "unsigned", "x+=p[i]*p[i+n]"),
+        ("blend", "unsigned", "p[i]=p[i]*3+x"),
+    ];
+    for (op, ty, body) in cases {
+        let prototype = format!("unsigned {op}({ty} *p,unsigned n,unsigned x)");
+        c.push_str(&format!(
+            "{prototype} {{ for(unsigned i=0;i<n;++i) {{ {body}; }} return x; }}\n"
+        ));
+        driver.push_str(&format!("{prototype};\n"));
+    }
+    driver.push_str("int main(void){unsigned x[130],r;\n");
+    for (op, ty, _) in cases {
+        driver.push_str(&format!(
+            r#"
+        for(unsigned n=0;n<=65;++n){{
+            for(unsigned i=0;i<130;++i) x[i]=i*2654435761u+0x8956a31eu;
+            r={op}(({ty}*)x,n,0x13579bdfu);
+            fwrite(&r,sizeof r,1,stdout);
+            fwrite(x,sizeof x,1,stdout);
+        }}
+"#
+        ));
+    }
+    driver.push_str("}\n");
+    fs::write(build.0.join("kernels.c"), c).unwrap();
+    fs::write(build.0.join("driver.c"), driver).unwrap();
+    let clang = env::var_os("CLANG").unwrap_or_else(|| "clang".into());
+    for level in ["-O2", "-O3"] {
+        build.run(Command::new(&clang).args([
+            level,
+            "-S",
+            "-emit-llvm",
+            "kernels.c",
+            "-o",
+            "kernels.ll",
+        ]));
+        build.run(Command::new(&clang).args([
+            level,
+            "-fuse-ld=mold",
+            "kernels.ll",
+            "driver.c",
+            "-o",
+            "native",
+        ]));
+        let expected = build.run(&mut Command::new(build.0.join("native")));
+        assert_eq!(expected.len(), cases.len() * 66 * 524);
+        let mut module = parse(&fs::read_to_string(build.0.join("kernels.ll")).unwrap()).unwrap();
+        for optimize in [false, true] {
+            if optimize {
+                remelt::opt::fold(&mut module);
+                remelt::opt::promote(&mut module);
+                remelt::opt::narrow_unsigned(&mut module);
+            }
+            let mut code = generate(&module).unwrap();
+            let names = cases.map(|row| row.0);
+            let input: Vec<_> = (0..130u32)
+                .flat_map(|i| {
+                    i.wrapping_mul(2654435761)
+                        .wrapping_add(0x8956a31e)
+                        .to_le_bytes()
+                })
+                .collect();
+            let mut oracle = expected.chunks(524);
+            for op in names {
+                for n in 0..=65 {
+                    let mut data = input.clone();
+                    let result = remelt::interpreter::run_with_buffer(
+                        &module,
+                        op,
+                        &mut data,
+                        &[n, 0x13579bdf],
+                        100000,
+                    )
+                    .unwrap();
+                    let row = oracle.next().unwrap();
+                    assert_eq!(
+                        (result as u32).to_le_bytes(),
+                        row[..4],
+                        "{op} n={n} {level}"
+                    );
+                    assert_eq!(data, &row[4..], "{op} n={n} {level}");
+                }
+            }
+            code.push_str(&format!("const NAMES:[&str;9]={names:?};\n"));
+            code.push_str(r#"
+fn main(){
+    use std::io::Write;
+    let input:Vec<_>=(0..130u32).flat_map(|i|i.wrapping_mul(2654435761).wrapping_add(0x8956a31e).to_le_bytes()).collect();
+    let mut out=std::io::stdout().lock();
+    for op in NAMES {
+        for n in 0..=65 {
+            let mut data=input.clone();
+            let result=run_with_buffer(op,&mut data,&[n,0x13579bdf],100000).unwrap();
+            out.write_all(&(result as u32).to_le_bytes()).unwrap();
+            out.write_all(&data).unwrap();
+        }
+    }
+    let mut data=input.clone();
+    assert_eq!(run_with_buffer("blend",&mut data,&[131,0],100000),Err("out of bounds".into()));
+    assert_eq!(input,data);
+}
+"#);
+            let actual = build.rust(&code);
+            assert_eq!(actual.len(), expected.len());
+            for (i, (a, b)) in actual.chunks(524).zip(expected.chunks(524)).enumerate() {
+                assert_eq!(a, b, "{} n={} {level}", names[i / 66], i % 66);
+            }
+        }
+    }
+}

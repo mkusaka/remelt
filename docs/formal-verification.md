@@ -30,6 +30,7 @@ bash scripts/prove-instance.sh
 bash scripts/prove-byte.sh
 bash scripts/prove-c-pair.sh
 bash scripts/prove-fields.sh
+bash scripts/prove-scalar-buffer.sh
 bash scripts/prove-c-buffer.sh
 bash scripts/prove-commit.sh
 bash scripts/prove-interpreter.sh
@@ -44,7 +45,7 @@ A matching digest alone proves no property.
 The [result checker](../scripts/check-proof-results.py) also compares
 the per-unit Verus counts and the names and totals from Kani logs to
 the inventory. This revision expects 212 obligations in 28 units and
-41 Kani harnesses in 43 executions, since both lane proofs run in both
+43 Kani harnesses in 46 executions, since three lane proofs run in both
 emission modes. CI requires successful exits and matching logs.
 The parser depends on the pinned tool versions. Review changes to
 summary formats before accepting new evidence.

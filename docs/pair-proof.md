@@ -45,3 +45,21 @@ optimization passes.
 With Clang 19.1.7, Ohm 1.100.0-18 and mold 2.37.1 on x86-64 Linux,
 all 1,048,576 comparisons passed. Kani 0.69.0 reported zero failures
 among 534 checks for `pair_clang_translation`, with 12 unreachable.
+
+## Additional dispatcher experiment
+
+A separate local experiment attempted to model-check the full -O0
+if/else dispatch, including three unpromoted allocations and their
+deallocation. Unwind 4 was insufficient for the name comparison in
+memcmp. CBMC exhausted local memory at bounds 5 and 8. Neither experiment
+is counted as a successful symbolic check. The checked-in script compares
+this path exhaustively at fixed fuel under native execution and both
+Remelt engines. Its Kani harness covers the three scalar translations
+identified above.
+
+Run `bash scripts/experiment-pair.sh` on a larger runner for the optional
+unwind-5 check. It extracts the exact C source from the regular script,
+builds the explicit branch at -O0 and requires three guest byte slots.
+The script invokes Kani on the complete plain module with no replacement
+runtime, stubs or disabled checks. It verifies the harness name and
+success summary independently of the ordinary proof inventory.

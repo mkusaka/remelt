@@ -103,6 +103,11 @@ pub fn promote(module: &mut Module) -> usize {
                     let Some(loc) = slots[p] else {
                         continue 'function;
                     };
+                    // A direct store must still initialize the entire scalar slot.
+                    // Only explicit field addresses admit narrower writes.
+                    if p == loc.root && w.div_ceil(8) as usize != loc.size {
+                        continue 'function;
+                    }
                     let Some(window) = loc.window(w) else {
                         continue 'function;
                     };

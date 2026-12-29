@@ -17,7 +17,7 @@ See the [e85560d review](candidate-e85560d.md) for scoped results.
 | M7 | [jsmn suite](jsmn.md), [scalar and buffer checks](final-regression.md), [zlib Adler](library-gaps.md), [musl atoi](atoi.md) and [LZ4 round trips](lz4-roundtrip.md) and [stack VM](compat-stack-vm.md), [Lua VM shifts](compat-vm.md) | See [six optimization levels](optimization-levels.md). No whole-library guarantee |
 | M8 | [Property, fuzz, mutation and coverage evidence](ci.md) | [Local line and branch measurement](candidate-coverage.md) has incomplete match-arm coverage |
 | M9 | [Kani, Verus, Z3 and translation checks](formal-verification.md) | Conditional trace refinement. Universal compiler correspondence remains open |
-| M10 | [Explicit trust boundary, Docker compiler and interpreter limits](../SECURITY.md) | Trusted programs only. Independent audit and isolation of the generated C package build remain open |
+| M10 | [Explicit trust boundary, Docker compiler and interpreter limits](../SECURITY.md) | Trusted programs only. Container verification includes C builds. Independent audit remains open |
 | M11 | Unsigned range simplification, constant folding, [constant-offset field and slot promotion](promotion-proof.md) | The [Verus model](promotion-proof.md) assumes private storage and sufficient allocation budget. General aliases remain excluded |
 | M12 | [Fixed-arity entry points](../tests/generated.rs) for scalar, acyclic and bounded-size loop fast paths | [Measured call overhead](entry-inlining.md). No native SIMD guarantee |
 | M13 | [Translation and compiler costs](performance.md), [performance recheck](recheck.md) | [Verified source reuse](build-reuse.md) and [stack VM profile](stack-vm-performance.md) cover one build pattern |

@@ -18,14 +18,16 @@ IR directly bypasses validation.
   first guest argument is the virtual buffer address. A failed call does
   not commit guest writes to the host slice.
 - `entry_N` and `NAME_N` are optional generated specializations. They are
-  stable only within the generated artifact. Regenerate consumers together
+  stable only within the generated artifact. The same restriction applies
+  to read-only buffer entries `buffer_N` and `BUFFER_NAME_N`. Regenerate consumers together
   with their module. Function order, code layout, diagnostic wording,
   internal register IDs and exact fuel required can change across versions.
 - Free functions have fresh state. [Instance](instances.md) preserves guest memory. No host pointer,
-  threading or process isolation guarantee is implied.
+  shared guest memory or process isolation guarantee is implied.
 - The optional [Linux C ABI package](c-abi.md) exports checked scalar
-  and buffer calls and, on request, direct scalar calls that abort on traps. Its
-  generated C header defines the contract. Native object compatibility
+  and buffer calls. Its optional session API retains state across successful
+  scalar calls. Its optional direct scalar calls abort on traps. The
+  generated C headers define the contract. Native object compatibility
   with arbitrary original C declarations is outside this guarantee.
 
 ## Changes and release evidence

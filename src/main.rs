@@ -15,7 +15,7 @@ use std::{
     process::{Command, ExitCode, Stdio},
 };
 
-const HELP:&str="remelt [check|run|verify|emit] INPUT.ll|INPUT.bc [--link MODULE]... [--emit rust|crate|c-abi] [-o OUTPUT | --check-output FILE] [--opt] [--fuel N] [-- FUNCTION [U64 ...]]
+const HELP:&str="remelt [check|run|verify|emit] INPUT.ll|INPUT.bc [--link MODULE]... [--emit rust|crate|c-abi] [-o OUTPUT | --check-output FILE] [--opt] [--fuel N] [--buffer FILE [--buffer-out NEW_FILE]] [-- FUNCTION [U64 ...]]
 Default command: emit. Generated Rust goes to stdout by default. Use -o to create a new file.
 Use --check-output FILE to compare generated Rust without writing.
 Crate and C ABI output require -o followed by a new directory name.
@@ -77,11 +77,46 @@ publish = false
 [workspace]
 "#;
 
-fn write_new(path: &Path, text: &str) -> Result<(), String> {
+fn write_new(path: &Path, text: impl AsRef<[u8]>) -> Result<(), String> {
     let mut file =
         File::create_new(path).map_err(|_| "cannot create output (choose a new file)")?;
-    file.write_all(text.as_bytes())
+    file.write_all(text.as_ref())
         .map_err(|_| "cannot write output".into())
+}
+
+fn write_buffer(path: &Path, data: &[u8]) -> Result<(), String> {
+    let mut options = File::options();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
+        .open(path)
+        .map_err(|_| "cannot create buffer output (choose a new file)")?
+        .write_all(data)
+        .map_err(|_| "cannot write buffer output".into())
+}
+
+fn read_buffer(path: &str) -> Result<Vec<u8>, String> {
+    const MAX_BYTES: u64 = 16 * 1024 * 1024;
+    let file = File::open(path).map_err(|_| "cannot open buffer")?;
+    let info = file.metadata().map_err(|_| "cannot inspect buffer")?;
+    if !info.is_file() {
+        return Err("expected regular buffer file".into());
+    }
+    if info.len() > MAX_BYTES {
+        return Err("buffer too large".into());
+    }
+    let mut bytes = Vec::with_capacity(info.len() as usize);
+    file.take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "cannot read buffer")?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("buffer too large".into());
+    }
+    Ok(bytes)
 }
 
 fn check_output(path: &Path, source: &str) -> Result<(), String> {
@@ -144,6 +179,8 @@ fn cli() -> Result<(), String> {
     let mut output = None;
     let mut compare = false;
     let mut output_format = None;
+    let mut buffer = None;
+    let mut buffer_out = None;
     let mut optimize = false;
     let mut fuel = 1_000_000;
     while let Some(flag) = args.next() {
@@ -163,6 +200,12 @@ fn cli() -> Result<(), String> {
             }
             "--link" => paths.push(args.next().ok_or(HELP)?),
             "--opt" => optimize = true,
+            "--buffer" if matches!(mode, "run" | "verify") && buffer.is_none() => {
+                buffer = Some(args.next().ok_or(HELP)?);
+            }
+            "--buffer-out" if matches!(mode, "run" | "verify") && buffer_out.is_none() => {
+                buffer_out = Some(args.next().ok_or(HELP)?);
+            }
             "--fuel" if matches!(mode, "run" | "verify") => {
                 fuel = args
                     .next()
@@ -177,6 +220,9 @@ fn cli() -> Result<(), String> {
     let output_format = output_format.unwrap_or("rust");
     if output_format != "rust" && (output.is_none() || compare) {
         return Err(format!("--emit {output_format} requires -o DIR"));
+    }
+    if buffer.is_none() && buffer_out.is_some() {
+        return Err("--buffer-out requires --buffer".into());
     }
     let ir = linked(&paths)?;
     let mut module = parser::parse(&ir)?;
@@ -195,14 +241,33 @@ fn cli() -> Result<(), String> {
                         .map_err(|_| "expected unsigned argument bits")
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            let expected = interpreter::run(&module, &name, &values, fuel)?;
+            let mut bytes = buffer.as_deref().map(read_buffer).transpose()?;
+            let initial = if mode == "verify" {
+                bytes.clone()
+            } else {
+                None
+            };
+            let expected = match &mut bytes {
+                Some(data) => interpreter::run_with_buffer(&module, &name, data, &values, fuel)?,
+                None => interpreter::run(&module, &name, &values, fuel)?,
+            };
             if mode == "verify" {
                 if optimize {
                     opt::promote(&mut module);
                     opt::narrow_unsigned(&mut module);
                     opt::fold(&mut module);
                 }
-                verify::check(&module, &name, &values, fuel, expected)?;
+                verify::check(
+                    &module,
+                    &name,
+                    &values,
+                    fuel,
+                    expected,
+                    initial.as_deref().zip(bytes.as_deref()),
+                )?;
+            }
+            if let (Some(path), Some(data)) = (buffer_out, bytes) {
+                write_buffer(Path::new(&path), &data)?;
             }
             println!("{expected}");
         }

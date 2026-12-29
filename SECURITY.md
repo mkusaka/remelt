@@ -8,7 +8,8 @@ machine with credentials or privileged filesystem access. Use a trusted PATH.
 
 The `verify` command invokes rustc and runs an executable in a temporary directory. It requires trusted input and a trusted compiler.
 
-The CLI accepts at most 8 MiB per input and at most 8 MiB of decoded assembly.
+The CLI accepts up to 128 input modules with a combined limit of 8 MiB
+and at most 8 MiB of decoded assembly.
 The emitter caps source at 32 MiB. The runtime limits live guest data to
 16 MiB, live allocations to 65,536 and call depth to 64. Initialization
 tracking, registers, metadata, generated source, subprocesses and the host
@@ -29,6 +30,24 @@ Debug paths and raw module metadata are omitted. Review generated code and
 diagnostics before publishing. Never put secrets in fixtures or issue reports.
 Please report security concerns privately to the maintainer using a minimal,
 sanitized reproducer.
+
+## Generated libraries and C consumers
+
+Ordinary calls use fresh state. Explicit instances retain guest globals
+and heap across calls. Do not reuse an instance across trust boundaries.
+A guest trap closes it. Release the session token even after a trap.
+Session and staging handles are thread-local identifiers, not secrets.
+Each thread may retain one session and a separate 16 MiB staging buffer
+in addition to active calls and runtime overhead. Bound host thread counts
+and total process memory independently.
+
+The generated C package requires trusted Rust, Python and binutils tools.
+Keep the package directory and build inputs under trusted control.
+Host arrays passed to the C copy helpers must be accessible for their
+declared lengths. Staging checks cannot validate a native pointer or
+its extent. The checked calls report guest errors. Direct calls built
+with `--native` abort the host process on any guest error. No in-process
+API contains host allocation failures or process termination.
 
 ## Direct child deadlines
 
@@ -89,6 +108,7 @@ bash scripts/container-compile.sh check module.ll
 bash scripts/container-compile.sh emit module.c > generated.rs
 bash scripts/container-compile.sh run module.bc main
 bash scripts/container-compile.sh verify examples/triangular.ll triangular 100
+bash scripts/container-compile.sh verify-c examples/triangular.ll triangular 100
 ```
 
 The launcher accepts one regular file up to 8 MiB. C input is compiled at
@@ -97,6 +117,16 @@ and checks optimized generated Rust with rustc and mold inside the same
 container. Treat all output, including diagnostics and emitted code, as
 untrusted. A successful concrete comparison applies to the supplied
 arguments. Review generated artifacts before storing or running them.
+
+The `verify-c` mode also needs Python 3, GNU binutils and the C toolchain.
+It accepts one eligible scalar export with integer arguments and an
+integer or void result. The generated package builder, archive linker
+and C application all run in the container. The harness compares one
+unoptimized interpreter result with the checked, fresh-session and direct
+optimized calls. It prints only a matching unsigned integer, or zero for
+void. Errors, including any trap, fail the check. No archive or consumer
+executable is copied back. The trusted helper is installed in the temporary
+image. It needs no additional host bind mount.
 
 The container has no network connection to the host or other services.
 It runs as an unprivileged numeric user with no capabilities, a read-only
@@ -108,3 +138,12 @@ daemon, compiler toolchain and filesystem configuration remain trusted.
 Use a dedicated disposable worker for untrusted workloads. The smaller
 interpreter-only image reduces the visible toolchain surface when
 compilation is unnecessary. Neither path has an independent isolation audit.
+
+The Linux isolation workflow exercises both Docker launchers. It checks
+the interpreter result and rejection cases, verifies C and bitcode input,
+and compiles emitted Rust with unsafe code forbidden. That last compile
+runs on the CI host with a fixed trusted fixture. The separate
+`verify-c` checks exercise C source and bitcode and reject missing
+functions, excess arguments and oversized integer inputs. The launchers
+do not cover linked modules, arbitrary C consumers or custom build scripts. The client deadline applies to `docker run`.
+Image preparation, snapshot creation and cleanup occur outside it.

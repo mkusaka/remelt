@@ -36,6 +36,26 @@ For multiple translation units, supply `--link` before generating one
 package. Use one package per final executable, since packages share
 a header guard, runtime and exported name convention.
 
+## Compare one call inside Docker
+
+With the [Linux container launcher](../SECURITY.md#compilation-and-differential-execution-in-a-container)
+and a release CLI available, run
+
+```sh
+bash scripts/container-compile.sh verify-c examples/triangular.ll triangular 100
+```
+
+The [comparison helper](../scripts/verify-c-call.py) validates the
+selected declaration against the generated header. It accepts integer
+arguments as decimal u64 values and requires an integer or void result.
+It checks the unoptimized interpreter against all three C scalar entry
+points, each starting with fresh guest state. The expected output above
+is `5050`. A void result prints `0`. Traps or mismatches fail the command.
+The temporary archive, C application and executable remain inside the
+container. This check does not exercise persistent state across calls,
+buffer calls, floating-point signatures or arbitrary C applications.
+See the [external consumer](consumer-check.md) for state and buffer checks.
+
 ## Stateful checked scalar calls
 
 Build a fresh package with `python3 generated/build.py --sessions` and

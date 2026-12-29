@@ -9,9 +9,9 @@ loop.
 
 ## Eligibility
 
-The block must have at most 32 lowered instructions, including a PHI
-whose backedge input adds or subtracts one from that same PHI. The
-step may use a literal minus one. The comparison immediately before
+The block must have at most 64 lowered instructions, including a PHI
+whose backedge input adds or subtracts a power of two from that same PHI.
+The step may also use a negated literal. The comparison immediately before
 the terminator must exit on equality of the counter and an invariant
 value. Either operand order and either observation point (before or
 after the step) work. The comparison may be expressed as a non-equality
@@ -26,11 +26,18 @@ backend on validated inputs without module globals.
 
 ## Counting, fuel and PHIs
 
-For width w, let m = 2^w, x be the entry PHI, and z the fixed limit.
+For a unit step and width w, let m = 2^w, x be the entry PHI, and z the fixed limit.
 The number of taken backedges is the least nonnegative residue modulo m
 of z - x for increments, or x - z for decrements. Subtract one before
 taking the residue if the branch compares the stepped value. Both
 subtractions use wrapping u64 operations and the final width mask.
+
+For a step of 2^k, the low k bits remain unchanged through wraparound.
+If these differ between the initial value and the bound, equality is
+impossible. The loop consumes all affordable visits and traps, leaving
+fuel modulo C. Otherwise shift both operands right by k and apply the
+unit-step formula at width w-k. A pre-increment or post-increment
+observation still differs by exactly one step in this smaller ring.
 
 If B is the number of taken backedges and C the positive block cost,
 the loop needs B + 1 visits. This can be 2^64. Before forming that sum
@@ -42,16 +49,17 @@ No writes or traps can precede that failure within the block.
 On each taken backedge the backend stages all PHI values before writing
 any destinations. The last visit is emitted separately without a PHI
 update, so the exit edge reads the original last-iteration registers.
-This duplicates the block's computation once. The 32-instruction cutoff
+This duplicates the block's computation once. The 64-instruction cutoff
 bounds source growth.
 
 ## Verification
 
 Run `verus proofs/counted.rs` with the pinned verifier. The [model](../proofs/counted.rs)
-verified 10 obligations with zero errors. It proves the first equality
+verified 14 obligations with zero errors. It proves the first equality
 visit for every modulus greater than one, both step directions and both
 observation points, as well as the fuel guard, arithmetic bounds and
-failure residue. It uses mathematical indices, normalized endpoints,
+failure residue. The scaled model also proves preservation of the low
+residue and equivalence to the quotient counter. It uses mathematical indices, normalized endpoints,
 a constant limit and a positive constant cost. The recognizer, the
 correspondence of Rust masks to integer residues and preservation of
 arbitrary block bodies are separate obligations.
@@ -59,7 +67,9 @@ arbitrary block bodies are separate obligations.
 Run `cargo test --locked --test counted_loops` with the local Ohm
 frontend or CI Cargo. [The tests](../tests/counted_loops.rs) check
 28,160 combinations of step encoding, observation point, i3 endpoints
-and fuel with simultaneous PHI swaps. They also cover a 2^64-visit
+and fuel with simultaneous PHI swaps. They also check 92,160 strided
+i4 cases, including mismatched low bits, pre/post observations, positive
+and negative encodings and the half-modulus step. They cover a 2^64-visit
 rejection, a changing bound, a possible division trap and an unmodified
 Clang reduction against native execution, interpretation and both
 emissions.
@@ -92,4 +102,27 @@ The ordinary ranges overlap substantially on the shared host. They
 do not establish a consistent speedup over native code. For insufficient
 fuel, work no longer scales with the budget on this path. Source size
 increased from 2,700 to 2,986 bytes for the reduction. Larger loop
-bodies, pointer accesses and non-unit strides need separate measurements.
+bodies, pointer accesses and additional strides need separate measurements.
+
+
+## Default Clang vectorization
+
+Run `CLANG_LEVEL=2 bash scripts/bench-counted.sh` and repeat with 3.
+Clang 19.1.7 emitted identical LLVM for this reduction at both levels.
+The previous parser rejected a mixed poison vector literal before it
+could read the loop PHIs. The [vector extension](vectors.md) resolves
+these operands and the XOR reduction. The resulting main loop contains
+40 scalar instructions and steps by eight. Its cleanup loop steps by
+one. A baseline CLI with the vector extension but only unit-step
+counting executed the same input in the ordinary dispatch loop.
+
+| Clang level | Native | Unit-step baseline | Strided | Exhaustion baseline | Exhaustion strided |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| -O2 | 26.784 | 67.396 | 22.701 | 302.440 | 3.646 |
+| -O3 | 20.023 | 91.521 | 42.500 | 386.475 | 4.408 |
+
+Values are median process CPU milliseconds over nine runs with the same
+drivers and checksum as above. The two levels also serve as a noise
+check. The elapsed work of rejecting unreachable or over-budget loops
+does not scale with the supplied budget. The normal timings remain
+sensitive to shared-host load and compiler decisions.

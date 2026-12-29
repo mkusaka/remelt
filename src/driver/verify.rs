@@ -40,14 +40,36 @@ pub fn check(
     args: &[u64],
     fuel: u64,
     expected: u64,
+    buffer: Option<(&[u8], &[u8])>,
 ) -> Result<(), String> {
-    if interpreter::run(module, name, args, fuel)? != expected {
-        return Err("optimizer and baseline results differ".into());
-    }
     let mut program = codegen::generate(module)?;
-    // The name must already designate a function in the validated module.
-    writeln!(program, "fn main() {{ if run({name:?}, &{args:?}, {fuel}) != Ok({expected}) {{ std::process::exit(1) }} }}").unwrap();
     let dir = workspace()?;
+    // Keep binary data and user paths out of generated source. The probe
+    // runs with its private directory as cwd and receives no environment.
+    if let Some((original, output)) = buffer {
+        let mut actual = original.to_vec();
+        if interpreter::run_with_buffer(module, name, &mut actual, args, fuel)? != expected
+            || actual != output
+        {
+            return Err("optimizer and baseline results differ".into());
+        }
+        super::write_new(&dir.0.join("input.bin"), original)?;
+        super::write_new(&dir.0.join("output.bin"), output)?;
+        writeln!(
+            program,
+            r#"fn main() {{
+            let mut data = std::fs::read("input.bin").unwrap();
+            if run_with_buffer({name:?}, &mut data, &{args:?}, {fuel}) != Ok({expected})
+                || data != std::fs::read("output.bin").unwrap() {{ std::process::exit(1); }}
+        }}"#
+        )
+        .unwrap();
+    } else {
+        if interpreter::run(module, name, args, fuel)? != expected {
+            return Err("optimizer and baseline results differ".into());
+        }
+        writeln!(program, "fn main() {{ if run({name:?}, &{args:?}, {fuel}) != Ok({expected}) {{ std::process::exit(1) }} }}").unwrap();
+    }
     let exe = dir.0.join(format!("probe{}", env::consts::EXE_SUFFIX));
     super::write_new(&dir.0.join("probe.rs"), &program)?;
     let mut cmd = Command::new("rustc");

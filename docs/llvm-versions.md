@@ -1,7 +1,7 @@
 # Clang and LLVM version matrix
 
 Dispatch [LLVM version matrix](../.github/workflows/llvm.yml) or inspect its
-weekly run on Wednesday at 04:31 UTC. Main pushes touching the workflow
+weekly run on Wednesday at 04:31 UTC. Main pushes touching the workflow, proof inventory
 or release evidence checker also run this matrix. Each Ubuntu 24.04 x86-64
 job installs the matching major versions from the Ubuntu archive, with
 mold and official Rust 1.100.1. No external apt repository is added.
@@ -34,12 +34,20 @@ export RUSTFLAGS="-C link-arg=-fuse-ld=mold"
 export CLANG="$(command -v clang)"
 cargo test --locked --offline \
   --test clang --test heap_clang --test buffer \
-  --test floating --test cli --test layout_properties
+  --test floating --test cli --test layout_properties \
+  --test computed_goto --test libc_calls --test variadic \
+  --test counted_loops --test vectors --test zero_copy
 ```
 
 The tests exercise native integer, floating-point and heap comparisons,
 transactional byte buffers, nested C record layouts, bitcode round trips,
-module linking and offline compilation of a generated library. This suite
+module linking and offline compilation of a generated library.
+The expanded suite also exercises local computed branches, libc
+shims, variadic calls, fixed vectors, counted scalar loops and the
+[cross-crate immutable load gate](../tests/zero_copy.rs). The
+[vector tests](vectors.md) compile ordinary array loops at both
+`-O2` and `-O3` with the default vectorizer. Native, interpreted and
+generated results must agree on the emitted IR from each compiler. This suite
 does not cover every LLVM instruction, guarantee cross-version bitcode
 compatibility or test linking bitcode from different compiler releases.
 
@@ -47,4 +55,7 @@ The initial local x86-64 Linux run passed all 12 tests across these six
 targets using Ohm 1.100.0-18, Debian Clang and LLVM 19.1.7 and mold 2.37.1.
 The matching-tool checks also passed against that installation. Local
 results for 18 and 20 remain unconfirmed. The hosted results above apply
-to commit 4f90cd3 and use official Cargo on Ubuntu.
+to commit 4f90cd3 and use official Cargo on Ubuntu. Those 12-test
+results predate the vector-loop and immutable-load checks. Consult the
+workflow run for the target commit before relying on the expanded suite
+for any particular compiler version.

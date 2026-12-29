@@ -53,6 +53,12 @@ declare <4 x i16> @llvm.usub.sat.v4i16(<4 x i16>, <4 x i16>)
 fn reject_unvalidated_vector_operations() {
     for body in [
         "%v = load <17 x i8>, ptr %p",
+        "%v = zext <2 x i8> zeroinitializer to <3 x i16>",
+        "%v = sext <2 x i16> zeroinitializer to <2 x i8>",
+        "%v = trunc <2 x i16> zeroinitializer to <2 x i16>",
+        "%v = trunc <2 x i8> zeroinitializer to <2 x i32>",
+        "%v = sext <2 x i16> <i16 0, i16 poison> to <2 x i32>",
+        "%v = call <2 x i16> @llvm.smin.v2i8(<2 x i16> zeroinitializer, <2 x i16> zeroinitializer)",
         "%v = load <vscale x 4 x i16>, ptr %p",
         "%v = load <0 x i8>, ptr %p",
         "%v = load <8 x i1>, ptr %p",
@@ -81,7 +87,7 @@ fn integer_reductions_and_splats() {
         ("add", values.into_iter().fold(0u8, u8::wrapping_add)),
         ("mul", values.into_iter().fold(1u8, u8::wrapping_mul)),
         ("or", 250 | 3 | 12 | 30),
-        ("and", 250 & 3 & 12 & 30),
+        ("and", values.into_iter().fold(u8::MAX, |a, b| a & b)),
         ("xor", 250 ^ 3 ^ 12 ^ 30),
         ("smin", 250),
         ("smax", 30),

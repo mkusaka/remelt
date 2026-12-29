@@ -274,6 +274,18 @@
     {
       "tool": "Kani 0.69.0",
       "kind": "bounded_model_check",
+      "source": "scripts/prove-scalar-buffer.sh",
+      "properties": [
+        {
+          "name": "scalar_buffer_transfer_order",
+          "scope": "Three arbitrary bytes, argument and fuel. Verify actual generated scalar adapter result, input and output charge precedence and byte preservation.",
+          "unwind": 12
+        }
+      ]
+    },
+    {
+      "tool": "Kani 0.69.0",
+      "kind": "bounded_model_check",
       "source": "scripts/prove-shift.sh",
       "properties": [
         {
@@ -298,6 +310,12 @@
           "name": "strided_vector_phi_reduces_exactly",
           "scope": "Both emissions. Symbolic u8 seed, u8 bound narrowed to i3 and u64 fuel, stride two, two wrapping byte lanes and XOR.",
           "unwind": 12,
+          "runs": 2
+        },
+        {
+          "name": "vector_casts_preserve_integer_extrema",
+          "scope": "Both emissions at fuel 100, arbitrary byte pair sign and zero extended, clamped, truncated and reduced.",
+          "unwind": 16,
           "runs": 2
         }
       ]
@@ -741,7 +759,7 @@
     "src/borrowed.rs": "0a672597d48b4f44cf15855fb4885c63ac8fd0572bfc49fce2746e7407245a1a",
     "src/buffer.rs": "0aa4e432a10608e9575f776b98f968a5de107bc259995cf053e40505080da8d4",
     "src/cleanup.rs": "06e4b1b32bf64cb1c8d35f5510097fdc0bee1570ba9c1583618290fee7f60e0b",
-    "src/codegen.rs": "c5c1caf075cad9453404b92b29ffe8212c035861ead03d7f2e03ce4b097ceaba",
+    "src/codegen.rs": "548266b1154e86fa13fff30223de28cddb633501986d9872ccfd848df80e8806",
     "src/counted.rs": "f8692dabbfdad1661ecc8910fed00d724b23c323221c82aed2aec5faa9c77135",
     "src/dag.rs": "6026de6f64aae34fd54d498d6791cf2d06593bc57aea445d052fe1cc65844e39",
     "src/dominance.rs": "db12e57a2764e8913b2a93f3d9afe5ea130974900fdcb799588932ebdbaa735c",
@@ -751,7 +769,7 @@
     "src/driver/abi_handle.rs": "56427de256b25bcef8f610556185ef6aac6ee0eb2612e42bb00eeb43b7a44903",
     "src/driver/abi_session.rs": "90aeb5349e155736e3913667fd783a4c0a531ffc62576cfafb40cf6b1525dc7f",
     "src/driver/process.rs": "ff873bcc58f5f62a175bf4b07a1fe9ad26de3706f699f1b1cc43fd392ac500bb",
-    "src/driver/verify.rs": "25cde4adbf89c1fc272109dfc5ddb7fc93754dcc003f62e96acd9d67571c1277",
+    "src/driver/verify.rs": "cbcd187ab09d6e19490dc0387eefd667bcb810ba1cc467f86480da9422961987",
     "src/float_tests.rs": "8efdcb12eaf49349a8cbf353cc32d8cab75c9504ca18e2c632af4802593117e8",
     "src/global_tests.rs": "5c0bf6c24bbbd38376564fb1db319111ea0f217478df762834757bdac9deea4f",
     "src/heap_tests.rs": "cef7c6788bb03d966dee506caf7724192d266dba96abe6880f0d41ab74b2c2e9",
@@ -759,16 +777,16 @@
     "src/intrinsics.rs": "b83242c73a344d6d7ca148bbcb561c29c74483e20324f88ec42d76c42491a9ef",
     "src/lib.rs": "9401f126b3064d6a8b0af18c89999a4540ecf432a7c2a555fbda1b3c97226dde",
     "src/libc.rs": "8f311d3aaf350858841d44c194b463fdb9b9d241b485657c9d3638c810cf09be",
-    "src/main.rs": "df6fb2c8cc9139ee4fdcbb4e99d0da19cedff45580908d64dd6887cbd5ee521b",
-    "src/opt.rs": "37d7de36e2e8f2ad243a6ac2c3e59461d08fb63c750d958d292af4f78bbae373",
-    "src/parser.rs": "9193df4a829a08bc4c74b9c406bcf468809b5aa1835afdbd2489f2b678223e16",
+    "src/main.rs": "8304108d8605f23578715b9af9dc67d74708ed9d1dff1ce1cd34e21c49c8d519",
+    "src/opt.rs": "6a9315ad0cd806cbcc0a65283b62e68bae6d7dafb81b2f5b83966b62e13022b7",
+    "src/parser.rs": "12d6ae2f6f3dd5ba156e5d14041cd7865b38511262a2a91ec7cb1698895f8dbe",
     "src/poison.rs": "966133bced55777714fac07c57b375aae4bf1e51133f3dff5e6e5a15b2da933e",
     "src/proofs.rs": "74c9902ad401c52a8d43d4edf2f81ac97c21310e0f19f704d4635e53a8607b53",
     "src/properties.rs": "90b20866b3a7f16d912580124d379ab05c5dba27a1518c79e35f55372df0b48f",
     "src/runtime.rs": "83beb834dbc9d39abdfe6eedd34d96d669862c1ce1c2720ee00d8e1f604915b9",
     "src/session.rs": "4993388763397caeef1d7b8c05783d09afd1cc52d6143d9ea1fd67750901455d",
     "src/variadic.rs": "b161823f571a3258b25da25886876a17a4a4518df52ded9586b1ba145638bc85",
-    "src/vector.rs": "26089777a8d486ba46b42608c5492dbc8f5d08532e5ba07ebfb50b26ccb10eac",
+    "src/vector.rs": "761b0dcdc4ad0ee53a262fec369f0cf7a626fa3cc07e12c0fdda6ef14c779fe6",
     "src/libc.ll": "34b267db19ff2dbde60e53ca8c209cca91851709b6b6fb1940c584ece436dac0",
     "src/driver/build_abi.py": "42dbc832faa6e304b8dc166842aa788fb1f855d027e47c916d05aa551f7700da",
     "proofs/atomic.rs": "169c00cfb4161470b940c8e6abd4d4fdf8c182cde363523a9de2e7f41d7225ab",
@@ -823,9 +841,10 @@
     "scripts/prove-intrinsics.sh": "1e0ffc8fa794f2f11b0f6854bec4a311e36475594594eb26c91a1066450327c9",
     "scripts/prove-models.sh": "47385094d05c170cf9f2cec6a4a5773befd7dffd88928e6da115b08a877924f7",
     "scripts/prove-promotion.sh": "1b3c2d78e4fb5bb84cf3347b37b51bf6ee2189ae46685a90cf60d7f85f92435a",
+    "scripts/prove-scalar-buffer.sh": "f211eb15542b4b9a0104d38aa67f1f1406bb48820444ef64562208dc435b506e",
     "scripts/prove-shift.sh": "5072fbe10806a33022bbb556f12c072c0a1f549625eab2423af8b5b98f5c4e3e",
     "scripts/prove-symbolic.sh": "663acaaee1bde26c0abb1116b4a2c2f9690853cad3dd8976708809bb7ee8c9c3",
-    "scripts/prove-vector.sh": "f3ee0e28c38e9f2989240b8ee5d9ef8d9559ce9c2f1d9893c851a89b558ecf84"
+    "scripts/prove-vector.sh": "82d5b952c823c80a5376f2166b498eb96318b54fb9323d848c2d7f070e78f937"
   },
   "not_proven": [
     "Universal correctness of arbitrary LLVM input, parsing, code generation or lowering.",

@@ -41,7 +41,7 @@ operations. All blocks must be reachable, with no edges into the entry block.
 A depth-first traversal orders blocks in reverse postorder. For acyclic
 functions this gives a topological ordering independent of source layout.
 Each edge stages all incoming PHI values before assigning them. Eligible
-[unit-stride self-edges](counted-loops.md) precharge their full visit count
+[power-of-two-stride self-edges](counted-loops.md) precharge their full visit count
 and use a Rust range. If all remaining edges are forward, nested labeled
 blocks represent targets in reverse order. A break skips directly to the
 target's fuel check. The resulting function has no program counter.
@@ -127,11 +127,11 @@ cargo test --locked --offline --release --test generated affine_benchmark -- --i
 
 ## Buffer interface
 
-The general backend also exports
+All backends export
 `run_with_buffer(name: &str, bytes: &mut [u8], args: &[u64], fuel: u64)`.
 It supplies a virtual pointer as argument zero, followed by the scalar args.
 Pass the length explicitly if the guest expects it. The caller must select
-a function with a pointer in the first position. A fresh allocation stores a
+a function with a pointer in the first position. In the general backend a fresh allocation stores a
 copy of the input. A successful call copies the initialized result back after
 charging one fuel unit per byte in each direction. An error leaves the caller
 buffer unchanged.
@@ -166,7 +166,22 @@ The complete acyclic backend keeps the same buffer interface. It handles
 only scalar code and cannot access buffer contents. It supplies the same
 first-allocation token, enforces the argument and memory limits and charges
 both byte costs in the original order. It skips copying the unchanged bytes.
-The straight-line scalar-only backend has no buffer entry point.
+Straight-line scalar modules also expose `run_with_buffer`, including when
+Clang eliminates the only load from a pointer argument. The adapter builds
+the argument array on the stack and invokes the fixed-size scalar entry.
+It checks the incoming transfer cost before execution and the outgoing
+cost only after a successful return. It never reads or copies the byte
+slice. The [scalar buffer tests](../tests/scalar_buffer.rs) compare fuel,
+trap precedence and guest pointer bits with the interpreter and compile
+a standalone C caller against the generated static library.
+
+[The scalar transfer proof](../scripts/prove-scalar-buffer.sh) checks a
+three-byte slice, an arbitrary u64 input narrowed to i8, and an arbitrary
+fuel budget against the actual emitted adapter. It distinguishes fuel
+exhaustion before the five instructions, a division trap during execution,
+and fuel exhaustion at the outgoing transfer. A successful result also
+checks the virtual allocation token. Kani 0.69.0 verified the harness at
+unwind 12 with zero failures among 546 checks, including 10 unreachable.
 
 ## Optimization decisions
 

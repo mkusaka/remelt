@@ -10,17 +10,21 @@ to the Rust compiler.
 | Operation | Accepted forms |
 | --- | --- |
 | Shape | 1 through 16 lanes of i8, i16, i32 or i64 |
-| Values | Earlier vector registers, `zeroinitializer`, typed integer lists |
+| Values | Vector registers, `zeroinitializer`, typed integer lists, integer splats |
 | `insertelement`, `extractelement` | In-range constant integer index |
 | `shufflevector` | Equal input shapes and a constant i32 mask, including splats and changes of lane count |
-| Binary | Unflagged add, sub, mul, and, or, xor |
-| Intrinsics | `llvm.uadd.sat.vNiW` and `llvm.usub.sat.vNiW` matching both operand shapes |
+| PHIs | Matching fixed shapes, including references on loop backedges |
+| Reductions | `llvm.vector.reduce` with add, mul, and, or, xor, smin, smax, umin or umax |
+| Binary | Integer add, sub, mul, and, or, xor under the defined-execution contract |
+| Casts | Lane-wise zext, sext and trunc with equal lane counts and compatible widths |
+| Intrinsics | Unsigned saturating add/sub and signed or unsigned min/max with matching operand shapes |
 | Memory | Plain load and store using consecutive little-endian lanes |
 
-An all-poison input may seed an insertion or serve as an unused shuffle
-operand. Only insertion and permutation can preserve a missing lane.
-Reading one with extraction, arithmetic or a store fails translation.
-Unsupported cases include vector parameters, returns, PHIs, dynamic
+An all-poison input or a typed list with individual poison elements may
+seed an insertion or serve as an unused shuffle operand. Only insertion and permutation can preserve a missing lane.
+A missing lane in a PHI, reduction, extraction, arithmetic operation or
+store fails translation.
+Unsupported cases include vector parameters, returns, dynamic
 indices, floating or scalable vectors, masks with poison elements,
 atomic access and volatile access. Scalar GEP can address the first byte.
 No vector layout for allocation or GEP is inferred.
@@ -48,3 +52,64 @@ entries straddled the subtraction threshold. Every output lane matched
 unsigned saturating subtraction and the stream offset became 65,536.
 This fixture targets the pinned implementation and layout. Its synthetic
 stream state is independent of the native compression oracle.
+
+
+## Loop-carried values and reductions
+
+For a vector PHI, the decoder allocates one scalar PHI per lane. A
+register operand initially names the whole source vector and records
+its use on the original predecessor edge. After decoding all blocks the
+decoder checks matching shapes and resolves each pending lane to its
+scalar source. This allows loop backedges to name later definitions.
+The decoder checks the predecessor list and dominance using original
+control flow. Extra PHI inputs count against the module's scalar
+expansion budget. The backend stages all scalar PHIs before any
+destination writes, including vector lanes that exchange values.
+
+The supported integer reductions fold lanes in index order, preserving
+the declared bit width after each operation. All nine operations have
+associative bit-pattern semantics. A one-lane reduction returns that
+lane and costs one instruction. The compiler rejects mismatched return
+types, overload suffixes, calling conventions and unresolved poison.
+
+[The Kani harness](../scripts/prove-vector.sh) uses two wrapping i8
+lanes and a three-bit counter incremented by two. With arbitrary byte
+seed, byte bound narrowed to i3 and u64 fuel, both generated modes
+checked the exact XOR result, the four-unit setup and exit cost plus
+eight units per visit, and rejection for all unreachable odd bounds.
+The [stride proof](counted-loops.md) covers arbitrary power-of-two
+steps for total loops. Loads remain fallible and retain per-visit
+fuel checks.
+
+[The native regression](../tests/counted_loops.rs) compiles ordinary
+unsigned reductions with Clang, including the default vectorizer at
+`-O2` and `-O3`. One case XORs an arithmetic sequence. Five more fold
+an array with sum, product, bitwise AND, OR and XOR. The harness checks
+lengths zero through 65, including scalar tails. Both translations,
+the interpreter, the fixed read-only view and the full guest machine
+must agree with native execution. A separate overlength request must
+trap on the guest side. No out-of-bounds request is passed to C.
+
+
+## Array kernels
+
+The byte and word kernels in [counted_loops.rs](../tests/counted_loops.rs)
+cover signed and unsigned minima and maxima, byte intensity, signed byte
+integration, sum of squares, dot products and a writable affine transform.
+At `-O2` and `-O3`, Clang 19 emitted lane-wise min/max intrinsics and
+extension before multiplication, including `nuw nsw` on the product of
+two extended bytes. As for scalar arithmetic, promises on valid LLVM
+input do not generate overflow traps. Sign extension, zero extension
+and truncation preserve the lane count.
+
+For each of nine kernels, each length from zero through 65 and both
+translation modes, the test compares the 32-bit result and all 520
+input bytes after return against native execution. The interpreter
+and standalone Rust must match. The writable transform must also leave
+the input intact when a final out-of-range element traps. That request
+runs only in the generated sandbox.
+
+A second packed-lane proof in [the vector harness](../scripts/prove-vector.sh)
+widens two arbitrary bytes using both signs. It clamps, truncates, reduces
+and packs the extrema in both emission modes. This checks interactions
+between the casts and reductions under a fixed budget of 100.

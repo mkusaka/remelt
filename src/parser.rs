@@ -1269,6 +1269,9 @@ impl Decoder<'_, '_> {
                 while matches!(c.peek(), Some("nuw" | "nsw" | "exact" | "disjoint")) {
                     c.next()?;
                 }
+                if c.0.trim_start().starts_with('<') {
+                    return self.vector_inst(op, c, dst);
+                }
                 let (t, x) = self.typed(&mut c)?;
                 c.expect(",")?;
                 let y = self.value(&mut c, t)?;
@@ -1388,6 +1391,9 @@ impl Decoder<'_, '_> {
             "zext" | "sext" | "trunc" => {
                 while matches!(c.peek(), Some("nneg" | "nuw" | "nsw")) {
                     c.next()?;
+                }
+                if c.0.trim_start().starts_with('<') {
+                    return self.vector_inst(op, c, dst);
                 }
                 let (from, x) = self.typed(&mut c)?;
                 c.expect("to")?;

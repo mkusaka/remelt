@@ -593,6 +593,40 @@ pub fn run(name:&str,args:&[u64],fuel:u64) -> Result<u64,String> {
         }
         s.push_str("}\n");
     }
+    // The entire body is one charged block. Preserve transfer error ordering
+    // without constructing a machine or allocating a guest copy of the slice.
+    s.push_str(
+        r#"
+pub fn run_with_buffer(name:&str,bytes:&mut [u8],args:&[u64],fuel:u64)->Result<u64,String>{
+    fn invoke<const N:usize>(
+        entry:fn(&[u64;N],u64)->Trap<u64>, len:usize, args:&[u64], fuel:u64, cost:u64
+    )->Trap<u64>{
+        if args.len() >= 65536 { return Err("argument count"); }
+        let size = len as u64;
+        let budget = fuel.checked_sub(size).ok_or("out of fuel")?;
+        if len > MEMORY_LIMIT { return Err("memory limit"); }
+        let mut all = [0u64;N];
+        let (pointer, tail) = all.split_first_mut().ok_or("argument count")?;
+        if tail.len() != args.len() { return Err("argument count"); }
+        *pointer = 1u64 << 32;
+        tail.copy_from_slice(args);
+        let value = entry(&all, budget)?;
+        budget.checked_sub(cost).and_then(|n| n.checked_sub(size)).ok_or("out of fuel")?;
+        Ok(value)
+    }
+    match name {
+"#,
+    );
+    for (id, f) in module.functions.iter().enumerate() {
+        writeln!(
+            s,
+            r#"{:?} => invoke(entry_{id},bytes.len(),args,fuel,{}),"#,
+            f.name,
+            f.blocks[0].len()
+        )
+        .unwrap();
+    }
+    s.push_str("_=>Err(\"unknown function\"),\n}.map_err(String::from)\n}\n");
     Ok(s)
 }
 
@@ -623,10 +657,7 @@ mod tests {
             } else {
                 assert_eq!(code.contains("fn bin("), checked);
             }
-            assert_eq!(
-                code.contains("fn run_with_buffer("),
-                body.contains("br label")
-            );
+            assert!(code.contains("fn run_with_buffer("));
         }
     }
 }

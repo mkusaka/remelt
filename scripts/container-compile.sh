@@ -2,14 +2,14 @@
 # Linux x86-64, local Docker daemon, Debian-style merged system directories.
 set -euo pipefail
 if (( $# < 2 )); then
-    echo 'Usage: bash scripts/container-compile.sh check|emit|run|verify INPUT [FUNCTION [ARGS...]]' >&2
+    echo 'Usage: bash scripts/container-compile.sh check|emit|run|verify|verify-c INPUT [FUNCTION [ARGS...]]' >&2
     exit 2
 fi
 mode=$1
 input=$2
 shift 2
 case "$mode" in
-    run|verify) (( $# >= 1 )) || exit 2 ;;
+    run|verify|verify-c) (( $# >= 1 )) || exit 2 ;;
     check|emit) (( $# == 0 )) || exit 2 ;;
     *) exit 2 ;;
 esac
@@ -57,6 +57,9 @@ for dir in /usr/bin /usr/lib /usr/lib64 /usr/libexec /usr/include; do
     [[ -d $dir ]] || exit 2
     mounts+=(--mount "type=bind,src=$dir,dst=$dir,readonly,bind-propagation=rprivate,bind-recursive=readonly")
 done
+if [[ $mode == verify-c ]]; then
+    install -m 0444 "$root/scripts/verify-c-call.py" "$work/root/tools/verify-c-call.py"
+fi
 cat >"$work/root/tools/launch" <<'SH'
 set -eu
 mode=$1
@@ -68,6 +71,7 @@ if [ "$input" = /input.c ]; then
 fi
 case "$mode" in
     check|emit) exec /remelt "$mode" "$input" --opt ;;
+    verify-c) exec /usr/bin/python3 -I -B /tools/verify-c-call.py /remelt "$input" "$@" ;;
     run|verify) exec /remelt "$mode" "$input" --opt --fuel 1000000 -- "$@" ;;
 esac
 SH

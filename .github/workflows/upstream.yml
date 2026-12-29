@@ -36,6 +36,8 @@ jobs:
         run: bash scripts/compat-compiler-rt.sh
       - name: Compare zlib Adler-32 with native C and Rust
         run: bash scripts/compat-zlib.sh
+      - name: Exercise the zlib C archive through checked handles and direct calls
+        run: bash scripts/compat-abi.sh
       - name: Compare extracted LZ4 sizing functions with native LZ4
         run: bash scripts/compat-lz4.sh
       - name: Check whole LZ4 interpreter at O0 and O1

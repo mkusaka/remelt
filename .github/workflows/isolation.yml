@@ -10,6 +10,7 @@ on:
       - scripts/isolated-run.sh
       - scripts/container-run.sh
       - scripts/container-compile.sh
+      - scripts/verify-c-call.py
       - .github/workflows/isolation.yml
 
 permissions:
@@ -29,9 +30,9 @@ jobs:
         run: |
           sudo apt-get update -qq
           docker version
-          sudo apt-get install -y mold llvm-19 clang-19
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          sudo apt-get install -y mold llvm-19 clang-19 binutils python3
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
       - name: Exercise success and rejection in the interpreter launcher
         run: |
           cargo build --offline --locked --release
@@ -51,3 +52,12 @@ jobs:
           if bash "$tool" verify probe.bc missing; then exit 1; fi
           if bash "$tool" run probe.bc triangular 9999999; then exit 1; fi
           if bash "$tool" check Cargo.toml; then exit 1; fi
+      - name: Check C archive calls inside the offline container
+        run: |
+          tool=scripts/container-compile.sh
+          test "$(bash "$tool" verify-c probe.c scale 14)" = 42
+          test "$(bash "$tool" verify-c probe.bc triangular 100)" = 5050
+          if bash "$tool" verify-c probe.c scale 18446744073709551616; then exit 1; fi
+          if bash "$tool" verify-c probe.c missing 14; then exit 1; fi
+          if bash "$tool" verify-c probe.c scale 1 2; then exit 1; fi
+          test ! -e package && test ! -e consumer && test ! -e libremelt.a

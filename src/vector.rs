@@ -265,6 +265,26 @@ impl Decoder<'_, '_> {
                     }
                 }
             }
+            "sext" | "zext" | "trunc" => {
+                let source = self.vector_operand(&mut c, shape)?;
+                c.expect("to")?;
+                let target = c.shape()?;
+                if target.n != n || w == target.w || (op == "trunc") != (w > target.w) {
+                    return Err("invalid vector cast shape".into());
+                }
+                for lane in source {
+                    let tmp = self.temp_reg()?;
+                    self.lowered_prefix.push(Inst::Cast(
+                        tmp,
+                        op.into(),
+                        w,
+                        concrete(lane)?,
+                        target.w,
+                    ));
+                    lanes.push(Some(Val::Reg(tmp)));
+                }
+                shape = target;
+            }
             "insertelement" => {
                 lanes = self.vector_operand(&mut c, shape)?;
                 c.expect(",")?;
@@ -313,8 +333,10 @@ impl Decoder<'_, '_> {
                     kind = base
                         .strip_prefix("llvm.")
                         .ok_or("expected LLVM intrinsic")?;
-                    if !matches!(kind, "usub.sat" | "uadd.sat")
-                        || suffix != format!("{n}i{w}")
+                    if !matches!(
+                        kind,
+                        "usub.sat" | "uadd.sat" | "smin" | "smax" | "umin" | "umax"
+                    ) || suffix != format!("{n}i{w}")
                         || self.signatures.contains_key(name)
                     {
                         return Err("unsupported vector intrinsic".into());

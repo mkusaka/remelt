@@ -1,0 +1,38 @@
+name: Dispatcher verification
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - scripts/experiment-pair.sh
+      - .github/workflows/dispatcher.yml
+
+permissions:
+  contents: read
+
+jobs:
+  dispatcher:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      RUSTFLAGS: -C link-arg=-fuse-ld=mold
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the same compiler and verifier used for the paired check
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y mold clang-19 llvm-19
+          dirname "$(realpath "$(command -v clang-19)")" >> "$GITHUB_PATH"
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo install --locked --version 0.69.0 kani-verifier
+          cargo kani setup
+      - name: Check unpromoted stack operations and branch dispatch
+        run: |
+          set -eo pipefail
+          cat /sys/fs/cgroup/memory.max
+          /usr/bin/time -f "Peak memory %M KiB" bash scripts/experiment-pair.sh 2>&1 | tee "$RUNNER_TEMP/dispatcher.log"
+          grep -Fq 'Complete - 1 successfully verified harnesses, 0 failures, 1 total.' "$RUNNER_TEMP/dispatcher.log"

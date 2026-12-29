@@ -263,3 +263,86 @@ fn check_output_matches_bytes_without_creating_or_replacing_files() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn binary_calls_compare_results_and_commit_once() {
+    let dir = env::temp_dir().join(format!("remelt-verify-bytes-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    fs::write(
+        dir.join("change.ll"),
+        r#"
+define i8 @swap(ptr %p, i8 %n) {
+  %x = load i8, ptr %p
+  store i8 %n, ptr %p
+  ret i8 %x
+}
+"#,
+    )
+    .unwrap();
+    fs::write(dir.join("input.bin"), [252, 0, 3, 255]).unwrap();
+    let run = |mode: &str, args: &[&str]| {
+        Command::new(BIN)
+            .current_dir(&dir)
+            .args([mode, "change.ll"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for mode in ["run", "verify"] {
+        let out = format!("{mode}.bin");
+        let args = [
+            "--opt",
+            "--buffer",
+            "input.bin",
+            "--buffer-out",
+            &out,
+            "--",
+            "swap",
+            "135",
+        ];
+        let result = run(mode, &args);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(result.stdout, b"252\n");
+        assert_eq!(fs::read(dir.join(&out)).unwrap(), [135, 0, 3, 255]);
+        assert_eq!(fs::read(dir.join("input.bin")).unwrap(), [252, 0, 3, 255]);
+        fs::write(dir.join(&out), b"keep").unwrap();
+        assert!(!run(mode, &args).status.success());
+        assert_eq!(fs::read(dir.join(&out)).unwrap(), b"keep");
+        assert!(
+            !run(
+                mode,
+                &[
+                    "--fuel",
+                    "7",
+                    "--buffer",
+                    "input.bin",
+                    "--buffer-out",
+                    "trap",
+                    "--",
+                    "swap",
+                    "0"
+                ]
+            )
+            .status
+            .success()
+        );
+        assert!(!dir.join("trap").exists());
+    }
+    let old = dir.join("oversize");
+    fs::File::create(old)
+        .unwrap()
+        .set_len(16 * 1024 * 1024 + 1)
+        .unwrap();
+    for args in [
+        &["--buffer", "oversize"][..],
+        &["--buffer-out", "no-input"],
+        &["--buffer", "."],
+    ] {
+        assert!(!run("run", args).status.success());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
