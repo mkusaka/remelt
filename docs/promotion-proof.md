@@ -68,3 +68,24 @@ through it, and checks the neighboring field. [Regression tests](../tests/slots.
 compare unoptimized results and check that rejected plans leave the entire
 function untouched. As for scalar promotion, the theorem assumes the
 original private allocations fit the guest resource budget.
+
+## Cross-crate structural check
+
+[The consumer test](../tests/zero_copy.rs) requires ten successful
+rewrites in the field fixture and no generated guest machine. It builds a
+second crate against the generated rlib, passes two unknown u16 arguments
+and constant fuel 13, and inspects optimized LLVM IR. The current x86-64
+Ohm build emits one i16 XOR, one wrapping i16 ADD and a return. The gate
+rejects surviving loads, stores, stack allocation, calls or branches.
+Variable budgets and unpromotable layouts can require checks or memory.
+
+## Allocation identity across calls
+
+A private stack address need never escape for its allocation to affect
+the next guest pointer ID. When any dynamic allocation remains after
+planning, the pass retains all original allocation instructions. It
+can still forward proven loads and remove private stores and GEPs. This
+preserves the allocation watermark across successful instance calls.
+The [session regression](../tests/generated.rs) alternates a private slot
+call with a heap allocation and checks the exact returned tokens before
+and after optimization and in compiled Rust.

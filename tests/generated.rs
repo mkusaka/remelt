@@ -863,3 +863,44 @@ fn main(){
     );
     build_and_run(&code, "borrowed");
 }
+
+#[test]
+fn promotion_preserves_the_next_session_allocation() {
+    let mut m = remelt::parser::parse(
+        r#"
+declare ptr @malloc(i64)
+define i8 @private_slot(i8 %v) {
+  %p = alloca i8
+  store i8 %v, ptr %p
+  %x = load i8, ptr %p
+  ret i8 %x
+}
+define ptr @new_object() {
+  %p = call ptr @malloc(i64 1)
+  ret ptr %p
+}
+"#,
+    )
+    .unwrap();
+    for optimized in [false, true] {
+        if optimized {
+            assert_eq!(remelt::opt::promote(&mut m), 2);
+        }
+        let mut instance = remelt::interpreter::Instance::new(&m);
+        for index in 1..=8 {
+            assert_eq!(instance.run("private_slot", &[index], 4), Ok(index));
+            assert_eq!(instance.run("new_object", &[], 3), Ok((index * 2) << 32));
+        }
+    }
+    let mut code = generate(&m).unwrap();
+    code.push_str(
+        r#"fn main() {
+        let mut instance=Instance::new();
+        for index in 1..=8 {
+            assert_eq!(instance.run("private_slot",&[index],4),Ok(index));
+            assert_eq!(instance.run("new_object",&[],3),Ok((index*2)<<32));
+        }
+    }"#,
+    );
+    build_and_run(&code, "stable_session_tokens");
+}

@@ -52,13 +52,27 @@ clang -O1 -S -emit-llvm twice.c -o twice.ll
 cargo run --locked -- run twice.ll -- twice 21
 ```
 
+For a function that modifies caller data, verify the return value and
+all resulting bytes before saving a new file. This example prints 65 and
+creates a file containing ZBC.
+
+```sh
+printf 'ABC' > input.bin
+cargo run --locked -- verify examples/byte.ll --opt --buffer input.bin --buffer-out result.bin -- exchange 90
+```
+
+Pass `--buffer-index 1` for a pointer after the first scalar argument.
+The [C archive example](docs/compat-abi.md) exercises the original zlib
+argument order. See [aggregate comparisons](docs/aggregate-c.md) for
+field aliasing, in-place updates and rollback on exhaustion.
+
 ## Interface
 
 Use `remelt verify INPUT --opt -- FUNCTION ARG` for one concrete differential check. This command runs rustc and executes the result. Use trusted inputs.
 
 - `remelt check INPUT` parses and validates the supported subset.
 - `remelt run INPUT [--fuel N] [--opt] -- FUNCTION [ARGS...]` evaluates unsigned
-  decimal bit patterns. The default budget is one million instructions.
+  decimal bit patterns. The default budget is one million fuel units, including memory charges.
 - `remelt [emit] INPUT [--opt] [-o FILE]` writes a Rust crate root. Choose
   a fresh output path or omit it for stdout. The CLI refuses to overwrite files.
 - A `.bc` extension selects the external llvm-dis adapter. Use a compatible

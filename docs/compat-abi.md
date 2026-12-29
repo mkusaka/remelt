@@ -25,11 +25,11 @@ example `bash scripts/compat-abi.sh 2 s`. Remelt uses `--opt` in each case.
 ## What the application tests
 
 The zlib update signature places the seed before its pointer. The
-[current C ABI](c-abi.md) accepts one leading pointer. A small C adapter
-takes the buffer first and supplies a byte offset, length and seed. It
-includes upstream `adler32.c` unchanged. Clang emits one module that
-goes directly into Remelt without rewriting LLVM IR. The test separately
-compiles unmodified `adler32.c` into a native object. Both implementations
+[C interface](c-abi.md) preserves that order. The application calls
+`remelt_buffer_call_adler32_z(fuel, seed, handle, length)` directly.
+Clang compiles unmodified upstream `adler32.c` to LLVM IR without an
+adapter or a rewrite pass. A separate native build of the same file
+provides the comparison object. Both implementations
 link into one C11 process, using prefixed symbols for the translated code.
 The application includes only the public C headers. No Rust consumer or
 Remelt source tree is linked into it.
@@ -49,16 +49,37 @@ out-of-range traps.
 
 This is an integration test of one checksum translation unit. It does
 not cover compression, streaming structures, host pointer layouts or a
-binary-compatible replacement for zlib. The C adapter is required for
-the pointer position. The scalar combine operation needs no adapter.
+binary-compatible replacement for zlib. The caller explicitly stages
+each slice and replaces its pointer with a handle.
 The generated archive uses the downstream toolchain. Provenance of the
 translator archive does not attest that later build.
 
-## Local evidence
+## Earlier adapter-based experiment
 
-The CLI extracted from the [unsigned 0.2.0 development archive](consumer-check.md#local-020-development-snapshot)
+An earlier test inserted a small C wrapper to move the pointer to the
+first position. The CLI extracted from the [unsigned 0.2.0 development archive](consumer-check.md#local-020-development-snapshot)
 with SHA-256 `dc4427d7f480ff99d59fc23baa10556831c28d06071ce4a22360ad7774e8dabf`
 passed 42 cases at each of `-O0` and `-O2` on Linux x86-64. The application
 used Clang 19.1.7, Ohm 1.100.0-18 and mold 2.37.1. Appending a newline to
 an isolated copy of `zlib.h` caused the source digest check to reject the
 input before compilation. These results apply to that local snapshot.
+
+## Direct call evidence
+
+The subsequent Linux x86-64 run used the local Ohm 1.100.0-18 CLI build,
+Clang 19.1.7 and mold 2.37.1 with the unmodified upstream file. It passed
+42 cases at each of `-O0` and `-O2` using the original seed, buffer and
+length order. An early implementation shifted the prefix in the wrong
+direction. The native checksum comparison and a separate last-position
+write test both detected this before acceptance. The corrected placement
+copies each preceding scalar left by one slot and writes the saved
+allocation token at the specified index.
+
+[The buffer proof](../scripts/prove-buffer.sh) checks the actual placement
+helper for five arbitrary u64 slots and any host index. It verifies every
+scalar's location and the pointer value, plus rejection without mutation
+for out-of-range positions. The isolated harness uncovered zero failures in 86 checks with one
+unreachable. [Regression tests](../tests/abi.rs) cover leading, middle
+and trailing pointers, multiple-pointer rejection and both register-only
+backends. Ordinary leading-buffer calls use a compile-time position of
+zero and skip the rearrangement.

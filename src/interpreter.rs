@@ -131,6 +131,7 @@ fn read(regs: &[u64], v: Val) -> u64 {
 }
 
 include!("buffer.rs");
+include!("buffer_position.rs");
 
 /// Place a fresh copy of a byte buffer in the first argument, then copy it
 /// back on success. Pass additional scalar arguments (including length) explicitly.
@@ -141,12 +142,31 @@ pub fn run_with_buffer(
     args: &[u64],
     fuel: u64,
 ) -> Result<u64, String> {
+    run_with_buffer_at(module, name, bytes, args, fuel, 0)
+}
+
+/// Supply the buffer pointer at a zero-based argument index. The scalar
+/// slice omits that pointer and retains the other arguments in order.
+pub fn run_with_buffer_at(
+    module: &Module,
+    name: &str,
+    bytes: &mut [u8],
+    args: &[u64],
+    fuel: u64,
+    index: usize,
+) -> Result<u64, String> {
     let id = module
         .functions
         .iter()
         .position(|f| !f.variadic && f.name == name)
         .ok_or("unknown function")?;
-    with_buffer(bytes, args, fuel, |m, all| eval(module, id, all, m, 0)).map_err(String::from)
+    with_buffer(bytes, args, fuel, |m, all| {
+        if index != 0 {
+            position_buffer(all, index)?;
+        }
+        eval(module, id, all, m, 0)
+    })
+    .map_err(String::from)
 }
 
 include!("session.rs");

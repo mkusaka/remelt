@@ -18,11 +18,9 @@ define i8 @byte(ptr %base, i64 %index) {
     )
     .unwrap();
     let code = generate(&module).unwrap();
-    let dir = env::temp_dir().join(format!("remelt-borrowed-{}", std::process::id()));
-    fs::create_dir(&dir).unwrap();
-    fs::write(dir.join("borrowed.rs"), code).unwrap();
-    fs::write(
-        dir.join("consumer.rs"),
+    let body = optimized_consumer(
+        "get_byte",
+        &code,
         r#"
 #![forbid(unsafe_code)]
 #[inline(never)]
@@ -30,8 +28,41 @@ pub fn get_byte(input:&[u8;128],index:u8)->u8 {
     borrowed::buffer_0(input,&[u64::from(index & 127)],259).unwrap_or(0) as u8
 }
 "#,
-    )
-    .unwrap();
+    );
+    assert_eq!(body.matches(" load i8,").count(), 1, "{body}");
+    assert_eq!(body.matches(" load ").count(), 1, "{body}");
+}
+
+#[test]
+fn promoted_fields_erase_storage_and_dispatch() {
+    let mut module = parse(include_str!("fields.ll")).unwrap();
+    remelt::opt::fold(&mut module);
+    assert_eq!(remelt::opt::promote(&mut module), 10);
+    remelt::opt::narrow_unsigned(&mut module);
+    let code = generate(&module).unwrap();
+    assert!(!code.contains("struct Machine"));
+    let body = optimized_consumer(
+        "fields",
+        &code,
+        r#"
+#![forbid(unsafe_code)]
+#[inline(never)]
+pub fn fields(x:u16,y:u16)->u16 {
+    borrowed::entry_0(&[x.into(),y.into()],13).unwrap() as u16
+}
+"#,
+    );
+    for needle in [" xor i16 ", " add i16 ", " ret i16 "] {
+        assert_eq!(body.matches(needle).count(), 1, "{body}");
+    }
+    assert!(!body.contains(" load "), "{body}");
+}
+
+fn optimized_consumer(name: &str, code: &str, consumer: &str) -> String {
+    let dir = env::temp_dir().join(format!("remelt-{name}-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("borrowed.rs"), code).unwrap();
+    fs::write(dir.join("consumer.rs"), consumer).unwrap();
     for args in [
         &["borrowed.rs"][..],
         &[
@@ -54,17 +85,16 @@ pub fn get_byte(input:&[u8;128],index:u8)->u8 {
     let ir = fs::read_to_string(dir.join("consumer.ll")).unwrap();
     fs::remove_dir_all(dir).unwrap();
     let body = ir
-        .split_once("; consumer::get_byte\n")
+        .split_once(&format!("; consumer::{name}\n"))
         .unwrap()
         .1
         .split_once("\n}")
         .unwrap()
         .0;
-    assert_eq!(body.matches(" load i8,").count(), 1, "{body}");
-    assert_eq!(body.matches(" load ").count(), 1, "{body}");
     for needle in [
         " call ", " invoke ", " store ", " alloca ", " br ", " switch ",
     ] {
         assert!(!body.contains(needle), "{body}");
     }
+    body.to_owned()
 }

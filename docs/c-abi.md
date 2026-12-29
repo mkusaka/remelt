@@ -148,7 +148,7 @@ Rust dispatch boundary as IEEE bits. An eligible input has a fixed scalar
 signature, an ASCII alphanumeric or underscore name and default calling
 convention. A void return is permitted. Private, internal, hidden,
 available-externally, variadic and fastcc signatures are skipped.
-A single leading pointer uses the buffer API below. Other pointer
+One default-address-space pointer at any position uses the buffer API below. Other pointer
 signatures, including pointer returns, are skipped.
 Use `exports.txt` to review the complete list. Emission fails when there
 are no eligible functions. Synthesized helpers are never appended to it.
@@ -160,11 +160,13 @@ and [security policy](../SECURITY.md) still apply.
 
 ## Checked byte buffers
 
-For an eligible definition taking one pointer first and only scalar
-arguments after it, the checked API exports `remelt_buffer_call_NAME`.
-Pass a fuel budget, a staging handle and the trailing scalars. Only the
-handle crosses the C boundary. The guest sees a fresh allocation with a
-copy of the staged bytes. A successful call replaces the staged bytes with
+For an eligible definition taking a single pointer and otherwise scalar
+arguments, the checked API exports `remelt_buffer_call_NAME`. Pass a fuel
+budget followed by the original arguments in order, replacing the pointer
+with its staging handle. For example, [zlib Adler-32](compat-abi.md) takes
+`(fuel, seed, handle, length)`. The generated wrapper selects the correct
+[guest pointer index](compatibility.md) automatically. The guest sees a
+fresh allocation with a copy of the staged bytes. A successful call replaces the staged bytes with
 the result. Any trap, including fuel exhaustion during copy-back, leaves
 them unchanged. The host must supply any length argument explicitly.
 There is no direct native alias for these calls.

@@ -125,7 +125,14 @@ in nanoseconds per search. Each row compares the same sequence of keys.
 | Batch | 27.80 | 672.19 | 34.03 | 18.90 |
 
 The fixed ranges were 10.90–49.10 ns and 12.21–169.36 ns, respectively.
-Those overlap native timings and dynamic views. Variance makes the single
+Those overlap native timings and dynamic views. Repeating after marking
+GEP and address packing inline gave single-search medians of 35.28 ns
+native, 1940.49 ns full machine, 102.25 ns dynamic view and 73.40 ns
+fixed view. Batched medians were 56.76, 1084.35, 123.88 and 59.54 ns
+in the same order. The repeat still favors the fixed view over the dynamic
+view. The difference from native changes direction between runs.
+
+Variance makes the single
 load [structural gate](../tests/zero_copy.rs) a better CI check than a
 wall-clock cutoff. The test compiles a consumer crate separately to
 exercise cross-crate inlining. With the fixed entries and inline GEP

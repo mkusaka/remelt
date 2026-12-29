@@ -346,3 +346,56 @@ define i8 @swap(ptr %p, i8 %n) {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn binary_verification_preserves_scalar_argument_order() {
+    let dir = env::temp_dir().join(format!("remelt-index-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    fs::write(
+        dir.join("probe.ll"),
+        r#"
+define i8 @probe(i8 %a, ptr %p, i8 %b) {
+   %x = load i8, ptr %p
+   %sum = add i8 %x, %a
+   store i8 %b, ptr %p
+   ret i8 %sum
+}
+"#,
+    )
+    .unwrap();
+    fs::write(dir.join("source"), [45]).unwrap();
+    let run = |i: &str| {
+        Command::new(BIN)
+            .current_dir(&dir)
+            .args([
+                "verify",
+                "probe.ll",
+                "--opt",
+                "--buffer-index",
+                i,
+                "--buffer",
+                "source",
+                "--buffer-out",
+                "result",
+                "--",
+                "probe",
+                "7",
+                "19",
+            ])
+            .output()
+            .unwrap()
+    };
+    for i in ["-1", "3", "99999999"] {
+        assert!(!run(i).status.success());
+        assert!(!dir.join("result").exists());
+    }
+    let out = run("1");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, b"52\n");
+    assert_eq!(fs::read(dir.join("result")).unwrap(), [19]);
+    fs::remove_dir_all(dir).unwrap();
+}

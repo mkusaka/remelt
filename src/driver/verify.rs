@@ -40,15 +40,16 @@ pub fn check(
     args: &[u64],
     fuel: u64,
     expected: u64,
-    buffer: Option<(&[u8], &[u8])>,
+    buffer: Option<(usize, &[u8], &[u8])>,
 ) -> Result<(), String> {
     let mut program = codegen::generate(module)?;
     let dir = workspace()?;
     // Keep binary data and user paths out of generated source. The probe
     // runs with its private directory as cwd and receives no environment.
-    if let Some((original, output)) = buffer {
+    if let Some((index, original, output)) = buffer {
         let mut actual = original.to_vec();
-        if interpreter::run_with_buffer(module, name, &mut actual, args, fuel)? != expected
+        if interpreter::run_with_buffer_at(module, name, &mut actual, args, fuel, index)?
+            != expected
             || actual != output
         {
             return Err("optimizer and baseline results differ".into());
@@ -59,7 +60,7 @@ pub fn check(
             program,
             r#"fn main() {{
             let mut data = std::fs::read("input.bin").unwrap();
-            if run_with_buffer({name:?}, &mut data, &{args:?}, {fuel}) != Ok({expected})
+            if run_with_buffer_at::<{index}>({name:?}, &mut data, &{args:?}, {fuel}) != Ok({expected})
                 || data != std::fs::read("output.bin").unwrap() {{ std::process::exit(1); }}
         }}"#
         )

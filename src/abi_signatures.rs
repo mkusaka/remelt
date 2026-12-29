@@ -19,7 +19,7 @@ impl AbiScalar {
 
 pub struct AbiSignature {
     pub name: String,
-    pub buffer: bool,
+    pub buffer: Option<usize>,
     pub args: Vec<AbiScalar>,
     pub ret: AbiScalar,
 }
@@ -50,15 +50,16 @@ pub fn abi_signatures(input: &str) -> Result<Vec<Option<AbiSignature>>, String> 
             {
                 return None;
             }
-            let buffer = matches!(sig.args.first(), Some((_, Ty::Ptr)));
+            let buffer = sig.args.iter().position(|(_, t)| matches!(t, Ty::Ptr));
             Some(AbiSignature {
                 buffer,
                 name: sig.name.into(),
                 args: sig
                     .args
                     .iter()
-                    .skip(usize::from(buffer))
-                    .map(|(_, t)| AbiScalar::from_ir(*t))
+                    .enumerate()
+                    .filter(|(i, _)| Some(*i) != buffer)
+                    .map(|(_, (_, t))| AbiScalar::from_ir(*t))
                     .collect::<Option<_>>()?,
                 ret: AbiScalar::from_ir(sig.ret)?,
             })

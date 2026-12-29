@@ -52,6 +52,10 @@ double negate(double x) { return -x; }
 void nothing(void) {}
 static uint32_t counter = 7;
 uint32_t advance(uint32_t step) { return counter += step; }
+uint32_t middle(uint16_t x, const uint8_t *p, uint32_t y) {
+    return x * 257u + *p + y;
+}
+void last(uint8_t x, uint8_t y, uint8_t *p) { p[0] = x - y; }
 uint8_t update(uint8_t *buf, uint64_t index) {
     buf[0] += 1;
     buf[index] ^= 0x80;
@@ -150,7 +154,12 @@ int main(void) {
     assert(remelt_buffer_read(buffer, 1) == 0);
     assert(remelt_buffer_read(buffer, UINT64_MAX) == -1);
     assert(remelt_buffer_write(buffer, 2, 0) == REMELT_TRAP);
-    assert(remelt_buffer_write(buffer, 0, 41) == REMELT_OK);
+    assert(remelt_buffer_call_last(1000, 50, 9, buffer).status == REMELT_OK);
+    assert(remelt_buffer_read(buffer, 0) == 41);
+    struct remelt_result_middle mid = remelt_buffer_call_middle(1000, 258, buffer, 9);
+    assert(mid.status == REMELT_OK && mid.value == 258 * 257u + 41 + 9);
+    assert(remelt_buffer_call_last(1, 0, 1, buffer).status == REMELT_OUT_OF_FUEL);
+    assert(remelt_buffer_read(buffer, 0) == 41);
     assert(remelt_call_advance(1000, 3).value == 10);
     assert(remelt_call_advance(1000, 3).value == 10);
 #ifdef NATIVE
@@ -299,7 +308,7 @@ fn only_eligible_public_definitions_cross_the_boundary() {
     let dir = Fixture::new("exports");
     let root = &dir.0;
     let input = root.join("input.ll");
-    let hidden = "define internal i32 @helper() {\n ret i32 0\n}\ndefine ptr @pointer(ptr %p) {\n ret ptr %p\n}\ndefine i32 @has.dot() {\n ret i32 1\n}\n";
+    let hidden = "define internal i32 @helper() {\n ret i32 0\n}\ndefine ptr @pointer(ptr %p) {\n ret ptr %p\n}\ndefine i32 @has.dot() {\n ret i32 1\n}\ndefine i8 @many(ptr %x, ptr %y) {\n ret i8 7\n}\n";
     fs::write(&input, hidden).unwrap();
     let args = ["emit", "input.ll", "--emit", "c-abi", "-o", "package"];
     let run = Command::new(BIN)
@@ -318,7 +327,7 @@ fn only_eligible_public_definitions_cross_the_boundary() {
     ok(root, BIN, &args);
     assert_eq!(
         fs::read_to_string(root.join("package/exports.txt")).unwrap(),
-        "3 remelt_call_visible\n"
+        "4 remelt_call_visible\n"
     );
 }
 
@@ -389,4 +398,61 @@ int main(void) {
         ],
     );
     ok(root, "./read", &[]);
+}
+
+#[test]
+fn register_only_calls_preserve_pointer_and_scalar_order() {
+    let dir = Fixture::new("position");
+    let root = &dir.0;
+    for (name, body) in [
+        (
+            "scalar",
+            "%v = sub i64 %x, %y\n %r = add i64 %token, %v\n ret i64 %r",
+        ),
+        (
+            "dag",
+            "%c = icmp ugt i64 %x, %y\n br i1 %c, label %ok, label %fail\nok:\n %v = sub i64 %x, %y\n %r = add i64 %token, %v\n ret i64 %r\nfail:\n ret i64 %token",
+        ),
+    ] {
+        let ir = format!(
+            "define i64 @probe(i64 %x, ptr %p, i64 %y) {{\n %token = ptrtoint ptr %p to i64\n {body}\n}}\n"
+        );
+        fs::write(root.join("input.ll"), ir).unwrap();
+        ok(
+            root,
+            BIN,
+            &["emit", "input.ll", "--emit", "c-abi", "-o", name],
+        );
+        let mut rust = fs::read_to_string(root.join(name).join("lib.rs")).unwrap();
+        assert!(!rust.contains("struct Machine"), "{name}");
+        rust.push_str(
+            r#"
+fn main() {
+    let mut bytes = [17u8, 33];
+    let expected = (1u64 << 32) + 11;
+    assert_eq!(run_with_buffer_at::<1>("probe",&mut bytes,&[20,9],100), Ok(expected));
+    assert!(run_with_buffer_at::<3>("probe",&mut bytes,&[20,9],100).is_err());
+    assert_eq!(bytes, [17, 33]);
+    let handle = remelt_bridge_new_export(2);
+    let actual = remelt_bridge_0_export(100,20,handle,9);
+    assert_eq!((actual.status,actual.value),(0,expected));
+    assert_eq!(remelt_bridge_free_export(handle),0);
+}
+"#,
+        );
+        fs::write(root.join("consumer.rs"), rust).unwrap();
+        ok(
+            root,
+            "rustc",
+            &[
+                "--edition=2024",
+                "-Clink-arg=-fuse-ld=mold",
+                "-Funsafe-code",
+                "consumer.rs",
+                "-o",
+                "consumer",
+            ],
+        );
+        ok(root, "./consumer", &[]);
+    }
 }

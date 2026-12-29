@@ -5,13 +5,34 @@ cd "$(dirname "$0")/.."
 verifier=$(command -v "${KANI:-kani}")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cp src/runtime.rs src/buffer.rs "$work"
+cp src/runtime.rs src/buffer.rs src/buffer_position.rs "$work"
 cd "$work"
 cat > proof.rs <<'RS'
 #![forbid(unsafe_code)]
 #![allow(dead_code)]
 include!("runtime.rs");
 include!("buffer.rs");
+include!("buffer_position.rs");
+
+#[kani::proof]
+#[kani::unwind(8)]
+fn positioned_guest_pointer() {
+    let original: [u64; 5] = kani::any();
+    let mut all = original;
+    let index: usize = kani::any();
+    let result = position_buffer(&mut all, index);
+    assert_eq!(result.is_ok(), index < all.len());
+    if result.is_err() {
+        for i in 0..5 {
+            assert_eq!(all[i], original[i]);
+        }
+    } else {
+        assert_eq!(all[index], original[0]);
+        for i in 0..4 {
+            assert_eq!(all[if i < index { i } else { i + 1 }], original[i + 1]);
+        }
+    }
+}
 
 #[kani::proof]
 #[kani::unwind(4)]

@@ -41,14 +41,6 @@ cd "$work"
     sha256sum --check --status manifest || { echo 'zlib digest mismatch' >&2; exit 1; }
 )
 
-cat > adapter.c <<'C'
-#include "zlib/adler32.c"
-/* Remelt accepts a single leading buffer. zlib accepts its seed first. */
-unsigned long checksum(const unsigned char *base, unsigned long offset,
-                       unsigned long length, unsigned long seed) {
-    return adler32_z(seed, base + offset, length);
-}
-C
 cat > client.c <<'C'
 #include "remelt_sessions.h"
 #include "remelt_aliases.h"
@@ -60,9 +52,13 @@ cat > client.c <<'C'
 enum { SIZE = 11105, FUEL = 50000000 };
 static uint8_t input[SIZE], output[SIZE];
 static uint64_t sum(uint64_t id, size_t offset, size_t n, uint64_t seed) {
-    struct remelt_result_checksum r =
-        remelt_buffer_call_checksum(FUEL, id, offset, n, seed);
+    assert(offset <= SIZE && n <= SIZE - offset);
+    assert(remelt_buffer_copy_in(id, 0, input + offset, n) == REMELT_OK);
+    struct remelt_result_adler32_z r =
+        remelt_buffer_call_adler32_z(FUEL, seed, id, n);
     assert(r.status == REMELT_OK);
+    assert(remelt_buffer_copy_out(id, 0, output, n) == REMELT_OK);
+    assert(memcmp(input + offset, output, n) == 0);
     return r.value;
 }
 static uint64_t reference(const uint8_t *p, size_t n, uint64_t seed) {
@@ -83,8 +79,8 @@ int main(void) {
         for (unsigned i = 0; i < SIZE; ++i)
             input[i] = mode == 0 ? (uint8_t)(i * 29 + 5) : mode == 1 ? 0 : 255;
         assert(remelt_buffer_copy_in(id, 0, input, SIZE) == REMELT_OK);
-        assert(remelt_buffer_call_checksum(0, id, 0, SIZE, 1).status == REMELT_OUT_OF_FUEL);
-        assert(remelt_buffer_call_checksum(FUEL, id, SIZE, 1, 1).status == REMELT_TRAP);
+        assert(remelt_buffer_call_adler32_z(0, 1, id, SIZE).status == REMELT_OUT_OF_FUEL);
+        assert(remelt_buffer_call_adler32_z(FUEL, 1, id, SIZE + 1).status == REMELT_TRAP);
         for (size_t i = 0; i < sizeof lengths / sizeof *lengths; ++i) {
             size_t n = lengths[i], first = n / 3, tail = n - first;
             uint64_t expected = adler32_z(1, input, n);
@@ -103,8 +99,6 @@ int main(void) {
             assert(REMELT_SYMBOL_adler32_combine(left, right, tail) == expected);
             ++cases;
         }
-        assert(remelt_buffer_copy_out(id, 0, output, SIZE) == REMELT_OK);
-        assert(memcmp(input, output, SIZE) == 0);
     }
     assert(remelt_session_free(session) == REMELT_OK);
     assert(remelt_buffer_free(id) == REMELT_OK);
@@ -115,8 +109,8 @@ clang -O2 -c zlib/adler32.c -o native.o
 for level in "$@"; do
     level=${level#-O}
     echo "Checking C archive for zlib Adler-32 -O$level"
-    clang "-O$level" -S -emit-llvm adapter.c -o adapter.ll
-    "$REMELT" emit adapter.ll --opt --emit c-abi -o package
+    clang "-O$level" -S -emit-llvm zlib/adler32.c -o adler32.ll
+    "$REMELT" emit adler32.ll --opt --emit c-abi -o package
     python3 package/build.py --native --sessions
     clang -O2 -std=c11 -Wall -Wextra -Werror -fuse-ld=mold -Ipackage client.c \
         native.o package/libremelt.a -pthread -ldl -lm -o client

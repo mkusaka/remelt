@@ -59,3 +59,10 @@ to commit 4f90cd3 and use official Cargo on Ubuntu. Those 12-test
 results predate the vector-loop and immutable-load checks. Consult the
 workflow run for the target commit before relying on the expanded suite
 for any particular compiler version.
+
+
+The expanded local Linux x86-64 matrix passed 41 tests in 12 targets with
+Ohm 1.100.0-18, Clang and LLVM 19.1.7, and mold. The suite included the
+arithmetic, byte and word reductions at `-O2` and `-O3`. A subsequent
+[structural field-promotion check](promotion-proof.md) passed separately.
+The 18 and 20 jobs require their own evidence for this suite.

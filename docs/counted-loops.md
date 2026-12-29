@@ -60,9 +60,15 @@ visit for every modulus greater than one, both step directions and both
 observation points, as well as the fuel guard, arithmetic bounds and
 failure residue. The scaled model also proves preservation of the low
 residue and equivalence to the quotient counter. It uses mathematical indices, normalized endpoints,
-a constant limit and a positive constant cost. The recognizer, the
-correspondence of Rust masks to integer residues and preservation of
-arbitrary block bodies are separate obligations.
+a constant limit and a positive constant cost. The separate [machine arithmetic check](../proofs/count_words.rs)
+verified eight obligations. It checks the Rust mask expression for
+widths one through 64, wrapping subtraction followed by masking,
+the low-bit equality test and right shifts of both endpoints. It
+relates these operations to residues and quotients in the integer
+model. Run `verus proofs/count_words.rs` to repeat it. The source
+expressions are modeled explicitly, so a change to the emitter or
+runtime requires reviewing correspondence again. The recognizer
+and preservation of arbitrary block bodies remain outside these proofs.
 
 Run `cargo test --locked --test counted_loops` with the local Ohm
 frontend or CI Cargo. [The tests](../tests/counted_loops.rs) check

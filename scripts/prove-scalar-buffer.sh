@@ -21,7 +21,7 @@ define i64 @probe(ptr %p, i8 %x) {
 }
 IR
 "$compiler" emit scalar.ll -o scalar.rs
-grep -Fq 'invoke(entry_0,bytes.len(),args,fuel,5)' scalar.rs
+grep -Fq 'invoke::<2,POS>(entry_0,bytes.len(),args,fuel,5)' scalar.rs
 cat >> scalar.rs <<'RS'
 
 #[kani::proof]

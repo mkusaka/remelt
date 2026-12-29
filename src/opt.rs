@@ -60,7 +60,16 @@ pub fn promote(module: &mut Module) -> usize {
         return 0;
     }
     let mut count = 0;
-    'function: for f in &mut module.functions {
+    // A later Instance call may observe the next allocation ID. Defer
+    // removal until every dynamic allocation in the module is private.
+    let mut private = Vec::new();
+    let allocations = module
+        .functions
+        .iter()
+        .flat_map(|f| f.blocks.iter().flatten())
+        .filter(|i| matches!(i, Alloca(..) | Malloc(..) | Calloc(..) | Realloc(..)))
+        .count();
+    'function: for (id, f) in module.functions.iter_mut().enumerate() {
         if f.blocks.len() != 1 {
             continue;
         }
@@ -143,9 +152,19 @@ pub fn promote(module: &mut Module) -> usize {
                 _ => continue 'function,
             }
         }
-        count += rewrites.len();
         for (idx, inst) in rewrites {
-            f.blocks[0][idx] = inst
+            if matches!(f.blocks[0][idx], Alloca(..)) {
+                private.push((id, idx));
+            } else {
+                f.blocks[0][idx] = inst;
+                count += 1;
+            }
+        }
+    }
+    if private.len() == allocations {
+        count += private.len();
+        for (id, idx) in private {
+            module.functions[id].blocks[0][idx] = Nop;
         }
     }
     count

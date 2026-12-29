@@ -47,9 +47,17 @@ fn dispatch(name:&str,args:&[u64],fuel:u64)->Result<u64,String>{
 }
 
 pub fn run_with_buffer(name:&str,bytes:&mut [u8],args:&[u64],fuel:u64)->Result<u64,String>{
+    run_with_buffer_at::<0>(name,bytes,args,fuel)
+}
+
+#[inline]
+pub fn run_with_buffer_at<const POS: usize>(name:&str,bytes:&mut [u8],args:&[u64],fuel:u64)->Result<u64,String>{
 "#;
 
-const EXECUTE: &str = r#"    with_buffer(bytes,args,fuel,|m,all|execute(name,all,m)).map_err(String::from)
+const EXECUTE: &str = r#"    with_buffer(bytes,args,fuel,|m,all|{
+        if POS != 0 { position_buffer(all, POS)?; }
+        execute(name,all,m)
+    }).map_err(String::from)
 }
 
 fn execute(name: &str, args: &[u64], m: &mut Machine) -> Trap<u64> {
@@ -84,6 +92,11 @@ pub fn run(name:&str,args:&[u64],mut fuel:u64)->Result<u64,String>{
 }
 
 pub fn run_with_buffer(name:&str,bytes:&mut [u8],args:&[u64],fuel:u64)->Result<u64,String>{
+    run_with_buffer_at::<0>(name,bytes,args,fuel)
+}
+
+#[inline]
+pub fn run_with_buffer_at<const POS: usize>(name:&str,bytes:&mut [u8],args:&[u64],fuel:u64)->Result<u64,String>{
     if args.len() >= 65536 { return Err("argument count".into()); }
     let size = bytes.len() as u64;
     let mut remaining = fuel.checked_sub(size).ok_or("out of fuel")?;
@@ -91,6 +104,7 @@ pub fn run_with_buffer(name:&str,bytes:&mut [u8],args:&[u64],fuel:u64)->Result<u
     let mut all = Vec::with_capacity(args.len() + 1);
     all.push(1u64 << 32);
     all.extend_from_slice(args);
+    if POS != 0 { position_buffer(&mut all, POS)?; }
     let value = direct(name,&all,&mut remaining).unwrap_or(Err("unknown function"))?;
     remaining.checked_sub(size).ok_or("out of fuel")?;
     Ok(value)
@@ -152,11 +166,15 @@ pub fn run(_: &str, _: &[u64], _: u64) -> Result<u64, String> {
 pub fn run_with_buffer(_: &str, _: &mut [u8], _: &[u64], _: u64) -> Result<u64, String> {
     Err("unknown function".into())
 }
+pub fn run_with_buffer_at<const POS: usize>(_: &str, _: &mut [u8], _: &[u64], _: u64) -> Result<u64, String> {
+    Err("unknown function".into())
+}
 "#,
         );
         s.push_str(PURE_INSTANCE);
         return Ok(s);
     }
+    s.push_str(include_str!("buffer_position.rs"));
     let runtime = include_str!("runtime.rs")
         .split("#[cfg(test)]")
         .next()
@@ -240,7 +258,7 @@ impl Default for Instance { fn default()->Self { Self::new() } }
     }
     s.push_str(PRELUDE);
     if matches!(backend, dag::Backend::WithViews) {
-        s.push_str("    if let Some(value)=direct_buffer(name,bytes,args,fuel){return value.map_err(String::from)}\n");
+        s.push_str("    if POS == 0 { if let Some(value)=direct_buffer(name,bytes,args,fuel){return value.map_err(String::from)} }\n");
     }
     s.push_str(EXECUTE);
     for (id, f) in module.functions.iter().enumerate() {
@@ -474,6 +492,24 @@ fn scalar(s: &mut String, inst: &Inst) -> std::fmt::Result {
             };
             writeln!(s, "r[{d}] = u64::from({} {symbol} {});", value(a), value(b))
         }
+        Bin(d, ref op, w, a, b) if matches!(op.as_str(), "smin" | "smax" | "umin" | "umax") => {
+            let method = if op.ends_with("min") { "min" } else { "max" };
+            if op.starts_with('s') {
+                writeln!(
+                    s,
+                    "r[{d}] = (signed({}, {w}).{method}(signed({}, {w})) as u64) & mask({w});",
+                    expr(a),
+                    expr(b)
+                )
+            } else {
+                writeln!(
+                    s,
+                    "r[{d}] = ({} & mask({w})).{method}({} & mask({w}));",
+                    expr(a),
+                    expr(b)
+                )
+            }
+        }
         Bin(d, ref op, w, a, b) if matches!(op.as_str(), "udiv" | "urem") => {
             let method = if op == "udiv" {
                 "checked_div"
@@ -598,7 +634,12 @@ pub fn run(name:&str,args:&[u64],fuel:u64) -> Result<u64,String> {
     s.push_str(
         r#"
 pub fn run_with_buffer(name:&str,bytes:&mut [u8],args:&[u64],fuel:u64)->Result<u64,String>{
-    fn invoke<const N:usize>(
+    run_with_buffer_at::<0>(name,bytes,args,fuel)
+}
+
+#[inline]
+pub fn run_with_buffer_at<const POS: usize>(name:&str,bytes:&mut [u8],args:&[u64],fuel:u64)->Result<u64,String>{
+    fn invoke<const N:usize,const INDEX:usize>(
         entry:fn(&[u64;N],u64)->Trap<u64>, len:usize, args:&[u64], fuel:u64, cost:u64
     )->Trap<u64>{
         if args.len() >= 65536 { return Err("argument count"); }
@@ -610,6 +651,7 @@ pub fn run_with_buffer(name:&str,bytes:&mut [u8],args:&[u64],fuel:u64)->Result<u
         if tail.len() != args.len() { return Err("argument count"); }
         *pointer = 1u64 << 32;
         tail.copy_from_slice(args);
+        if INDEX != 0 { position_buffer(&mut all, INDEX)?; }
         let value = entry(&all, budget)?;
         budget.checked_sub(cost).and_then(|n| n.checked_sub(size)).ok_or("out of fuel")?;
         Ok(value)
@@ -620,8 +662,9 @@ pub fn run_with_buffer(name:&str,bytes:&mut [u8],args:&[u64],fuel:u64)->Result<u
     for (id, f) in module.functions.iter().enumerate() {
         writeln!(
             s,
-            r#"{:?} => invoke(entry_{id},bytes.len(),args,fuel,{}),"#,
+            r#"{:?} => invoke::<{},POS>(entry_{id},bytes.len(),args,fuel,{}),"#,
             f.name,
+            f.args.len(),
             f.blocks[0].len()
         )
         .unwrap();

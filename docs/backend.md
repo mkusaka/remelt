@@ -324,3 +324,26 @@ to a zero divisor and budget failure before arithmetic. The
 [unsigned division lemma](../proofs/division.rs) bounds the quotient by
 the dividend and the remainder by the positive divisor, so a successful
 result already fits the masked width.
+
+## Integer extrema
+
+The scalar emitter compares masked operands for unsigned extrema and
+sign-extended operands for signed extrema. The signed operation's result
+is masked back to the declared width. The same rules apply to lanes of
+fixed-width vector min/max and their integer reductions. The
+[template checks](formal-verification.md#integer-templates) include four
+intrinsics at each of 64 widths.
+
+For one function `pick` calling `llvm.umax.i32` on two arguments, the
+local standalone Rust source shrank from 10,466 to 3,367 bytes. A
+consumer passing two unknown u32 words and fuel 2 to `entry_0` previously
+retained a call to the binary-operation helper, two stack allocations
+and a failure path. Appending this function and compiling with
+`rustc --edition=2024 --crate-type lib -O --emit llvm-ir` under
+Ohm 1.100.0-18 reduced the body to `llvm.umax.i32` and a return.
+
+```rust
+pub fn probe(x: u32, y: u32) -> u32 {
+    entry_0(&[x.into(), y.into()], 2).unwrap() as u32
+}
+```

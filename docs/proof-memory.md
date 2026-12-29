@@ -198,3 +198,17 @@ As a local negative control, changing only `tail.get(..n)` to
 `tail.get(..0)` in a temporary runtime copy caused Verus to reject the
 closure postcondition. This checks that the extractor keeps the actual
 lookup expression and the closure contract is independently enforced.
+
+## Buffer argument placement
+
+The [position adapter](../src/buffer_position.rs) starts with a newly
+allocated guest token followed by all scalars. A forward shift of the
+scalar prefix puts the saved pointer into its requested position.
+The [Verus extraction](../proofs/position.py) uses the production guard,
+indexing expressions and assignments and expands the Rust range loop
+into a while loop with the same bounds. For any slice and index it proves
+that out-of-range requests leave the entire slice unchanged. Otherwise
+the pointer occupies the requested position, prefix scalars move down one
+index, and the suffix retains its order and values. This does not assume
+that argument values differ. Kani checks the unmodified range loop on a
+five-word array with arbitrary contents and index.

@@ -101,3 +101,11 @@ interpreter. It stages the two byte arrays as data files in a private
 temporary directory and keeps paths and bytes out of the generated Rust.
 Use trusted inputs and a private temporary filesystem. As with scalar
 verification, the executable runs locally with the caller's privileges.
+
+Use `--buffer-index N` with `--buffer` when the pointer is not the
+first argument. Number the original argument positions starting at zero.
+For a function declared as `unsigned f(unsigned seed, void *data, unsigned len)`,
+use `remelt verify module.ll --buffer input.bin --buffer-index 1 -- f 7 3`.
+Only the pointer is omitted from the argument list. The CLI keeps the
+other arguments in order. An out-of-range position fails before executing
+the guest, and no output file is created.

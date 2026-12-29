@@ -44,8 +44,8 @@ A matching digest alone proves no property.
 
 The [result checker](../scripts/check-proof-results.py) also compares
 the per-unit Verus counts and the names and totals from Kani logs to
-the inventory. This revision expects 212 obligations in 28 units and
-43 Kani harnesses in 46 executions, since three lane proofs run in both
+the inventory. This revision expects 222 obligations in 30 units and
+44 Kani harnesses in 47 executions, since three lane proofs run in both
 emission modes. CI requires successful exits and matching logs.
 The parser depends on the pinned tool versions. Review changes to
 summary formats before accepting new evidence.
@@ -89,25 +89,27 @@ and depth rules to the production expressions.
 | Group | Templates |
 | --- | ---: |
 | Modular add, subtract, multiply and bitwise AND, OR, XOR | 384 |
+| Signed and unsigned min/max intrinsics | 256 |
 | All integer comparison predicates | 640 |
 | Scalar integer select | 64 |
 | All legal width pairs for trunc, zext and sext | 6,048 |
 | Every valid constant count for shl, lshr and ashr | 6,240 |
 
-Each of the 13,376 functions is accepted by llvm-as. In both default and
+Each of the 13,632 functions is accepted by llvm-as. In both default and
 optimized emission the checker matches its complete entry text, including
 argument masks, register count, two-unit fuel threshold, result mask and
-dispatch route. It requires 26,752 matches. For each template a handwritten
+dispatch route. It requires 27,264 matches. For each template a handwritten
 SMT translation models the Rust 64-bit operations, masking and signed
 shifts. A separate native-width bit-vector expression models the
 corresponding LLVM operation. Both use the same opcode and width enumeration. The disjunction of differences in each of
-168 groups must be unsatisfiable for arbitrary incoming u64 words. The
+170 groups must be unsatisfiable for arbitrary incoming u64 words. The
 guard rejects both insufficient budgets before execution. This checks
 the named entry shapes with the documented semantics of Rust helpers.
 It does not quantify over arbitrary Rust syntax, arbitrary operand graphs,
 noncanonical LLVM text, arithmetic flags or multi-operation composition.
-This enumeration covers 14 primary opcode names. It excludes variable
-shifts, division, remainder, pointer casts, vectors, aggregates and calls.
+This enumeration covers 14 primary opcode names and calls to the four
+integer min/max intrinsics. It excludes variable shifts, division,
+remainder, pointer casts, vectors, aggregates and arbitrary calls.
 Some have narrower runtime or model checks below.
 
 ### Floating point

@@ -46,10 +46,11 @@ class Rule:
     expression: str
     llvm: str
     rust: str
+    declaration: str = ""
 
     def ir(self):
         args = ", ".join(f"i{w} %x{i}" for i, w in enumerate(self.widths))
-        return (f"define i{self.output} @{self.name}({args}) {{\n"
+        return (self.declaration + f"define i{self.output} @{self.name}({args}) {{\n"
                 f"  %v = {self.instruction}\n  ret i{self.output} %v\n}}\n")
 
     def entry(self, index):
@@ -77,6 +78,23 @@ def rules(w):
         yield Rule(f"{op}_{w}", (w, w), w, f"{op} i{w} %x0, %x1",
                    f"{expr} & mask({w})", f"(bv{op} {a} {b})",
                    masked(f"(bv{op} {p} {q})", w))
+    for op, relation in (("smin", "bvsle"), ("smax", "bvsge"),
+                         ("umin", "bvule"), ("umax", "bvuge")):
+        method = op[1:]
+        pred = "bv" + op[0] + ("lt" if method == "min" else "gt")
+        if op.startswith("s"):
+            left, right = signed(p, w), signed(q, w)
+            expr = (f"(signed(r[0], {w}).{method}(signed(r[1], {w})) as u64)"
+                    f" & mask({w})")
+        else:
+            left, right = masked(p, w), masked(q, w)
+            expr = f"(r[0] & mask({w})).{method}(r[1] & mask({w}))"
+        target = f"@llvm.{op}.i{w}"
+        yield Rule(f"{op}_{w}", (w, w), w,
+                   f"call i{w} {target}(i{w} %x0, i{w} %x1)", expr,
+                   f"(ite ({relation} {a} {b}) {a} {b})",
+                   masked(f"(ite ({pred} {left} {right}) {left} {right})", w),
+                   f"declare i{w} {target}(i{w}, i{w})\n")
     for op, symbol in (("eq", "=="), ("ne", "!="), ("ult", "<"), ("ule", "<="),
                        ("ugt", ">"), ("uge", ">="), ("slt", "<"), ("sle", "<="),
                        ("sgt", ">"), ("sge", ">=")):
@@ -163,7 +181,7 @@ def main():
                     validate_output(group,output)
                 groups.append(group)
     total = sum(map(len,groups))
-    if total != 13376:
+    if total != 13632:
         raise ValueError(f"incomplete inventory: {total}")
     prove(args.z3, groups)
     print(f"Verified {total} scalar templates, {2*total} emitted entries, {len(groups)} unsat groups")

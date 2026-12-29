@@ -15,7 +15,7 @@ use std::{
     process::{Command, ExitCode, Stdio},
 };
 
-const HELP:&str="remelt [check|run|verify|emit] INPUT.ll|INPUT.bc [--link MODULE]... [--emit rust|crate|c-abi] [-o OUTPUT | --check-output FILE] [--opt] [--fuel N] [--buffer FILE [--buffer-out NEW_FILE]] [-- FUNCTION [U64 ...]]
+const HELP:&str="remelt [check|run|verify|emit] INPUT.ll|INPUT.bc [--link MODULE]... [--emit rust|crate|c-abi] [-o OUTPUT | --check-output FILE] [--opt] [--fuel N] [--buffer FILE [--buffer-index N] [--buffer-out NEW_FILE]] [-- FUNCTION [U64 ...]]
 Default command: emit. Generated Rust goes to stdout by default. Use -o to create a new file.
 Use --check-output FILE to compare generated Rust without writing.
 Crate and C ABI output require -o followed by a new directory name.
@@ -181,6 +181,7 @@ fn cli() -> Result<(), String> {
     let mut output_format = None;
     let mut buffer = None;
     let mut buffer_out = None;
+    let mut buffer_index = None;
     let mut optimize = false;
     let mut fuel = 1_000_000;
     while let Some(flag) = args.next() {
@@ -203,6 +204,14 @@ fn cli() -> Result<(), String> {
             "--buffer" if matches!(mode, "run" | "verify") && buffer.is_none() => {
                 buffer = Some(args.next().ok_or(HELP)?);
             }
+            "--buffer-index" if matches!(mode, "run" | "verify") && buffer_index.is_none() => {
+                buffer_index = Some(
+                    args.next()
+                        .ok_or(HELP)?
+                        .parse::<usize>()
+                        .map_err(|_| "invalid buffer index")?,
+                );
+            }
             "--buffer-out" if matches!(mode, "run" | "verify") && buffer_out.is_none() => {
                 buffer_out = Some(args.next().ok_or(HELP)?);
             }
@@ -224,6 +233,10 @@ fn cli() -> Result<(), String> {
     if buffer.is_none() && buffer_out.is_some() {
         return Err("--buffer-out requires --buffer".into());
     }
+    if buffer.is_none() && buffer_index.is_some() {
+        return Err("--buffer-index requires --buffer".into());
+    }
+    let index = buffer_index.unwrap_or(0);
     let ir = linked(&paths)?;
     let mut module = parser::parse(&ir)?;
     if optimize && mode != "verify" {
@@ -248,7 +261,9 @@ fn cli() -> Result<(), String> {
                 None
             };
             let expected = match &mut bytes {
-                Some(data) => interpreter::run_with_buffer(&module, &name, data, &values, fuel)?,
+                Some(data) => {
+                    interpreter::run_with_buffer_at(&module, &name, data, &values, fuel, index)?
+                }
                 None => interpreter::run(&module, &name, &values, fuel)?,
             };
             if mode == "verify" {
@@ -263,7 +278,10 @@ fn cli() -> Result<(), String> {
                     &values,
                     fuel,
                     expected,
-                    initial.as_deref().zip(bytes.as_deref()),
+                    initial
+                        .as_deref()
+                        .zip(bytes.as_deref())
+                        .map(|(a, b)| (index, a, b)),
                 )?;
             }
             if let (Some(path), Some(data)) = (buffer_out, bytes) {

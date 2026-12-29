@@ -14,9 +14,16 @@ IR directly bypasses validation.
 - `run(name: &str, args: &[u64], fuel: u64) -> Result<u64, String>` accepts
   argument bit patterns. Integer arguments are truncated to their declared
   widths. Floating-point values use their IEEE bit representations.
-- `run_with_buffer`, when available, takes the buffer after the name. Its
-  first guest argument is the virtual buffer address. A failed call does
-  not commit guest writes to the host slice.
+- `run_with_buffer(name, bytes, args, fuel)` places the guest pointer first.
+  Generated Rust also offers `run_with_buffer_at::<POS>(name, bytes, args, fuel)`.
+  The zero-based position inserts the guest pointer among the scalar bit
+  patterns in `args`. For example, a seed, pointer and length use
+  `run_with_buffer_at::<1>("adler32_z", &mut data, &[1, len], fuel)`.
+  The caller supplies the length explicitly. Position zero uses the same
+  path as `run_with_buffer`. A position greater than `args.len()` fails,
+  and failed calls never commit writes to the host slice. The Rust API
+  accepts raw bit patterns, so the caller must select the correct position.
+  The [generated C header](c-abi.md) derives it from the LLVM signature.
 - `entry_N` and `NAME_N` are optional generated specializations. They are
   stable only within the generated artifact. The same restriction applies
   to read-only buffer entries `buffer_N` and `BUFFER_NAME_N`. Regenerate consumers together

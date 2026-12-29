@@ -4,7 +4,7 @@ fn with_buffer(
     bytes: &mut [u8],
     args: &[u64],
     fuel: u64,
-    execute: impl FnOnce(&mut Machine, &[u64]) -> Trap<u64>,
+    execute: impl FnOnce(&mut Machine, &mut [u64]) -> Trap<u64>,
 ) -> Trap<u64> {
     if args.len() >= 65536 {
         return Err("argument count");
@@ -23,7 +23,7 @@ fn with_buffer(
     let mut all = Vec::with_capacity(args.len() + 1);
     all.push(ptr);
     all.extend_from_slice(args);
-    let result = execute(&mut machine, &all)?;
+    let result = execute(&mut machine, &mut all)?;
     machine.charge(size)?;
     let output = machine.access(ptr, bytes.len())?;
     if output.iter().any(Option::is_none) {
