@@ -28,46 +28,102 @@ pub fn fold(module: &mut Module) -> usize {
     count
 }
 
-// Eliminate private scalar slots only in call-free single-block modules.
-// All memory operations must refer directly to slots. No address may be
-// observed, stored as a value or returned. Reject the entire rewrite if
-// any read lacks a preceding write of the same width.
+// Identify a field by the allocation register and byte offset, independent
+// of the GEP chain used to reach it. Track every occupied byte. At most eight
+// map entries per store, even for a sparsely accessed array.
+#[derive(Clone, Copy)]
+struct Location {
+    root: usize,
+    offset: u32,
+    size: usize,
+}
+
+impl Location {
+    fn window(self, width: u32) -> Option<std::ops::Range<u32>> {
+        let end = self.offset.checked_add(width.div_ceil(8))?;
+        (end as usize <= self.size).then_some(self.offset..end)
+    }
+}
+
+// A call-free straight-line function can forward an initialized load only
+// when every overlapping store describes exactly the same field. Reject
+// the entire plan before modifying any instruction if an address escapes.
 pub fn promote(module: &mut Module) -> usize {
     use crate::Val::Reg;
+    use std::collections::BTreeMap;
     if module.functions.iter().any(|f| {
-        f.blocks.len() != 1
-            || f.blocks[0]
-                .iter()
-                .any(|i| matches!(i, Call(..) | Indirect(..)))
+        f.blocks
+            .iter()
+            .flatten()
+            .any(|i| matches!(i, Call(..) | Indirect(..)))
     }) {
         return 0;
     }
     let mut count = 0;
     'function: for f in &mut module.functions {
-        let mut slots = vec![None; f.regs];
+        if f.blocks.len() != 1 {
+            continue;
+        }
+        let mut slots: Vec<Option<Location>> = vec![None; f.regs];
+        let mut bytes = BTreeMap::new();
         let mut rewrites = Vec::new();
+        let mut total = 0;
         for (i, inst) in f.blocks[0].iter().enumerate() {
             let escapes = |v| matches!(v,Reg(r) if slots[r].is_some());
             match *inst {
-                Alloca(d, n) if (1..=8).contains(&n) => {
-                    slots[d] = Some((n, None));
+                Alloca(d, n) if (1..=4096).contains(&n) => {
+                    total += n;
+                    if total > 1024 * 1024 {
+                        continue 'function;
+                    }
+                    slots[d] = Some(Location {
+                        root: d,
+                        offset: 0,
+                        size: n,
+                    });
+                    rewrites.push((i, Nop));
+                }
+                Gep(d, Reg(base), stride, width, Imm(index)) => {
+                    let Some(loc) = slots[base] else {
+                        continue 'function;
+                    };
+                    let Ok(off) = gep(u64::from(loc.offset), stride, width, index) else {
+                        continue 'function;
+                    };
+                    if off > loc.size as u64 {
+                        continue 'function;
+                    }
+                    slots[d] = Some(Location {
+                        offset: off as u32,
+                        ..loc
+                    });
                     rewrites.push((i, Nop));
                 }
                 Store(w, v, Reg(p)) if !escapes(v) => {
-                    let Some((bytes, value)) = &mut slots[p] else {
+                    let Some(loc) = slots[p] else {
                         continue 'function;
                     };
-                    if *bytes != w.div_ceil(8) as usize {
+                    let Some(window) = loc.window(w) else {
                         continue 'function;
+                    };
+                    for at in window {
+                        if let Some((start, width, _)) =
+                            bytes.insert((loc.root, at), (loc.offset, w, v))
+                            && (start != loc.offset || width != w)
+                        {
+                            continue 'function;
+                        }
                     }
-                    *value = Some((w, v));
                     rewrites.push((i, Nop));
                 }
                 Load(d, w, Reg(p)) => {
-                    let Some((_, Some((width, v)))) = slots[p] else {
+                    let Some(loc) = slots[p] else {
                         continue 'function;
                     };
-                    if w != width {
+                    let Some(&(start, width, v)) = bytes.get(&(loc.root, loc.offset)) else {
+                        continue 'function;
+                    };
+                    if start != loc.offset || width != w {
                         continue 'function;
                     }
                     rewrites.push((i, Select(d, Imm(1), v, v)));

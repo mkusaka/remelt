@@ -5,6 +5,10 @@ use std::collections::BTreeSet;
 
 fn accepted(op: &str) -> (&'static str, u64) {
     match op {
+        "invoke" => (
+            "%invoke = invoke i8 @helper()\nto label %ok unwind label %failed\nok:\nret i8 %invoke\nfailed:\n%e = landingpad { ptr, i32 }\ncleanup\nresume { ptr, i32 } %e",
+            11,
+        ),
         "fneg" => (
             "%v = fneg float 3.0\n%r = fptosi float %v to i8\nret i8 %r",
             253,
@@ -148,7 +152,6 @@ fn accepted(op: &str) -> (&'static str, u64) {
 
 fn rejected(op: &str) -> &'static str {
     match op {
-        "invoke" => "invoke void @g() to label %next unwind label %error",
         "resume" => "resume {ptr, i32} %e",
 
         "cleanupret" => "cleanupret from %pad unwind to caller",
@@ -188,7 +191,10 @@ fn documented_llvm19_inventory() {
                 let (body, value) = accepted(op);
                 assert!(body.split_whitespace().any(|s| s == op));
                 let symbol = format!("probe_{op}");
-                let case = if op == "va_arg" {
+                let case = if op == "invoke" {
+                    include_str!("invoke.ll").replace("; INSERT_BODY", body)
+                        + "\ndefine i8 @helper() {\nret i8 11\n}"
+                } else if op == "va_arg" {
                     include_str!("variadic.ll").replace("; INSERT_BODY", body)
                 } else {
                     format!(
@@ -222,7 +228,7 @@ fn documented_llvm19_inventory() {
         }
     }
     assert_eq!(ids, (1..=67).filter(|id| !matches!(id, 58 | 59)).collect());
-    assert_eq!(supported, 56);
+    assert_eq!(supported, 57);
 }
 
 #[test]

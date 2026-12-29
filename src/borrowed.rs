@@ -19,7 +19,7 @@ fn view_load(bytes: &[u8], ptr: u64, width: u32) -> Trap<u64> {
 
 // Retain both transfer charges and their error order, even though all bytes
 // are initialized, cannot be modified and therefore need no physical copy.
-#[inline]
+#[inline(always)]
 fn view_call(
     bytes: &[u8],
     args: &[u64],

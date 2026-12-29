@@ -7,9 +7,9 @@ operation, scheduler or shared mutable machine coordinates these calls.
 The CLI also uses a reader thread for subprocess output. That separate
 I/O path is outside this experiment.
 
-## C buffer handles
+## C buffer and session handles
 
-The optional [C buffer adapter](c-abi.md) has one shared operation.
+The optional [C adapter](c-abi.md) has one shared operation.
 A process-wide relaxed atomic issues nonzero handles to thread-local
 slots. The counter provides uniqueness. It does not publish memory
 between threads. A checked increment makes the maximum counter value a
@@ -35,6 +35,10 @@ Two workers contend for the first two IDs in one model and for the last
 available ID in another. The tests check that competing calls never get
 the same live ID, a released handle fails, a later allocation rejects
 prior IDs, and exhaustion cannot wrap the counter back to zero. The
+third model exercises a session racing with a buffer and another session.
+It substitutes a tracked private counter for the guest, includes the
+actual session adapter, and checks independent updates, invalid IDs,
+explicit release, thread exit and stale IDs after reopening. The
 tests bound thread and operation counts. They do not prove fairness,
 resource availability, pthread internals or shared guest execution.
 Loom is a verification-only dependency.

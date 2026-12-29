@@ -72,3 +72,61 @@ fn reject_unvalidated_vector_operations() {
         assert!(parser::parse(&ir).is_err(), "{body}");
     }
 }
+
+#[test]
+fn integer_reductions_and_splats() {
+    // Exercise signed vs unsigned extrema and wraparound of both monoids.
+    let values = [250u8, 3, 12, 30];
+    for (op, expected) in [
+        ("add", values.into_iter().fold(0u8, u8::wrapping_add)),
+        ("mul", values.into_iter().fold(1u8, u8::wrapping_mul)),
+        ("or", 250 | 3 | 12 | 30),
+        ("and", 250 & 3 & 12 & 30),
+        ("xor", 250 ^ 3 ^ 12 ^ 30),
+        ("smin", 250),
+        ("smax", 30),
+        ("umin", 3),
+        ("umax", 250),
+    ] {
+        let ir = format!(
+            r#"
+define i8 @fold() {{
+  %v = add <4 x i8> <i8 249, i8 2, i8 11, i8 29>, splat (i8 1)
+  %out = call i8 @llvm.vector.reduce.{op}.v4i8(<4 x i8> %v)
+  ret i8 %out
+}}
+"#
+        );
+        let module = parser::parse(&ir).unwrap();
+        assert_eq!(
+            interpreter::run(&module, "fold", &[], 8),
+            Ok(expected.into()),
+            "{op}"
+        );
+        assert!(interpreter::run(&module, "fold", &[], 7).is_err());
+        codegen::generate(&module).unwrap();
+    }
+    let single=parser::parse("define i8 @single() {\n  %r = call i8 @llvm.vector.reduce.mul.v1i8(<1 x i8> <i8 19>)\n  ret i8 %r\n}\n").unwrap();
+    assert_eq!(interpreter::run(&single, "single", &[], 2), Ok(19));
+}
+
+#[test]
+fn reject_bad_reductions_and_incoming_vector_edges() {
+    for body in [
+        "%x = call i8 @llvm.vector.reduce.xor.v2i8(<2 x i8> <i8 1, i8 poison>)",
+        "%x = call i16 @llvm.vector.reduce.xor.v2i8(<2 x i8> zeroinitializer)",
+        "%x = call i8 @llvm.vector.reduce.xor.v4i8(<2 x i8> zeroinitializer)",
+        "%x = call i8 @llvm.vector.reduce.sub.v2i8(<2 x i8> zeroinitializer)",
+        "%x = call i8 @llvm.vector.reduce.xor.v2i8(<2 x i8> splat (i16 0))",
+        "%x = call fastcc i8 @llvm.vector.reduce.xor.v2i8(<2 x i8> zeroinitializer)",
+        "%x = shufflevector <2 x i8> zeroinitializer, <2 x i8> poison, <1 x i32> <i32 poison>",
+        "br label %b\nb:\n%v = phi <2 x i8> [ %next, %entry ]\n%next = add <2 x i8> %v, %v",
+        "br label %b\nb:\n%v = phi <2 x i8> [ %arg, %entry ]",
+        "br label %b\nb:\n%v = phi <2 x i8> [ poison, %entry ]",
+        "%a = add <2 x i8> zeroinitializer, zeroinitializer\nbr label %b\nb:\n%v = phi <2 x i16> [ %a, %entry ]",
+        "%a = insertelement <2 x i8> poison, i8 4, i32 0\nbr label %b\nb:\n%v = phi <2 x i8> [ %a, %entry ]",
+    ] {
+        let ir = format!("define void @f(i8 %arg) {{\nentry:\n{body}\nret void\n}}\n");
+        assert!(parser::parse(&ir).is_err(), "{body}");
+    }
+}

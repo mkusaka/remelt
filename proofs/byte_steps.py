@@ -1,0 +1,108 @@
+"""Validate one iteration of the actual guest IR against the byte scan recurrence."""
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+def prove(name, body, expected):
+    length = name in ("strlen", "strnlen")
+    compare = name in ("strcmp", "strncmp", "memcmp", "bcmp")
+    bounded = name in ("strnlen", "strncmp", "memcmp", "bcmp", "memchr")
+    stop_zero = name in ("strcmp", "strncmp", "strchr")
+    blocks = {}
+    for line in map(str.strip, body.splitlines()):
+        if line.endswith(":"):
+            label = line[:-1]
+            assert label not in blocks
+            blocks[label] = []
+        else:
+            blocks[label].append(line)
+    entry = [] if length or compare else ["%key = trunc i32 %c to i8"]
+    assert blocks["entry"] == entry + ["br label %loop"]
+    assert blocks["loop"].pop(0) == "%i = phi i64 [ 0, %entry ], [ %next, %step ]"
+    assert blocks["step"] == ["%next = add i64 %i, 1", "br label %loop"]
+    # The symbolic byte at each stream's current offset is unconstrained.
+    # Reject all modifications of the load addresses or the recurrence.
+    fixed = {
+        "%p = getelementptr i8, ptr %a, i64 %i": "p",
+        "%q = getelementptr i8, ptr %b, i64 %i": "q",
+        "%x = load i8, ptr %p": "x",
+        "%y = load i8, ptr %q": "y",
+        "%l = zext i8 %x to i32": "l",
+        "%r = zext i8 %y to i32": "r",
+        "%d = sub i32 %l, %r": "d",
+    }
+    returns = {"ret ptr %p": "hit", "ret ptr null": "miss", "ret i64 %i": "len",
+               "ret i32 %d": "diff", "ret i32 0": "equal"}
+    # Encode results as tags. The exact instructions above determine the
+    # payload, including the unsigned operands of the signed difference.
+    tags = ["next", "hit", "miss", "len", "diff", "equal"]
+    def tag(kind):
+        return f"(_ bv{tags.index(kind)} 3)"
+
+    def evaluate(label, seen, values, reads):
+        assert label not in seen and len(seen) < 10
+        if label == "step":
+            return tag("next"), reads
+        values = values.copy()
+        for line in blocks[label][:-1]:
+            if line in fixed:
+                reg = fixed[line]
+                assert reg not in values
+                values[reg] = reg
+                if reg in ("x", "y"):
+                    reads += reg
+            else:
+                match = re.fullmatch(r"%(\w+) = icmp (eq|ne) i(8|64) %(\w+), (%\w+|0)", line)
+                assert match, line
+                reg, op, width, a, b = match.groups()
+                right = values[b[1:]] if b != "0" else f"(_ bv0 {width})"
+                values[reg] = f"({'=' if op == 'eq' else 'distinct'} {values[a]} {right})"
+        end = blocks[label][-1]
+        if end in returns:
+            return tag(returns[end]), reads
+        if end.startswith("br label %"):
+            return evaluate(end[10:], seen | {label}, values, reads)
+        cond, yes, no = re.fullmatch(r"br i1 %(\w+), label %(\w+), label %(\w+)", end).groups()
+        branches = [evaluate(edge, seen | {label}, values, reads) for edge in (yes, no)]
+        return tuple(f"(ite {values[cond]} {a} {b})" for a, b in zip(*branches))
+
+    # LLVM assembly is independently checked by llvm-as, including dominance.
+    actual, reads = evaluate("loop", set(), {"i":"i", "n":"n", "key":"key"}, "none")
+    miss = tag("len" if length else "equal" if compare else "miss")
+    otherwise = f"(ite (= x #x00) {miss} {tag('next')})" if stop_zero else tag("next")
+    pred = "(distinct x y)" if compare else "(= x #x00)" if length else "(= x key)"
+    success = tag("diff" if compare else "len" if length else "hit")
+    spec = f"(ite {pred} {success} {otherwise})"
+    required = "nonexy" if compare else "nonex"
+    if bounded:
+        spec = f"(ite (= i n) {miss} {spec})"
+        required = f"(ite (= i n) none {required})"
+    query = f"""(set-logic QF_BV)
+(declare-const i (_ BitVec 64))
+(declare-const n (_ BitVec 64))
+(declare-const x (_ BitVec 8))
+(declare-const y (_ BitVec 8))
+(declare-const key (_ BitVec 8))
+(define-fun none () (_ BitVec 2) #b00)
+(define-fun nonex () (_ BitVec 2) #b01)
+(define-fun nonexy () (_ BitVec 2) #b10)
+(assert (or (distinct {actual} {spec}) (distinct {reads} {required})))
+(check-sat)"""
+    answer = subprocess.run([sys.argv[1], "-in"], input=query, text=True,
+                            capture_output=True, check=True, timeout=20).stdout.strip()
+    if answer != expected:
+        raise ValueError(f"{name}: expected {expected}, got {answer}")
+
+
+if not __debug__:
+    raise SystemExit("assertions required")
+ir = Path("src/libc.ll").read_text()
+subprocess.run(["llvm-as", "src/libc.ll", "-o", "/dev/null"], check=True)
+for name in ("strlen", "strnlen", "strcmp", "strncmp", "memcmp", "bcmp", "memchr", "strchr"):
+    body, = re.findall(rf"^define \w+ @{name}\([^\n]+\) \{{\n(.*?)\n\}}", ir, re.M | re.S)
+    prove(name, body, "unsat")
+    flipped = re.sub(r"icmp (ne|eq)", lambda m: "icmp eq" if m[1]=="ne" else "icmp ne", body, count=1)
+    prove(name, flipped, "sat")
+print("8 guest byte scan transitions and negative controls verified")

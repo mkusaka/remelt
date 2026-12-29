@@ -137,6 +137,7 @@ fn borrowed_word_checks_address_and_budget() {
     let ptr: u64 = kani::any();
     let fuel: u64 = kani::any();
     let result = direct_buffer("peek", &bytes, &[ptr], fuel).unwrap();
+    assert_eq!(buffer_0(&bytes, &[ptr], fuel), result);
     let id = ptr >> 32;
     let off = ptr as u32;
     if fuel < 5 {

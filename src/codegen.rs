@@ -119,7 +119,7 @@ fn finish_pure(mut s: String, runtime: &str) -> Result<String, String> {
     let section = |start: &str| runtime.find(start).ok_or("missing runtime section");
     let machine = section("pub(crate) struct Machine")?;
     let mask = section("pub(crate) fn mask(")?;
-    let gep = section("pub(crate) fn gep(")?;
+    let gep = section("#[inline]\npub(crate) fn gep(")?;
     let bin = section("pub(crate) fn bin(")?;
     s.push_str(&runtime[..machine]);
     s.push_str(&runtime[mask..gep]);

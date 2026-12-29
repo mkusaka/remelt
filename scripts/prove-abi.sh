@@ -10,7 +10,7 @@ compiler=$(realpath "$REMELT")
 verifier=$(command -v "${KANI:-kani}")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cat src/driver/abi_atomic.rs src/driver/abi_buffer.rs > "$work/staging.rs"
+cat src/driver/abi_atomic.rs src/driver/abi_handle.rs src/driver/abi_buffer.rs > "$work/staging.rs"
 cd "$work"
 cat > scalar.ll <<'IR'
 define i8 @add(i8 %a, i8 %b) {
@@ -52,8 +52,37 @@ fn checked_scalar_abi() {
         }
     }
 }
+
+#[kani::proof]
+#[kani::unwind(16)]
+fn checked_abi_session() {
+    let a: u8 = kani::any();
+    let b: u8 = kani::any();
+    let fuel: u64 = kani::any();
+    let mut slot = remelt_sessions::SessionSlot::default();
+    let id = slot.open().unwrap();
+    assert_ne!(id, 0);
+    assert_eq!(slot.open(), None);
+    assert_eq!(slot.close(0), None);
+    let args = [u64::from(a), u64::from(b)];
+    let guest = slot.get(id).unwrap();
+    let result = guest.run("quotient", &args, fuel);
+    assert_eq!(result.is_ok(), fuel >= 2 && b != 0);
+    let follow = guest.run("add", &args, 2);
+    if result.is_ok() {
+        assert_eq!(follow.unwrap(), u64::from(a.wrapping_add(b)));
+    } else {
+        assert!(follow.is_err());
+    }
+    assert_eq!(slot.close(id), Some(0));
+    assert_eq!(slot.close(id), None);
+    let next = slot.open().unwrap();
+    assert_ne!(next, id);
+    assert!(slot.get(id).is_none());
+    assert_eq!(slot.get(next).unwrap().run("add", &args, 2).unwrap(), u64::from(a.wrapping_add(b)));
+}
 RS
-RUSTFLAGS=--edition=2024 "$verifier" --output-format terse generated/lib.rs
+RUSTFLAGS="--edition=2024 --cfg remelt_sessions" "$verifier" --output-format terse generated/lib.rs
 # Exercise the exact slot implementation, excluding platform TLS registration.
 cat >> staging.rs <<'RS'
 
@@ -79,6 +108,30 @@ fn checked_buffer_staging() {
     assert_eq!(slot.write(id, offset, byte), None);
     assert_eq!(slot.free(id), None);
     assert_eq!(slot.free(next), Some(0));
+}
+
+#[kani::proof]
+#[kani::unwind(12)]
+fn checked_buffer_words() {
+    let offset: u64 = kani::any();
+    let count: u8 = kani::any();
+    let value: u64 = kani::any();
+    let mut slot = BufferSlot(Some(Staging { id: 1, bytes: vec![0xa5; 8] }));
+    let valid = offset < 8 && count > 0 && u64::from(count) <= 8 - offset;
+    assert_eq!(slot.write_word(1, offset, count, value), valid.then_some(0));
+    let observed = slot.read_word(1, offset, count);
+    let mut expected = [0xa5; 8];
+    if valid {
+        let mut low = [0; 8];
+        for i in 0..usize::from(count) {
+            low[i] = (value >> (8 * i)) as u8;
+            expected[offset as usize + i] = low[i];
+        }
+        assert_eq!(observed, Some(u64::from_le_bytes(low)));
+    } else {
+        assert_eq!(observed, None);
+    }
+    assert_eq!(slot.bytes(1).unwrap(), &expected);
 }
 RS
 RUSTFLAGS=--edition=2024 "$verifier" --output-format terse staging.rs

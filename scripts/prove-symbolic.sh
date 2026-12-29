@@ -7,9 +7,11 @@ export Z3="$solver"
 cargo build --offline --locked --bin remelt
 remelt=$(realpath "${CARGO_TARGET_DIR:-target}/debug/remelt")
 python3 -B proofs/controls.py "$solver"
+python3 -B proofs/byte_steps.py "$solver"
 python3 -B proofs/float.py "$remelt" "$solver"
 python3 -B proofs/conversions.py "$solver"
 python3 -B proofs/roundtrip.py "$remelt"
 python3 -B proofs/division_identity.py "$remelt"
 bash scripts/prove-atomic.sh
+bash scripts/prove-intrinsics.sh
 python3 -B proofs/scalar.py "$remelt" "$solver"

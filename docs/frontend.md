@@ -34,7 +34,9 @@ execution model needs. It is not a general replacement for the LLVM verifier.
   integer and pointer comparisons, integer extension and truncation, select,
   phi, alloca, load, store, GEP, direct and local indirect calls, branches, switch, indirectbr and returns. The scalar
   LLVM minimum, maximum, unsigned saturating addition and unsigned saturating
-  subtraction intrinsics lower to binary ops. [Atomic operations](atomics.md)
+  subtraction intrinsics lower to binary ops. [Funnel shifts, signed
+  saturation and branch hints](intrinsics.md) lower to scalar operations.
+  [Atomic operations](atomics.md)
   assume private single-thread guest memory. Nonvolatile memcpy, memmove and
   memset intrinsics accept default-address-space pointers and integer lengths.
 - A switch may span multiple lines. The validator checks the original edge
@@ -193,10 +195,10 @@ The same initializer forms support private and internal writable storage
 with the `global` keyword. Both forms also support scalar i8, i16, i32 and
 i64 integer literals or zero initializers. Immutable arrays and writable
 objects each have their own declaration-order ID range. A writable global
-survives all nested calls of one invocation. A fresh top-level invocation
+survives all calls in one [instance](instances.md). A fresh free call
 starts from the initializer, including after a trap. Loading or writing a
 global never gives the guest a host address. Passing a global to guest
-free or realloc fails. Only the buffer API commits output across invocations.
+free or realloc fails. Only the buffer API commits a guest byte region to a caller slice.
 Do not assume process-wide mutable state or linkage to a native C global.
 
 For LZ4 1.10.0 the earlier 512-block cap stopped
@@ -401,3 +403,24 @@ The generated tests compile a C function pointer selection with Clang
 at -O0, execute the same assembly natively and compare 512 results with
 the interpreter and generated Rust. Additional tests cover missing
 targets, incompatible equal-width types and exhaustion on return.
+
+## C cleanup with non-throwing local calls
+
+Clang C code using the cleanup attribute and `-fexceptions` may emit
+`invoke` before it sees a later definition of the callee. Remelt can
+normalize that two-line instruction to a direct call and normal branch
+when the function uses the GCC C personality, the callee is defined in
+the same module and exceptional cleanup blocks form a suffix. The
+destination must begin with a cleanup landing pad. Normal targets,
+registers and predecessors still pass ordinary SSA validation. Any
+reference from retained code to removed blocks must resolve or fail.
+
+This relies on valid LLVM input and the closed guest call graph. Remelt
+has no native callback or unwind result. A successful call selects the
+normal destination and charges the lowered call and branch. Guest traps
+terminate execution and never enter the exception handler. Cleanups on
+the normal path run as ordinary instructions. There is no emulation of
+foreign exceptions, long jumps, handler selection or stack unwinding.
+The [Clang tests](../tests/computed_goto.rs) observe the normal cleanup's
+effect across six optimization levels and reject a missing callee or
+incompatible handler.

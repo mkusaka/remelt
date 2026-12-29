@@ -15,6 +15,9 @@ pub(super) struct Vector {
     lanes: Vec<Option<Val>>,
 }
 
+// A vector PHI may refer to a vector defined later on its backedge.
+pub(super) struct PhiLane(Shape, usize);
+
 impl<'a> Cursor<'a> {
     fn angles(&mut self) -> Parsed<Cursor<'a>> {
         let (text, rest) = self
@@ -42,9 +45,18 @@ impl<'a> Cursor<'a> {
         Ok(Shape { n, w })
     }
 
-    fn constants(&mut self, shape: Shape) -> Parsed<Vec<u64>> {
+    fn constants(&mut self, shape: Shape) -> Parsed<Vec<Option<u64>>> {
         if self.take("zeroinitializer") {
-            return Ok(vec![0; shape.n]);
+            return Ok(vec![Some(0); shape.n]);
+        }
+        if self.take("splat") {
+            self.expect("(")?;
+            if self.ty()? != Ty::Int(shape.w) {
+                return Err("vector splat type mismatch".into());
+            }
+            let x = int_literal(self.next()?, shape.w)?;
+            self.expect(")")?;
+            return Ok(vec![Some(x); shape.n]);
         }
         let mut c = self.angles()?;
         let mut lanes = Vec::with_capacity(shape.n);
@@ -55,7 +67,11 @@ impl<'a> Cursor<'a> {
             if c.ty()? != Ty::Int(shape.w) {
                 return Err("vector lane type mismatch".into());
             }
-            lanes.push(int_literal(c.next()?, shape.w)?);
+            lanes.push(if c.take("poison") {
+                None
+            } else {
+                Some(int_literal(c.next()?, shape.w)?)
+            });
         }
         c.end()?;
         Ok(lanes)
@@ -98,8 +114,113 @@ impl Decoder<'_, '_> {
         }
         Ok(c.constants(shape)?
             .into_iter()
-            .map(|v| Some(Val::Imm(v)))
+            .map(|v| v.map(Val::Imm))
             .collect())
+    }
+
+    // A temporary PHI edge carries the ID of the incoming vector marker.
+    // Resolve all such references after decoding, before returning any IR.
+    pub(super) fn resolve_vector_phis(&self, blocks: &mut [Vec<Inst>]) -> Parsed<()> {
+        for block in blocks {
+            for inst in block {
+                let Inst::Phi(dst, inputs) = inst else { break };
+                let Some(&PhiLane(shape, lane)) = self.vector_phis.get(dst) else {
+                    continue;
+                };
+                for (_, input) in inputs {
+                    if let Val::Reg(reg) = input {
+                        let source = self.vectors.get(reg).ok_or("expected vector phi input")?;
+                        if source.shape != shape {
+                            return Err("vector phi shape mismatch".into());
+                        }
+                        *input = concrete(source.lanes[lane])?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn phi_lanes(&mut self, c: &mut Cursor<'_>, shape: Shape) -> Parsed<Vec<Option<Val>>> {
+        let mut edges = vec![Vec::new(); shape.n];
+        loop {
+            c.expect("[")?;
+            *self.expansion_budget = self
+                .expansion_budget
+                .checked_sub(shape.n - 1)
+                .ok_or("vector phi edge budget exceeded")?;
+            let reg = c.0.trim_start().starts_with('%');
+            let values = if reg {
+                vec![Some(self.value(c, Ty::Void)?); shape.n]
+            } else {
+                self.vector_operand(c, shape)?
+            };
+            c.expect(",")?;
+            let pred = self.label(c)?;
+            if reg {
+                let u = self.uses.last_mut().ok_or("missing vector phi use")?;
+                u.block = pred;
+                u.pos = usize::MAX;
+            }
+            for (incoming, x) in edges.iter_mut().zip(values) {
+                incoming.push((pred, concrete(x)?));
+            }
+            c.expect("]")?;
+            if !c.take(",") {
+                break;
+            }
+        }
+        let mut lanes = Vec::with_capacity(shape.n);
+        for (i, incoming) in edges.into_iter().enumerate() {
+            let lane = self.temp_reg()?;
+            self.vector_phis.insert(lane, PhiLane(shape, i));
+            self.lowered_prefix.push(Inst::Phi(lane, incoming));
+            lanes.push(Some(Val::Reg(lane)));
+        }
+        Ok(lanes)
+    }
+
+    pub(super) fn vector_reduce(
+        &mut self,
+        kind: &str,
+        mut c: Cursor<'_>,
+        dst: Option<usize>,
+        ret: Ty,
+    ) -> Parsed<Inst> {
+        let (op, suffix) = kind
+            .split_once(".v")
+            .ok_or("expected vector reduction type")?;
+        if !matches!(
+            op,
+            "add" | "mul" | "and" | "or" | "xor" | "smin" | "smax" | "umin" | "umax"
+        ) {
+            return Err("unsupported vector reduction".into());
+        }
+        c.expect("(")?;
+        let shape @ Shape { n, w } = c.shape()?;
+        if ret != Ty::Int(w) || suffix != format!("{n}i{w}") {
+            return Err("vector reduction type mismatch".into());
+        }
+        let lanes = self.vector_operand(&mut c, shape)?;
+        c.expect(")")?;
+        if c.0.trim_start().starts_with('#') {
+            c.next()?;
+        }
+        c.end()?;
+        let out = self.define(dst, ret)?;
+        let mut value = concrete(lanes[0])?;
+        if n == 1 {
+            return Ok(Inst::Bin(out, "or".into(), w, value, Val::Imm(0)));
+        }
+        for (i, lane) in lanes.into_iter().enumerate().skip(1) {
+            let d = if i + 1 == n { out } else { self.temp_reg()? };
+            self.lowered_prefix
+                .push(Inst::Bin(d, op.into(), w, value, concrete(lane)?));
+            value = Val::Reg(d);
+        }
+        self.lowered_prefix
+            .pop()
+            .ok_or_else(|| "invalid vector reduction".into())
     }
 
     pub(super) fn vector_inst(
@@ -112,6 +233,7 @@ impl Decoder<'_, '_> {
         let Shape { n, w } = shape;
         let mut lanes = Vec::with_capacity(n);
         match op {
+            "phi" => lanes = self.phi_lanes(&mut c, shape)?,
             "load" | "store" => {
                 if op == "store" {
                     lanes = self.vector_operand(&mut c, shape)?;
@@ -177,6 +299,7 @@ impl Decoder<'_, '_> {
                     return Err("expected i32 shuffle mask".into());
                 }
                 for idx in c.constants(mask)? {
+                    let idx = idx.ok_or("poison shuffle index")?;
                     lanes.push(*sources.get(idx as usize).ok_or("invalid shuffle index")?);
                 }
                 shape.n = mask.n;

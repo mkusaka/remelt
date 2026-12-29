@@ -27,7 +27,9 @@ int main(void) {
     printf("%u\n",x);
 }
 C
-clang -O1 -S -emit-llvm reduce.c -o reduce.ll
+level=${CLANG_LEVEL:-1}
+case "$level" in 1|2|3) ;; *) echo "expected CLANG_LEVEL 1, 2 or 3" >&2; exit 1;; esac
+clang "-O$level" -S -emit-llvm reduce.c -o reduce.ll
 clang -O3 -fuse-ld=mold reduce.ll main.c -o native
 compile() {
     "$1" emit reduce.ll -o "$2.rs"

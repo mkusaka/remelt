@@ -50,6 +50,8 @@ uint8_t twice(uint8_t x) { return x + x; }
 float mul(float x, float y) { return x * y; }
 double negate(double x) { return -x; }
 void nothing(void) {}
+static uint32_t counter = 7;
+uint32_t advance(uint32_t step) { return counter += step; }
 uint8_t update(uint8_t *buf, uint64_t index) {
     buf[0] += 1;
     buf[index] ^= 0x80;
@@ -67,6 +69,8 @@ uint8_t update(uint8_t *buf, uint64_t index) {
 #include <pthread.h>
 #ifdef NATIVE
 #include "remelt_aliases.h"
+#include "remelt_sessions.h"
+static uint64_t session;
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -86,9 +90,60 @@ static void *other_thread(void *unused) {
     assert(remelt_buffer_call_update(1000, buffer, 1).status == REMELT_TRAP);
     assert(remelt_buffer_free(buffer) == REMELT_TRAP);
     assert(remelt_buffer_free(local) == REMELT_OK);
+#ifdef NATIVE
+    uint64_t own = remelt_session_new();
+    assert(own && own != session);
+    assert(remelt_session_call_advance(session, 1000, 99).status == REMELT_TRAP);
+    assert(remelt_session_free(session) == REMELT_TRAP);
+    assert(remelt_session_call_advance(own, 1000, 1).value == 8);
+    assert(remelt_session_free(own) == REMELT_OK);
+#endif
     return 0;
 }
+static void check_copies(void) {
+    uint64_t id = remelt_buffer_new(35);
+    assert(id && remelt_buffer_size(id) == 35);
+    uint8_t input[36], output[36];
+    for (unsigned i = 0; i < 36; ++i) input[i] = (uint8_t)(i * 199 + 129);
+    for (unsigned length = 0; length <= 33; ++length) {
+        for (unsigned i = 0; i < 36; ++i) output[i] = 0x55;
+        assert(remelt_buffer_copy_in(id, 1, input + 1, length) == REMELT_OK);
+        assert(remelt_buffer_copy_out(id, 1, output + 1, length) == REMELT_OK);
+        for (unsigned i = 0; i < 36; ++i)
+            assert(output[i] == ((i > 0 && i <= length) ? input[i] : 0x55));
+    }
+    assert(remelt_buffer_store(id, 1, 8, UINT64_C(0x8070605040302010)) == REMELT_OK);
+    assert(remelt_buffer_load(id, 1, 8).value == UINT64_C(0x8070605040302010));
+    assert(remelt_buffer_load(id, 1, 3).value == UINT64_C(0x302010));
+    assert(remelt_buffer_read(id, 1) == 0x10 && remelt_buffer_read(id, 8) == 0x80);
+    assert(remelt_buffer_store(id, 1, 0, 7) == REMELT_TRAP);
+    assert(remelt_buffer_store(id, 1, 9, 7) == REMELT_TRAP);
+    assert(remelt_buffer_store(id, 28, 8, 7) == REMELT_TRAP);
+    assert(remelt_buffer_load(id, UINT64_MAX, 8).status == REMELT_TRAP);
+    assert(remelt_buffer_load(id, 1, 9).value == 0);
+    assert(remelt_buffer_copy_in(id, 35, NULL, 0) == REMELT_OK);
+    assert(remelt_buffer_copy_out(id, 35, NULL, 0) == REMELT_OK);
+    assert(remelt_buffer_copy_in(id, 0, NULL, 1) == REMELT_TRAP);
+    assert(remelt_buffer_copy_out(id, 0, NULL, 1) == REMELT_TRAP);
+    assert(remelt_buffer_copy_in(id, UINT64_MAX, input, 1) == REMELT_TRAP);
+    assert(remelt_buffer_copy_in(id, 1, input, 35) == REMELT_TRAP);
+    assert(remelt_buffer_load(id, 1, 8).value == UINT64_C(0x8070605040302010));
+    output[0] = 0xff;
+    assert(remelt_buffer_copy_out(id, 1, output, UINT64_MAX) == REMELT_TRAP);
+    assert(output[0] == 0xff);
+    assert(remelt_buffer_copy_in(id, 0, input, 35) == REMELT_OK);
+    assert(remelt_buffer_call_update(1000, id, 34).status == REMELT_OK);
+    assert(remelt_buffer_copy_out(id, 0, output, 35) == REMELT_OK);
+    input[0]++;
+    input[34] ^= 0x80;
+    for (unsigned i = 0; i < 35; ++i) assert(output[i] == input[i]);
+    assert(remelt_buffer_free(id) == REMELT_OK);
+    assert(remelt_buffer_size(id) == UINT64_MAX);
+    assert(remelt_buffer_copy_in(id, 0, NULL, 0) == REMELT_TRAP);
+    assert(remelt_buffer_copy_out(id, 0, NULL, 0) == REMELT_TRAP);
+}
 int main(void) {
+    check_copies();
     assert(remelt_buffer_new(UINT64_MAX) == 0);
     buffer = remelt_buffer_new(2);
     assert(buffer != 0 && remelt_buffer_new(1) == 0);
@@ -96,9 +151,36 @@ int main(void) {
     assert(remelt_buffer_read(buffer, UINT64_MAX) == -1);
     assert(remelt_buffer_write(buffer, 2, 0) == REMELT_TRAP);
     assert(remelt_buffer_write(buffer, 0, 41) == REMELT_OK);
+    assert(remelt_call_advance(1000, 3).value == 10);
+    assert(remelt_call_advance(1000, 3).value == 10);
+#ifdef NATIVE
+    session = remelt_session_new();
+    assert(session && session != buffer && remelt_session_new() == 0);
+    assert(remelt_session_call_advance(session, 1000, 3).value == 10);
+    assert(remelt_session_call_advance(buffer, 1000, 9).status == REMELT_TRAP);
+    assert(remelt_buffer_free(session) == REMELT_TRAP);
+#endif
     pthread_t worker;
     assert(pthread_create(&worker, NULL, other_thread, NULL) == 0);
     assert(pthread_join(worker, NULL) == 0);
+#ifdef NATIVE
+    assert(remelt_session_call_advance(session, 1000, 2).value == 12);
+    assert(remelt_session_call_mul(session, 1000, 1.5f, -2.0f).value == -3.0f);
+    assert(remelt_session_call_nothing(session, 1000).status == REMELT_OK);
+    assert(remelt_session_call_quotient(session, 1000, 5, 0).status == REMELT_TRAP);
+    struct remelt_result_advance closed = remelt_session_call_advance(session, 1000, 1);
+    assert(closed.status == REMELT_TRAP && closed.value == 0);
+    assert(remelt_session_free(session) == REMELT_OK);
+    assert(remelt_session_free(session) == REMELT_TRAP);
+    uint64_t fresh = remelt_session_new();
+    assert(fresh && fresh != session);
+    assert(remelt_session_call_advance(session, 1000, 2).status == REMELT_TRAP);
+    assert(remelt_session_call_advance(fresh, 1000, 2).value == 9);
+    assert(remelt_session_call_advance(fresh, 0, 1).status == REMELT_OUT_OF_FUEL);
+    assert(remelt_session_call_advance(fresh, 1000, 1).status == REMELT_TRAP);
+    assert(remelt_session_free(fresh) == REMELT_OK);
+    assert(remelt_native_advance(3) == 10 && remelt_native_advance(3) == 10);
+#endif
     struct remelt_result_update change = remelt_buffer_call_update(1000, buffer, 1);
     assert(change.status == REMELT_OK && change.value == 42);
     assert(remelt_buffer_read(buffer, 0) == 42 && remelt_buffer_read(buffer, 1) == 128);
@@ -167,7 +249,11 @@ int main(void) {
         assert!(text.contains("#![forbid(unsafe_code)]"));
         assert!(!text.contains("#[unsafe"));
         let define = if level == "-O2" {
-            ok(root, "python3", &["package/build.py", "--native"]);
+            ok(
+                root,
+                "python3",
+                &["package/build.py", "--native", "--sessions"],
+            );
             "-DNATIVE"
         } else {
             ok(root, "python3", &["package/build.py"]);
@@ -234,4 +320,73 @@ fn only_eligible_public_definitions_cross_the_boundary() {
         fs::read_to_string(root.join("package/exports.txt")).unwrap(),
         "3 remelt_call_visible\n"
     );
+}
+
+#[test]
+fn checked_read_uses_the_borrowed_fixed_arity_entry() {
+    let dir = Fixture::new("borrow");
+    let root = &dir.0;
+    fs::write(
+        root.join("read.ll"),
+        r#"define i8 @read8(ptr %buf, i64 %offset) {
+  %p = getelementptr i8, ptr %buf, i64 %offset
+  %x = load i8, ptr %p, align 1
+  ret i8 %x
+}
+define i64 @identity(i64 %x) {
+  ret i64 %x
+}
+"#,
+    )
+    .unwrap();
+    ok(
+        root,
+        BIN,
+        &["emit", "read.ll", "--emit", "c-abi", "-o", "package"],
+    );
+    let rust = fs::read_to_string(root.join("package/lib.rs")).unwrap();
+    assert!(rust.contains("remelt_stage(id, |bytes| Some(buffer_0(bytes,"));
+    ok(root, "python3", &["package/build.py", "--sessions"]);
+    fs::write(
+        root.join("read.c"),
+        r#"
+#include "remelt_sessions.h"
+#include <assert.h>
+int main(void) {
+    uint64_t id = remelt_buffer_new(2);
+    uint64_t session = remelt_session_new();
+    assert(id && session && session != id);
+    assert(remelt_session_call_identity(session, 50, UINT64_MAX).value == UINT64_MAX);
+    assert(remelt_buffer_write(id, 1, 234) == REMELT_OK);
+    assert(remelt_buffer_call_read8(100, id, 1).value == 234);
+    assert(remelt_buffer_call_read8(0, id, 1).status == REMELT_OUT_OF_FUEL);
+    assert(remelt_buffer_call_read8(100, id, 2).status == REMELT_TRAP);
+    assert(remelt_buffer_call_read8(100, session, 1).status == REMELT_TRAP);
+    assert(remelt_buffer_read(id, 1) == 234);
+    assert(remelt_session_free(session) == REMELT_OK);
+    assert(remelt_buffer_free(id) == REMELT_OK);
+}
+"#,
+    )
+    .unwrap();
+    ok(
+        root,
+        "clang",
+        &[
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-fuse-ld=mold",
+            "-Ipackage",
+            "read.c",
+            "package/libremelt.a",
+            "-pthread",
+            "-ldl",
+            "-lm",
+            "-o",
+            "read",
+        ],
+    );
+    ok(root, "./read", &[]);
 }

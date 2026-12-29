@@ -38,25 +38,34 @@ pub fn emit(dir: &Path, ir: &str, module: &Module, mut rust: String) -> Result<(
     let mut aliases = String::from(
         "#ifndef REMELT_ALIASES_H\n#define REMELT_ALIASES_H\n#include \"remelt_native.h\"\n",
     );
+    let mut sessions = String::from(
+        "#ifndef REMELT_SESSIONS_H\n#define REMELT_SESSIONS_H\n#include \"remelt.h\"\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n",
+    );
+    rust.push('\n');
+    rust.push_str(include_str!("abi_atomic.rs"));
+    rust.push_str(include_str!("abi_handle.rs"));
+    if signatures.iter().flatten().any(|sig| !sig.buffer) {
+        rust.push_str("#[cfg(remelt_sessions)] pub mod remelt_sessions {\n");
+        rust.push_str(include_str!("abi_session.rs"));
+        rust.push_str("}\n");
+        sessions.push_str(
+            "uint64_t remelt_session_new(void);\nuint32_t remelt_session_free(uint64_t id);\n",
+        );
+    }
     if signatures.iter().flatten().any(|sig| sig.buffer) {
-        rust.push('\n');
-        rust.push_str(include_str!("abi_atomic.rs"));
         rust.push_str(include_str!("abi_buffer.rs"));
-        header.push_str("uint64_t remelt_buffer_new(uint64_t size);\nuint32_t remelt_buffer_write(uint64_t id, uint64_t offset, uint8_t value);\nint32_t remelt_buffer_read(uint64_t id, uint64_t offset);\nuint32_t remelt_buffer_free(uint64_t id);\n");
-        for op in ["new", "write", "read", "free"] {
+        header.push_str(BUFFER_HEADER);
+        for op in ["new", "write", "read", "free", "size", "store", "load"] {
             writeln!(symbols, "{op} remelt_buffer_{op}").unwrap();
         }
     }
-    let entries: std::collections::BTreeSet<usize> = rust
-        .lines()
-        .filter_map(|line| {
-            line.strip_prefix("#[inline] pub fn entry_")?
-                .split_once('(')?
-                .0
-                .parse()
-                .ok()
-        })
-        .collect();
+    let ids = |prefix: &str| -> std::collections::BTreeSet<usize> {
+        rust.lines()
+            .filter_map(|line| line.strip_prefix(prefix)?.split_once('(')?.0.parse().ok())
+            .collect()
+    };
+    let entries = ids("#[inline] pub fn entry_");
+    let buffers = ids("#[inline] pub fn buffer_");
     for (i, signature) in signatures.into_iter().enumerate() {
         let Some(sig) = signature else { continue };
         let f = &module.functions[i];
@@ -102,7 +111,11 @@ pub fn emit(dir: &Path, ir: &str, module: &Module, mut rust: String) -> Result<(
         } else {
             "remelt_call"
         };
-        let call = if sig.buffer {
+        let call = if sig.buffer && buffers.contains(&i) {
+            format!(
+                r#"remelt_stage(id, |bytes| Some(buffer_{i}(bytes,&[{bits}],fuel))).unwrap_or(Err("invalid buffer"))"#
+            )
+        } else if sig.buffer {
             format!(
                 r#"remelt_stage(id, |bytes| Some(run_with_buffer({name:?},bytes,&[{bits}],fuel))).unwrap_or_else(|| Err("invalid buffer".into()))"#
             )
@@ -135,6 +148,24 @@ pub extern "C" fn remelt_bridge_{i}_export({params})->RemeltResult{i}{{
             }
             continue;
         }
+        writeln!(
+            rust,
+            r#"
+#[cfg(remelt_sessions)]
+pub extern "C" fn remelt_bridge_{i}_session(id:u64,{params})->RemeltResult{i}{{
+    let (status,word) = match remelt_sessions::run(id,{name:?},&[{bits}],fuel) {{
+        Ok(value) => (0,value),
+        Err(e) => (if e == "out of fuel" {{1}} else {{2}},0),
+    }};
+    RemeltResult{i} {{status{output}}}
+}}"#
+        )
+        .unwrap();
+        writeln!(
+            sessions,
+            "struct remelt_result_{name} remelt_session_call_{name}(uint64_t id, {c_params});"
+        )
+        .unwrap();
         let (r, c) = types(sig.ret);
         let native_params = params.strip_prefix("fuel:u64,").unwrap_or("");
         let c_native_params = c_params.strip_prefix("uint64_t fuel, ").unwrap_or("void");
@@ -166,6 +197,7 @@ pub extern "C" fn remelt_bridge_{i}_native({native_params})->{r}{{
         return Err("no eligible public C ABI functions".into());
     }
     header.push_str("#ifdef __cplusplus\n}\n#endif\n#endif\n");
+    sessions.push_str("#ifdef __cplusplus\n}\n#endif\n#endif\n");
     native.push_str("#ifdef __cplusplus\n}\n#endif\n#endif\n");
     aliases.push_str("#endif\n");
     fs::create_dir(dir).map_err(|_| "cannot create C ABI output (choose a new directory)")?;
@@ -173,6 +205,7 @@ pub extern "C" fn remelt_bridge_{i}_native({native_params})->{r}{{
         ("lib.rs", rust.as_str()),
         ("remelt.h", header.as_str()),
         ("remelt_native.h", native.as_str()),
+        ("remelt_sessions.h", sessions.as_str()),
         ("remelt_aliases.h", aliases.as_str()),
         ("exports.txt", symbols.as_str()),
         ("build.py", BUILD),
@@ -181,3 +214,49 @@ pub extern "C" fn remelt_bridge_{i}_native({native_params})->{r}{{
     }
     Ok(())
 }
+
+const BUFFER_HEADER: &str = r#"uint64_t remelt_buffer_new(uint64_t size);
+uint32_t remelt_buffer_write(uint64_t id, uint64_t offset, uint8_t value);
+int32_t remelt_buffer_read(uint64_t id, uint64_t offset);
+uint32_t remelt_buffer_free(uint64_t id);
+uint64_t remelt_buffer_size(uint64_t id);
+struct remelt_buffer_word { uint32_t status; uint64_t value; };
+uint32_t remelt_buffer_store(uint64_t id, uint64_t offset, uint8_t count, uint64_t value);
+struct remelt_buffer_word remelt_buffer_load(uint64_t id, uint64_t offset, uint8_t count);
+
+/* The host array must contain at least length accessible bytes.
+   Only scalar values cross into Rust. The first byte occupies bits 0..7. */
+static inline uint32_t remelt_buffer_copy_in(uint64_t id, uint64_t offset,
+                                             const uint8_t *src, uint64_t length) {
+    uint64_t size = remelt_buffer_size(id);
+    if (size == UINT64_MAX || offset > size || length > size - offset ||
+        (length && !src)) return REMELT_TRAP;
+    while (length) {
+        uint8_t count = (uint8_t)(length < 8 ? length : 8);
+        uint64_t word = 0;
+        for (uint8_t i = 0; i < count; ++i) word |= (uint64_t)src[i] << (8 * i);
+        if (remelt_buffer_store(id, offset, count, word) != REMELT_OK) return REMELT_TRAP;
+        length -= count;
+        offset += count;
+        src += count;
+    }
+    return REMELT_OK;
+}
+
+static inline uint32_t remelt_buffer_copy_out(uint64_t id, uint64_t offset,
+                                              uint8_t *dst, uint64_t length) {
+    uint64_t size = remelt_buffer_size(id);
+    if (size == UINT64_MAX || offset > size || length > size - offset ||
+        (length && !dst)) return REMELT_TRAP;
+    while (length) {
+        uint8_t count = (uint8_t)(length < 8 ? length : 8);
+        struct remelt_buffer_word word = remelt_buffer_load(id, offset, count);
+        if (word.status != REMELT_OK) return word.status;
+        for (uint8_t i = 0; i < count; ++i) dst[i] = (uint8_t)(word.value >> (8 * i));
+        length -= count;
+        offset += count;
+        dst += count;
+    }
+    return REMELT_OK;
+}
+"#;

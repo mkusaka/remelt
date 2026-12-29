@@ -67,3 +67,46 @@ fn every_forwarded_load_matches_the_latest_private_store() {
         }
     }
 }
+
+#[test]
+fn equivalent_paths_and_adjacent_fields_preserve_fuel() {
+    let original = parse(include_str!("fields.ll")).unwrap();
+    let mut promoted = original.clone();
+    assert_eq!(opt::promote(&mut promoted), 10);
+    for x in 0..=255u64 {
+        for y in [0, 17, 256, 0xffff] {
+            for fuel in [0, 12, 13, 14] {
+                let args = [x * 257, y];
+                let actual = run(&promoted, "fields", &args, fuel);
+                assert_eq!(run(&original, "fields", &args, fuel), actual);
+                if fuel >= 13 {
+                    assert_eq!(actual, Ok(((args[0] ^ y) + y) & 65535));
+                } else {
+                    assert_eq!(actual, Err("out of fuel".into()));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ambiguous_or_invalid_fields_abort_the_entire_plan() {
+    let source = include_str!("fields.ll");
+    for text in [
+        source.replace("ptr %p, i64 2", "ptr %p, i64 1"),
+        source.replace("ptr %p, i64 2", "ptr %p, i64 6"),
+        source.replace("ptr %q, i64 -1", "ptr %q, i64 -9"),
+        source.replace("ptr %p, i64 2", "ptr %p, i16 %x"),
+        source.replace("store i16 %y, ptr %alias", "store i8 1, ptr %alias"),
+        source.replace("store i16 %x, ptr %p", "store i16 %x, ptr %a"),
+        source.replace(
+            "ret i16 %answer",
+            "%id = ptrtoint ptr %alias to i64\n  %lo = trunc i64 %id to i16\n  ret i16 %lo",
+        ),
+    ] {
+        let mut m = parse(&text).unwrap();
+        let before = format!("{m:?}");
+        assert_eq!(opt::promote(&mut m), 0, "{text}");
+        assert_eq!(format!("{m:?}"), before);
+    }
+}

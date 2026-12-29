@@ -152,14 +152,22 @@ C
     "$compiler" emit input.ll --opt -o timing.rs
     cat >> timing.rs <<'RS'
 #[inline]
-fn measure(name:&str,bytes:&mut [u8],args:&[u64],fuel:u64)->u64{
+fn measure(name:&str,bytes:&mut [u8],args:&[u64;2],fuel:u64)->u64{
     #[cfg(machine)]
     let value = with_buffer(bytes,args,fuel,|m,all|execute(name,all,m));
-    #[cfg(not(machine))]
+    #[cfg(fixed)]
+    let value = match name {
+        "locate"=>buffer_3(bytes,args,fuel),
+        "batch"=>buffer_5(bytes,args,fuel),
+        _=>unreachable!(),
+    };
+    #[cfg(not(any(machine,fixed)))]
     let value = run_with_buffer(name,bytes,args,fuel);
     value.unwrap()
 }
 fn main(){
+    assert_eq!(BUFFER_NAME_3, "locate");
+    assert_eq!(BUFFER_NAME_5, "batch");
     assert!(direct_buffer("locate",&[],&[0,0],100).is_some());
     assert!(direct_buffer("batch",&[],&[0,0],100).is_some());
     let mut data=[0u8;128];
@@ -182,10 +190,11 @@ RS
     consumer=(rustc --edition=2024 -O -Funsafe-code -Dwarnings -C link-arg=-fuse-ld=mold timing.rs)
     "${consumer[@]}" -o translated
     "${consumer[@]}" --cfg machine -o machine
+    "${consumer[@]}" --cfg fixed -o fixed
     python3 - <<'PY'
 from statistics import median
 import subprocess
-samples = {(name, flag): [] for name in ("native", "machine", "translated") for flag in ("single", "batch")}
+samples = {(name, flag): [] for name in ("native", "machine", "translated", "fixed") for flag in ("single", "batch")}
 for i in range(9):
     for name, mode in list(samples)[::(-1)**i]:
         cmd = ["./" + name] + ([] if mode == "single" else ["batch"])

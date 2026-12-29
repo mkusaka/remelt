@@ -567,6 +567,8 @@ fn header(line: &str) -> Parsed<Signature<'_>> {
 }
 
 include!("libc.rs");
+#[path = "intrinsics.rs"]
+mod intrinsics;
 #[path = "variadic.rs"]
 mod variadic;
 
@@ -900,6 +902,7 @@ struct Use {
 struct Decoder<'a, 'b> {
     records: BTreeMap<usize, aggregate::Record>,
     vectors: BTreeMap<usize, vector::Vector>,
+    vector_phis: BTreeMap<usize, vector::PhiLane>,
     lowered_prefix: Vec<Inst>,
     expansion_budget: &'b mut usize,
     field_base: Option<Inst>,
@@ -1595,6 +1598,12 @@ impl Decoder<'_, '_> {
                     return self.unary_call(&mut c, dst, "c_abs", ret);
                 }
                 if let Some(intrinsic) = name.strip_prefix("llvm.") {
+                    if let Some(kind) = intrinsic.strip_prefix("vector.reduce.") {
+                        if fast || self.signatures.contains_key(name) {
+                            return Err("invalid vector reduction declaration".into());
+                        }
+                        return self.vector_reduce(kind, c, dst, ret);
+                    }
                     if let Some(("fma" | "fmuladd", suffix)) = intrinsic.split_once('.') {
                         let width = ret.float_width()?;
                         if !matches!((width, suffix), (32, "f32") | (64, "f64")) {
@@ -1661,6 +1670,20 @@ impl Decoder<'_, '_> {
                         return self.memory_intrinsic(&mut c, op, w);
                     }
                     let w = ret.integer()?;
+                    if matches!(
+                        kind,
+                        "fshl"
+                            | "fshr"
+                            | "sadd.sat"
+                            | "ssub.sat"
+                            | "expect"
+                            | "expect.with.probability"
+                    ) {
+                        if fast || width != w.to_string() || self.signatures.contains_key(name) {
+                            return Err("invalid integer intrinsic signature".into());
+                        }
+                        return self.integer_intrinsic(&mut c, dst, ret, kind);
+                    }
                     if matches!(
                         kind,
                         "abs" | "ctlz" | "cttz" | "ctpop" | "bswap" | "bitreverse"
@@ -1979,6 +2002,7 @@ impl Decoder<'_, '_> {
                 }
             }
         }
+        self.resolve_vector_phis(&mut blocks)?;
         let dom = crate::dominance::Dominance::compute(&edges, &preds)
             .ok_or("back edge to entry or unreachable block")?;
         if let Some((reg, bytes)) = self.va_frame {
@@ -2018,11 +2042,15 @@ impl Decoder<'_, '_> {
     }
 }
 
+include!("cleanup.rs");
+
 /// Parse and validate scalar Clang assembly. Reject unsupported constructs before emission.
 pub fn parse(input: &str) -> Parsed<Module> {
     if input.len() > 8 * 1024 * 1024 {
         return Err("module too large".into());
     }
+    let normalized = normal_edges(input)?;
+    let input = normalized.as_ref();
     let mut bodies = Vec::new();
     let mut current = None;
     let mut lines = Vec::new();
@@ -2223,6 +2251,7 @@ pub fn parse(input: &str) -> Parsed<Module> {
                 expansion_budget: &mut expansion_budget,
                 records: BTreeMap::new(),
                 vectors: BTreeMap::new(),
+                vector_phis: BTreeMap::new(),
                 field_base: None,
                 lp64,
                 sysv,

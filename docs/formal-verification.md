@@ -28,6 +28,9 @@ bash scripts/prove-buffer.sh
 bash scripts/prove-abi.sh
 bash scripts/prove-instance.sh
 bash scripts/prove-byte.sh
+bash scripts/prove-c-pair.sh
+bash scripts/prove-fields.sh
+bash scripts/prove-c-buffer.sh
 bash scripts/prove-commit.sh
 bash scripts/prove-interpreter.sh
 ```
@@ -40,8 +43,8 @@ A matching digest alone proves no property.
 
 The [result checker](../scripts/check-proof-results.py) also compares
 the per-unit Verus counts and the names and totals from Kani logs to
-the inventory. This revision expects 203 obligations in 27 units and
-36 Kani harnesses in 37 executions, since the lane proof runs in both
+the inventory. This revision expects 212 obligations in 28 units and
+41 Kani harnesses in 43 executions, since both lane proofs run in both
 emission modes. CI requires successful exits and matching logs.
 The parser depends on the pinned tool versions. Review changes to
 summary formats before accepting new evidence.
@@ -205,3 +208,16 @@ host resource isolation need independent justification. The [security
 contract](../SECURITY.md) remains in force. No machine proof is claimed
 for operating-system isolation or guest concurrency. The current design
 has no shared guest scheduler to model with Loom.
+
+## Additional translation and boundary checks
+
+The [byte branch](byte-proof.md) and [two-input C](pair-proof.md) checks
+compare actual emissions with native outcomes. See [guest library
+transitions](libc.md), [stateful traces](instances.md), [the C package](c-abi.md)
+and [Loom interleavings](loom.md) for the separate boundary obligations.
+Run the Loom crate with its own lockfile. Its dependency graph stays out
+of the translator and emitted libraries.
+
+```sh
+cargo test --locked --manifest-path verification/loom/Cargo.toml
+```

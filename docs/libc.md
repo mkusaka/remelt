@@ -21,3 +21,13 @@ properties for accessible prefixes of arbitrary length. The caller must
 supply initialized storage through the last byte actually visited. The
 model assumes the stated extent exists. It does not prove allocation
 resolution, IR decoding or correspondence of the emitted control flow.
+
+[Symbolic transition checks](../proofs/byte_steps.py) read the eight
+actual LLVM byte loops, check assembly and the shape of entry, PHI,
+address, load, return payload and increment instructions, and translate
+the branches into bit-vector expressions. Z3 must find no disagreement
+with the reference next-step or return decision and byte read order for
+any current offset, bound, key or pair of bytes. A flipped comparison
+must give a counterexample for every function. This links guest source
+to the mathematical recurrence. It still trusts the small checker and
+LLVM validation and assumes successful loads when a byte is required.

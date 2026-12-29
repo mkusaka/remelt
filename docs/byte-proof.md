@@ -41,3 +41,9 @@ symbolic verification. The result does not quantify over arbitrary input
 programs or establish that the compiler is correct for every possible IR.
 Clang, the C driver, host tools, Rust tooling and Kani remain in the trusted
 validation environment. No host pointers are passed across the guest API.
+
+In the local Kani 0.69.0 run the harness reported zero failures among
+496 checks, with five unreachable checks. As a negative control, replacing
+the XOR operand 85 with 86 only in a temporary copy of the plain generated
+module failed exactly the assertion comparing its public result to the
+expected value. The oracle and optimized module were unchanged.

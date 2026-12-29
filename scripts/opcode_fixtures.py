@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TABLE = ROOT / "docs/coverage.md"
 CONTRACT = ROOT / "tests/contract.rs"
 # LLVM 19.1.7 rows, normalized to LF. Review IDs, status and family before updating.
-ROW_SHA256 = "20242dba77342bc425828ebd97108d07c72ec250390bb68479978689703a7a5c"
+ROW_SHA256 = "2d83ed9a69f69da1616a6c799e072c707257d33ae20e926e639db8d2f4bfb5e7"
 
 
 def inventory(markdown):
@@ -80,7 +80,10 @@ def exercise(work, cases, remelt):
     generated = ["fn main() {"]
     for name, (body, _) in cases.items():
         symbol = "probe_" + name
-        if name == "va_arg":
+        if name == "invoke":
+            wrapper = (ROOT / "tests/invoke.ll").read_text()
+            ir.append(wrapper.replace("; INSERT_BODY", body))
+        elif name == "va_arg":
             wrapper = (ROOT / "tests/variadic.ll").read_text()
             ir.append(wrapper.replace("; INSERT_BODY", body))
         else:

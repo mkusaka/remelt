@@ -45,7 +45,8 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y mold clang llvm
+          sudo apt-get install -y mold clang-19 llvm-19
+          dirname "$(realpath "$(command -v clang-19)")" >> "$GITHUB_PATH"
           rustup toolchain install stable --profile minimal
           rustup default stable
       - name: Check reviewed proof inventory
@@ -74,9 +75,10 @@ jobs:
         run: |
           cargo install --locked --version 0.69.0 kani-verifier
           cargo kani setup
+          bash scripts/prove-c-buffer.sh
           set -eo pipefail
           cargo kani --lib --output-format terse 2>&1 | tee "$RUNNER_TEMP/kani-results"
-          for suite in generated shift promotion vector commit buffer abi instance byte; do
+          for suite in generated shift promotion vector commit buffer abi instance byte c-pair fields; do
             bash "scripts/prove-$suite.sh" 2>&1 | tee -a "$RUNNER_TEMP/kani-results"
           done
       - name: Verify recursive evaluator and reconcile Kani results
@@ -99,7 +101,7 @@ jobs:
           # See docs/ci.md. Only the two reviewed, equivalent changes are excluded.
           cargo mutants --file src/runtime.rs --jobs 2 --timeout 90 \
             --exclude-re '^src/runtime\.rs:243:35: replace < with <= in Machine::copy$' \
-            --exclude-re '^src/runtime\.rs:331:38: replace \| with \^ in pack$' \
+            --exclude-re '^src/runtime\.rs:333:38: replace \| with \^ in pack$' \
             --cargo-arg=--lib
 
   compatibility:

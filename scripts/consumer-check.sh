@@ -128,3 +128,69 @@ cargo generate-lockfile --offline
 cargo build --quiet --release --offline --locked
 readelf -p .comment "$CARGO_TARGET_DIR/release/external_consumer" | grep -q 'mold '
 "$CARGO_TARGET_DIR/release/external_consumer"
+
+# Use the extracted CLI's embedded emitter and builder. No repository sources
+# or host-side Rust glue are available to this downstream C application.
+cd "$work"
+cat api.ll > calls.ll
+cat >> calls.ll <<'IR'
+@counter = internal global i32 7, align 4
+define i32 @advance(i32 %delta) {
+entry:
+  %old = load i32, ptr @counter, align 4
+  %new = add i32 %old, %delta
+  store i32 %new, ptr @counter, align 4
+  ret i32 %new
+}
+IR
+"$cli" emit calls.ll --opt --emit c-abi -o c-package
+python3 c-package/build.py --sessions --native
+cat > host.c <<'C'
+#include "remelt_sessions.h"
+#include "remelt_aliases.h"
+#include <assert.h>
+#include <stdio.h>
+
+int main(void) {
+    uint8_t (*diff)(uint8_t, uint8_t) = REMELT_SYMBOL_difference;
+    for (unsigned x = 0; x < 256; ++x) {
+        for (unsigned y = 0; y < 256; ++y) {
+            unsigned expected = x > y ? x - y : y - x;
+            struct remelt_result_difference r = remelt_call_difference(100, x, y);
+            assert(r.status == REMELT_OK && r.value == expected);
+            assert(diff(x, y) == expected);
+        }
+    }
+    uint64_t id = remelt_session_new();
+    uint64_t buf = remelt_buffer_new(17);
+    assert(id && buf && id != buf);
+    assert(remelt_session_call_advance(id, 100, 5).value == 12);
+    assert(remelt_session_call_advance(id, 100, 1).value == 13);
+    assert(remelt_session_call_advance(buf, 100, 1).status == REMELT_TRAP);
+    assert(remelt_call_advance(100, 1).value == 8 && remelt_native_advance(1) == 8);
+    assert(remelt_session_call_advance(id, 0, 1).status == REMELT_OUT_OF_FUEL);
+    assert(remelt_session_call_advance(id, 100, 1).status == REMELT_TRAP);
+    assert(remelt_session_free(id) == REMELT_OK);
+    assert(remelt_session_free(id) == REMELT_TRAP);
+
+    uint8_t src[17], dst[17], sum = 0;
+    for (unsigned i = 0; i < sizeof src; ++i) {
+        src[i] = (uint8_t)(17 * i);
+        sum += src[i] ^ 0xa5;
+    }
+    assert(remelt_buffer_copy_in(buf, 0, src, sizeof src) == REMELT_OK);
+    assert(remelt_buffer_call_rewrite(1000, buf, 18, 0xa5).status == REMELT_TRAP);
+    assert(remelt_buffer_copy_out(buf, 0, dst, sizeof dst) == REMELT_OK);
+    for (unsigned i = 0; i < sizeof src; ++i) assert(dst[i] == src[i]);
+    struct remelt_result_rewrite r = remelt_buffer_call_rewrite(1000, buf, 17, 0xa5);
+    assert(r.status == REMELT_OK && r.value == sum);
+    assert(remelt_buffer_copy_out(buf, 0, dst, sizeof dst) == REMELT_OK);
+    for (unsigned i = 0; i < sizeof src; ++i) assert(dst[i] == (src[i] ^ 0xa5));
+    assert(remelt_buffer_free(buf) == REMELT_OK);
+    puts("C consumer passed 65536 checked and direct pairs, sessions and buffer rollback");
+}
+C
+clang -std=c11 -Wall -Wextra -Werror -fuse-ld=mold -Ic-package host.c \
+    c-package/libremelt.a -pthread -ldl -lm -o host
+readelf -p .comment host | grep -q 'mold '
+./host

@@ -167,6 +167,12 @@ pub(super) fn emit(out: &mut String, module: &Module) -> Result<Backend, String>
     }
     for (id, f, plan) in items {
         if plan.borrowed {
+            let arity = f.args.len() - 1;
+            writeln!(out, "pub const BUFFER_NAME_{id}:&str={:?};", f.name).unwrap();
+            writeln!(out, "#[inline] pub fn buffer_{id}(bytes:&[u8],args:&[u64;{arity}],fuel:u64)->Result<u64,&'static str>{{view_call(bytes,args,fuel,view{id})}}").unwrap();
+            if f.blocks.len() <= 16 && f.blocks.iter().map(Vec::len).sum::<usize>() <= 96 {
+                out.push_str("#[inline(always)]\n");
+            }
             writeln!(out,"fn view{id}(bytes:&[u8],args:&[u64],fuel:&mut u64)->Trap<u64>{{if args.len()!={}{{return Err(\"argument count\")}} let mut r=[0u64;{}];r[0]=1u64<<32;",f.args.len()-1,f.regs).unwrap();
         } else {
             super::entry_header(out, id, f);

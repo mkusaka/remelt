@@ -41,3 +41,7 @@ depends only on that call's budget, cost and initial charge. After any
 failed prefix no suffix can reopen the instance. These claims assume the
 execution costs and outcomes supplied to the model. They do not derive
 them from a specific LLVM module.
+
+C callers can opt into [checked scalar sessions](c-abi.md#stateful-checked-scalar-calls)
+to retain one generated instance per host thread. The C token is distinct
+from a guest address and remains releasable after a trap.

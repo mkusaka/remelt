@@ -1,0 +1,93 @@
+#![forbid(unsafe_code)]
+use remelt::{interpreter, opt, parser};
+
+#[test]
+fn funnel_count_reduction_and_distinct_inputs() {
+    for w in 1..=64 {
+        let mask = (1u128 << w) - 1;
+        for direction in ["fshl", "fshr"] {
+            let ir = format!(
+                "define i{w} @f(i{w} %a, i{w} %b, i{w} %k) {{\n%r = call i{w} @llvm.{direction}.i{w}(i{w} %a,i{w} %b,i{w} %k)\nret i{w} %r\n}}"
+            );
+            let mut m = parser::parse(&ir).unwrap();
+            for _ in 0..2 {
+                for k in [0, 1, w - 1, w, w + 1, 2 * w, u64::MAX] {
+                    for (a, b) in [
+                        (0x23456789abcdef01u64, 0xfdb97531eca86420u64),
+                        (u64::MAX, 0),
+                        (0, u64::MAX),
+                    ] {
+                        let n = (k & mask as u64) % w;
+                        let pair = ((u128::from(a) & mask) << w) | (u128::from(b) & mask);
+                        let value = if direction == "fshl" {
+                            (pair << n) >> w
+                        } else {
+                            pair >> n
+                        };
+                        assert_eq!(
+                            interpreter::run(&m, "f", &[a, b, k], 128),
+                            Ok((value & mask) as u64),
+                            "{direction} i{w} count {k}"
+                        );
+                    }
+                }
+                opt::narrow_unsigned(&mut m);
+                opt::fold(&mut m);
+            }
+        }
+    }
+}
+
+#[test]
+fn all_signed_byte_pairs_saturate() {
+    let m = parser::parse(
+        r#"
+define i8 @add(i8 %x, i8 %y) {
+  %r = call i8 @llvm.sadd.sat.i8(i8 %x,i8 %y)
+  ret i8 %r
+}
+define i8 @sub(i8 %x, i8 %y) {
+  %r = call i8 @llvm.ssub.sat.i8(i8 %x,i8 %y)
+  ret i8 %r
+}
+"#,
+    )
+    .unwrap();
+    for x in i8::MIN..=i8::MAX {
+        for y in i8::MIN..=i8::MAX {
+            let args = [x as u8 as u64, y as u8 as u64];
+            for (name, expected) in [("add", x.saturating_add(y)), ("sub", x.saturating_sub(y))] {
+                assert_eq!(
+                    interpreter::run(&m, name, &args, 32),
+                    Ok(expected as u8 as u64)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn branch_hints_and_rejections() {
+    let ir = r#"define i8 @f(i8 %x) {
+  %a = call i8 @llvm.expect.i8(i8 %x, i8 0)
+  %b = call i8 @llvm.expect.with.probability.i8(i8 %a, i8 1, double 0.75)
+  ret i8 %b
+}"#;
+    let m = parser::parse(ir).unwrap();
+    assert_eq!(interpreter::run(&m, "f", &[223], 100), Ok(223));
+    for bad in [
+        ir.replace("0.75", "1.01"),
+        ir.replace("0.75", "-0.25"),
+        ir.replace("0.75", "0x7FF8000000000000"),
+        ir.replace("0.75", "%x"),
+        ir.replace("expect.i8", "expect.i16"),
+        ir.replace("expect.i8", "fshl.i8"),
+        ir.replace("expect.i8", "fshr.i8"),
+        ir.replace("i8 0", "i32 0"),
+        ir.replace("i8 0", "i8 0,i8 3"),
+        ir.replace("call i8", "call fastcc i8"),
+        ir.replace("double 0.75", "float 0.75"),
+    ] {
+        assert!(parser::parse(&bad).is_err(), "{bad}");
+    }
+}

@@ -12,13 +12,13 @@ See the [e85560d review](candidate-e85560d.md) for scoped results.
 | M2 | SSA validation, freeze, PHI, select, shift poison tracking and [undef refinements](frontend.md) | Only the documented poison and undef forms have defined lowering |
 | M3 | Initialization and range checks, allocation IDs, [Clang layout oracle](../tests/layout_properties.rs) | Complete target layouts, alias and provenance rules |
 | M4 | [Standalone source and dependency-free crate](cli.md), native comparison | Expand semantic checks with each supported feature |
-| M5 | [LLVM 19 opcode tests](coverage.md) cover 56 subsets and 9 rejections | 9 unsupported categories explicitly rejected. Extend with paired fixtures |
+| M5 | [LLVM 19 opcode tests](coverage.md) cover 57 subsets and 8 rejections | 8 unsupported categories explicitly rejected. Extend with paired fixtures |
 | M6 | Local callbacks, linking, slice I/O, private and internal globals, [heap](heap.md), intrinsics, [library calls](libc.md), [C ABI](c-abi.md) and [persistent state](instances.md) | External state, platform-specific varargs and host interfaces |
 | M7 | [jsmn suite](jsmn.md), [scalar and buffer checks](final-regression.md), [zlib Adler](library-gaps.md), [musl atoi](atoi.md) and [LZ4 round trips](lz4-roundtrip.md) and [stack VM](compat-stack-vm.md), [Lua VM shifts](compat-vm.md) | See [six optimization levels](optimization-levels.md). No whole-library guarantee |
 | M8 | [Property, fuzz, mutation and coverage evidence](ci.md) | [Local line and branch measurement](candidate-coverage.md) has incomplete match-arm coverage |
 | M9 | [Kani, Verus, Z3 and translation checks](formal-verification.md) | Conditional trace refinement. Universal compiler correspondence remains open |
-| M10 | [Explicit trust boundary, Docker interpreter runner and budgets](../SECURITY.md) | Trusted programs only. Isolation review and full compiler process budgets remain open |
-| M11 | Unsigned range simplification, constant folding, [two-slot promotion](promotion-proof.md) | The [Verus model](promotion-proof.md) assumes nonescaping slots. General aliases remain excluded |
+| M10 | [Explicit trust boundary, Docker compiler and interpreter limits](../SECURITY.md) | Trusted programs only. Independent audit and isolation of the generated C package build remain open |
+| M11 | Unsigned range simplification, constant folding, [constant-offset field and slot promotion](promotion-proof.md) | The [Verus model](promotion-proof.md) assumes private storage and sufficient allocation budget. General aliases remain excluded |
 | M12 | [Fixed-arity entry points](../tests/generated.rs) for scalar, acyclic and bounded-size loop fast paths | [Measured call overhead](entry-inlining.md). No native SIMD guarantee |
 | M13 | [Translation and compiler costs](performance.md), [performance recheck](recheck.md) | [Verified source reuse](build-reuse.md) and [stack VM profile](stack-vm-performance.md) cover one build pattern |
 | M14 | [Platform](portability.md) and [LLVM drift](drift.md) workflows | Windows x64, Linux ARM64 and macOS ARM64 passed on e85560d |
@@ -82,3 +82,16 @@ New local checks include 860 [parser replays](jsmn.md), 1,826
 and [consumer assembly inspection](entry-inlining.md). All are scoped to
 their linked experiments. Results for the entire suite belong to CI on the
 candidate revision.
+
+## 0.2 validation
+
+The [C package](c-abi.md) supports checked calls with explicit handles,
+stateful execution and optional direct scalar calls. The read-only path
+includes a [cross-crate structural test](../tests/zero_copy.rs).
+[Musl search measurements](compat-search.md) separate the cost of copying
+from dispatch and execution. [Counted loops](counted-loops.md) and
+[vector operations](vectors.md) include reductions from optimized C.
+The [translation checks](pair-proof.md) compare complete emitted functions
+from unedited Clang output over every byte pair. See the [verification
+contract](formal-verification.md) for the exact harnesses, including which
+properties are bounded, conditional or limited to one input module.

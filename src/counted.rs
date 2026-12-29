@@ -1,4 +1,4 @@
-//! Collapse a single self-edge with a unit-stride induction variable.
+//! Collapse a single self-edge with a power-of-two stride induction variable.
 //! Other loops keep the normal backedge and per-block fuel check.
 use super::{Inst, expr, scalar};
 use crate::{Function, Val};
@@ -9,6 +9,7 @@ pub(super) struct Counted {
     limit: Val,
     width: u32,
     down: bool,
+    shift: u32,
     post: bool,
     exit: usize,
 }
@@ -44,7 +45,7 @@ pub(super) fn recognize(b: usize, body: &[Inst]) -> Option<Counted> {
     use Val::{Imm, Reg};
     // Peel the final iteration so all registers, including PHI sources,
     // keep the values visible on the exit edge. Bound that duplication.
-    if body.len() > 32 {
+    if body.len() > 64 {
         return None;
     }
     let [
@@ -79,14 +80,18 @@ pub(super) fn recognize(b: usize, body: &[Inst]) -> Option<Counted> {
         if width != w || src != counter || !matches!(op.as_str(), "add" | "sub") {
             continue;
         }
-        let down = if *delta == 1 {
-            op == "sub"
-        } else if *delta == crate::runtime::mask(*w) {
-            // Clang also expresses a decrement as add -1.
-            op == "add"
+        let neg = delta.wrapping_neg() & crate::runtime::mask(*w);
+        let (down, shift) = if delta.is_power_of_two() {
+            (op == "sub", delta.trailing_zeros())
+        } else if neg.is_power_of_two() {
+            // Clang also expresses a decrement as add -stride.
+            (op == "add", neg.trailing_zeros())
         } else {
             continue;
         };
+        if shift >= *w {
+            continue;
+        }
         for (observed, limit) in [(*x, *y), (*y, *x)] {
             let post = observed == Reg(*step);
             if (post || observed == Reg(*counter))
@@ -97,6 +102,7 @@ pub(super) fn recognize(b: usize, body: &[Inst]) -> Option<Counted> {
                     limit,
                     width: *w,
                     down,
+                    shift,
                     post,
                     exit,
                 });
@@ -121,13 +127,22 @@ impl Counted {
         if self.down {
             std::mem::swap(&mut a, &mut z);
         }
+        // A power-of-two step never changes the low bits. Different
+        // residues cannot meet, even through wraparound. The upper bits
+        // otherwise form a unit-step counter in a smaller ring.
+        let shift = self.shift;
+        if shift != 0 {
+            writeln!(out,"if ({a} ^ {z}) & mask({shift}) != 0 {{ *fuel %= {cost}; return Err(\"out of fuel\"); }}").unwrap();
+            a = format!("{a} >> {shift}");
+            z = format!("({z} >> {shift})");
+        }
         // Work with taken backedges rather than the trip count. The latter
         // can be 2^64. It fits u64 only after the budget check succeeds.
         writeln!(
             out,
             "let backedges={z}.wrapping_sub({a}).wrapping_sub({}) & mask({});",
             u64::from(self.post),
-            self.width
+            self.width - shift
         )
         .unwrap();
         writeln!(

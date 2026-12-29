@@ -4,7 +4,7 @@ This inventory follows the [LLVM 19.1.7 instruction definitions](https://github.
 IDs 58 and 59 are internal pass placeholders, leaving 65 assembly opcodes.
 The table uses assembly spellings. `subset` means at least one covered form
 has an executable example. `reject` means the frontend rejects the opcode
-itself. The totals (56 and 9) measure syntax categories, not program coverage
+itself. The totals (57 and 8) measure syntax categories, not program coverage
 or proof of semantic equivalence.
 
 Run `cargo test --locked --test contract` with the selected frontend. The test
@@ -21,7 +21,7 @@ additional context to be valid standalone LLVM programs.
 | 2 | `br` | subset | term |
 | 3 | `switch` | subset | term |
 | 4 | `indirectbr` | subset | term |
-| 5 | `invoke` | reject | term |
+| 5 | `invoke` | subset | term |
 | 6 | `resume` | reject | term |
 | 7 | `unreachable` | subset | term |
 | 8 | `cleanupret` | reject | term |
@@ -148,7 +148,7 @@ python3 -B scripts/opcode_fixtures.py
 ```
 
 The script uses the literal match arms in [contract.rs](../tests/contract.rs).
-It checks both fixture sets against the inventory, assembles the 56 positive
+It checks both fixture sets against the inventory, assembles the 57 positive
 examples and builds a native Clang -O2 executable. It also emits two Rust
 programs with default and `--opt` translation, then builds both with rustc.
 Each of the three executables must print one matching name and expected
@@ -197,3 +197,11 @@ The subsequent flat address-space fixture raised the inventory to 56
 positive and 9 rejected opcodes. Its store through space 1 aliases a load
 through space 0. All 56 expected results matched native Clang and both
 Rust translation modes. All five inventory checks passed.
+
+## Normal calls with C cleanup
+
+A local direct `invoke` with an unreachable exceptional suffix adds
+one covered form. The [frontend](frontend.md) accepts a normal edge
+under the closed-world contract. No guest can raise a native exception.
+Neither landing-pad execution nor resumption is supported. The inventory
+continues to count both as rejected operations.

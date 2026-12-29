@@ -50,3 +50,46 @@ fn saturated_lanes_are_independent() {
 RS
     RUSTFLAGS=--edition=2024 "$verifier" --output-format terse "$mode.rs"
 done
+
+cat > reduce.ll <<'IR'
+define i8 @fold(i8 %x, i3 %end) {
+entry:
+  %seed = insertelement <2 x i8> <i8 poison, i8 7>, i8 %x, i32 0
+  br label %loop
+loop:
+  %i = phi i3 [ 0, %entry ], [ %next, %loop ]
+  %v = phi <2 x i8> [ %seed, %entry ], [ %sum, %loop ]
+  %sum = add <2 x i8> %v, <i8 5, i8 -1>
+  %next = add i3 %i, 2
+  %done = icmp eq i3 %next, %end
+  br i1 %done, label %exit, label %loop
+exit:
+  %r = call i8 @llvm.vector.reduce.xor.v2i8(<2 x i8> %sum)
+  ret i8 %r
+}
+declare i8 @llvm.vector.reduce.xor.v2i8(<2 x i8>)
+IR
+"$compiler" emit reduce.ll -o reduce_plain.rs
+"$compiler" emit reduce.ll --opt -o reduce_optimized.rs
+for mode in reduce_plain reduce_optimized; do
+    grep -q 'let backedges=' "$mode.rs"
+    cat >> "$mode.rs" <<'RS'
+
+#[kani::proof]
+#[kani::unwind(12)]
+fn strided_vector_phi_reduces_exactly() {
+    let x: u8 = kani::any();
+    let end: u8 = kani::any();
+    let fuel: u64 = kani::any();
+    let result = entry_0(&[u64::from(x),u64::from(end)], fuel);
+    let bound = end & 7;
+    let n = if bound == 0 { 4 } else { bound / 2 };
+    if bound & 1 != 0 || fuel < 4 + 8*u64::from(n) {
+        assert_eq!(result,Err("out of fuel"));
+    } else {
+        assert_eq!(result,Ok(u64::from(x.wrapping_add(5*n) ^ (7-n))));
+    }
+}
+RS
+    RUSTFLAGS=--edition=2024 "$verifier" --output-format terse "$mode.rs"
+done

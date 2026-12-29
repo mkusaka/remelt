@@ -10,8 +10,9 @@ addresses cannot be passed to host allocation APIs.
 ## Lifetime and initialization
 
 - A heap allocation survives a function return, including a return to a
-  caller that supplied a host buffer. Returning from the entry point drops
-  the entire guest machine. No guest allocation lives across API calls.
+  caller that supplied a host buffer. Returning from a free entry function drops
+  the entire guest machine. An explicit [instance](instances.md) instead
+  retains live allocations across successful calls until it closes or drops.
 - Ordinary heap storage starts uninitialized. Zeroed storage starts fully
   initialized. Copies and moves transfer the initialization status of each
   byte. Reading an uninitialized byte traps.

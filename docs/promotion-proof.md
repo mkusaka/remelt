@@ -44,3 +44,27 @@ selects the most recent source register, and that allocations and stores
 become no-ops. It checks all 42 rewrites, block length and the accumulated
 result with exact and one-short budgets before and after optimization. All 1,280
 executions passed with the local Ohm frontend and mold.
+
+## Constant-offset aliasing
+
+The pass resolves each constant GEP with the runtime's checked offset
+arithmetic and identifies a field by allocation register, byte offset
+and bit width. It accepts individual allocations up to 4 KiB and up to
+1 MiB in total per function. Every touched byte records its owning field.
+At most eight ownership checks are required per store. A differently
+sized write or partial overlap aborts the entire plan before any IR
+mutation. A read must match the exact start and width of an existing
+owner. This handles different GEP chains with the same final address,
+including negative indices. Unknown indices, invalid offsets, escaping
+addresses and uninitialized reads keep the checked machine.
+
+[The field model](../proofs/fields.rs) proves that an admitted store
+preserves ownership of existing fields and cannot overlap a different
+owner. It also checks interior overlap and width bounds. It assumes a
+valid starting ownership map. The [actual optimized entry](../scripts/prove-fields.sh)
+is checked by Kani for arbitrary 16-bit input pairs and all fuel budgets.
+The [fixture](../tests/fields.ll) reads via a negative GEP alias, overwrites
+through it, and checks the neighboring field. [Regression tests](../tests/slots.rs)
+compare unoptimized results and check that rejected plans leave the entire
+function untouched. As for scalar promotion, the theorem assumes the
+original private allocations fit the guest resource budget.

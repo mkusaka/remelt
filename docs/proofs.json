@@ -132,9 +132,19 @@
           "unwind": 16
         },
         {
+          "name": "checked_abi_session",
+          "scope": "Single staging slot with generated pure session, arbitrary u8 division and u64 budget followed by addition and reopen. Excludes TLS.",
+          "unwind": 16
+        },
+        {
           "name": "checked_buffer_staging",
           "scope": "Sequential two-byte staging lifecycle with arbitrary u64 offsets and byte values, preservation, release and stale-handle rejection on reallocation. Excludes TLS and atomic interleavings.",
           "unwind": 8
+        },
+        {
+          "name": "checked_buffer_words",
+          "scope": "Eight-byte buffer with arbitrary u64 value and offset and u8 transfer width. Check little-endian words, rejected transfers and untouched bytes.",
+          "unwind": 12
         }
       ]
     },
@@ -165,12 +175,36 @@
     {
       "tool": "Kani 0.69.0",
       "kind": "bounded_model_check",
+      "source": "scripts/prove-c-pair.sh",
+      "properties": [
+        {
+          "name": "pair_clang_translation",
+          "scope": "All u8 pairs through three actual Clang emissions of two equivalent C functions with a local, conditional and wrapping sum at fuel 128. See docs/pair-proof.md.",
+          "unwind": 12
+        }
+      ]
+    },
+    {
+      "tool": "Kani 0.69.0",
+      "kind": "bounded_model_check",
       "source": "scripts/prove-commit.sh",
       "properties": [
         {
           "name": "checked_commit_tail",
           "scope": "Four arbitrary bytes with arbitrary initialization flags, u64 budget and return value. Verify commit or rollback of exact checked output tail.",
           "unwind": 5
+        }
+      ]
+    },
+    {
+      "tool": "Kani 0.69.0",
+      "kind": "bounded_model_check",
+      "source": "scripts/prove-fields.sh",
+      "properties": [
+        {
+          "name": "promoted_fields_alias",
+          "scope": "All u16 argument pairs and u64 budgets for an optimized array with two aliases and a disjoint adjacent element.",
+          "unwind": 12
         }
       ]
     },
@@ -259,7 +293,25 @@
           "scope": "Two arbitrary bytes shuffled and packed after saturating subtraction and wrapping additions. Both emissions, fuel 100.",
           "unwind": 16,
           "runs": 2
+        },
+        {
+          "name": "strided_vector_phi_reduces_exactly",
+          "scope": "Both emissions. Symbolic u8 seed, u8 bound narrowed to i3 and u64 fuel, stride two, two wrapping byte lanes and XOR.",
+          "unwind": 12,
+          "runs": 2
         }
+      ]
+    },
+    {
+      "tool": "Verus 0.2026.12.27.fb52791",
+      "kind": "model",
+      "source": "proofs/fields.rs",
+      "contract": "docs/promotion-proof.md",
+      "verified_obligations": 5,
+      "functions": [
+        "store",
+        "distinct_offsets",
+        "valid_window"
       ]
     },
     {
@@ -325,11 +377,13 @@
       "kind": "model",
       "source": "proofs/counted.rs",
       "contract": "docs/counted-loops.md",
-      "verified_obligations": 10,
+      "verified_obligations": 14,
       "functions": [
         "unique",
         "residue",
         "first_exit",
+        "scaled",
+        "stride_exit",
         "precharge"
       ]
     },
@@ -633,6 +687,18 @@
     },
     {
       "tool": "Z3 4.16.0",
+      "source": "proofs/byte_steps.py",
+      "kind": "symbolic_execution",
+      "scope": "Eight guest IR byte-loop transitions and load traces against a recurrence with a flipped comparison control for each."
+    },
+    {
+      "tool": "Z3 4.16.0",
+      "source": "proofs/intrinsics.rs",
+      "kind": "symbolic_execution",
+      "scope": "Check integer intrinsic lowering against bit-vector semantics."
+    },
+    {
+      "tool": "Z3 4.16.0",
       "source": "proofs/scalar.py",
       "kind": "template",
       "scope": "13376 scalar rules. Widths 1 through 64. Check exact emitted entries and symbolic Rust templates against native-width bit vectors."
@@ -672,43 +738,49 @@
     "src/abi_signatures.rs": "cbf4380ebfba07692996686a4bb57396581cb620ced7ae8b703d85119a3388cd",
     "src/aggregate.rs": "edb936248bff018b7fee46a5d4074c4ddc4ba897b8b1bd9c8e6ef9142ada8933",
     "src/atomic.rs": "d7144bd7798e7d3f0ecff4a8c77a477bd21f7edb71141b8372db199c6e69abf1",
-    "src/borrowed.rs": "80a4ca1b549a590cc9723067a8cb9a56bb8ccced9e7e88b90c133766343540f5",
+    "src/borrowed.rs": "0a672597d48b4f44cf15855fb4885c63ac8fd0572bfc49fce2746e7407245a1a",
     "src/buffer.rs": "0aa4e432a10608e9575f776b98f968a5de107bc259995cf053e40505080da8d4",
-    "src/codegen.rs": "c9803988a761f7612eee5dad48862ea58df0ef4a5d11951d881f2928a44ae51f",
-    "src/counted.rs": "00f3d032cd1049a8f7ae35d2ae46f064cb4ede6a96962de0015b88ef0b28a176",
-    "src/dag.rs": "129d4b7f3eef89892a3977e3c07d1985634bcf6fc5f2b21f3b95ce1efae236b8",
+    "src/cleanup.rs": "06e4b1b32bf64cb1c8d35f5510097fdc0bee1570ba9c1583618290fee7f60e0b",
+    "src/codegen.rs": "c5c1caf075cad9453404b92b29ffe8212c035861ead03d7f2e03ce4b097ceaba",
+    "src/counted.rs": "f8692dabbfdad1661ecc8910fed00d724b23c323221c82aed2aec5faa9c77135",
+    "src/dag.rs": "6026de6f64aae34fd54d498d6791cf2d06593bc57aea445d052fe1cc65844e39",
     "src/dominance.rs": "db12e57a2764e8913b2a93f3d9afe5ea130974900fdcb799588932ebdbaa735c",
-    "src/driver/abi.rs": "a12ade0bf816ec4027ecf82fe01b822541f9e4405a4a63b1d5611b5f634c2faa",
-    "src/driver/abi_atomic.rs": "6c8232e14654228c799efef8444c63500c985242e9479d74d5fb2c9f65b15d5e",
-    "src/driver/abi_buffer.rs": "4a5a2a6a858d7894cff87ab7d89fae2828b11c9f954598f067f8f0b1f843e5a3",
+    "src/driver/abi.rs": "7327530adb69f4ad470a8c6bfb913488e9f76e68f9e345143303861fc55f3fcf",
+    "src/driver/abi_atomic.rs": "4f382f929b5abcd3fa4eee84cccd1fb825bae6e762ca947039330e366421c23b",
+    "src/driver/abi_buffer.rs": "fcdacf792a9f024b720210e4a567ef6811c12982c4dac21af162180a3b43d530",
+    "src/driver/abi_handle.rs": "56427de256b25bcef8f610556185ef6aac6ee0eb2612e42bb00eeb43b7a44903",
+    "src/driver/abi_session.rs": "90aeb5349e155736e3913667fd783a4c0a531ffc62576cfafb40cf6b1525dc7f",
     "src/driver/process.rs": "ff873bcc58f5f62a175bf4b07a1fe9ad26de3706f699f1b1cc43fd392ac500bb",
     "src/driver/verify.rs": "25cde4adbf89c1fc272109dfc5ddb7fc93754dcc003f62e96acd9d67571c1277",
     "src/float_tests.rs": "8efdcb12eaf49349a8cbf353cc32d8cab75c9504ca18e2c632af4802593117e8",
     "src/global_tests.rs": "5c0bf6c24bbbd38376564fb1db319111ea0f217478df762834757bdac9deea4f",
     "src/heap_tests.rs": "cef7c6788bb03d966dee506caf7724192d266dba96abe6880f0d41ab74b2c2e9",
     "src/interpreter.rs": "07cb68486900fa2a3c444f206986aaa936cc1cb75e46ea9be9734472a9dd6ad0",
+    "src/intrinsics.rs": "b83242c73a344d6d7ca148bbcb561c29c74483e20324f88ec42d76c42491a9ef",
     "src/lib.rs": "9401f126b3064d6a8b0af18c89999a4540ecf432a7c2a555fbda1b3c97226dde",
     "src/libc.rs": "8f311d3aaf350858841d44c194b463fdb9b9d241b485657c9d3638c810cf09be",
     "src/main.rs": "df6fb2c8cc9139ee4fdcbb4e99d0da19cedff45580908d64dd6887cbd5ee521b",
-    "src/opt.rs": "a6e9922c7dff62205cb1fb7aec9bc4cbaae71ed4b43f139df5642277b45f1f23",
-    "src/parser.rs": "1eb03a006e264b1342d2cb2ba2e23147e3ec934b572d530efabb274bb5370e80",
+    "src/opt.rs": "37d7de36e2e8f2ad243a6ac2c3e59461d08fb63c750d958d292af4f78bbae373",
+    "src/parser.rs": "9193df4a829a08bc4c74b9c406bcf468809b5aa1835afdbd2489f2b678223e16",
     "src/poison.rs": "966133bced55777714fac07c57b375aae4bf1e51133f3dff5e6e5a15b2da933e",
     "src/proofs.rs": "74c9902ad401c52a8d43d4edf2f81ac97c21310e0f19f704d4635e53a8607b53",
     "src/properties.rs": "90b20866b3a7f16d912580124d379ab05c5dba27a1518c79e35f55372df0b48f",
-    "src/runtime.rs": "cf56715cb4e28eb3140b1f3abb55870aebb8dd1d91a56c48c675e16ce6ef2e1e",
+    "src/runtime.rs": "83beb834dbc9d39abdfe6eedd34d96d669862c1ce1c2720ee00d8e1f604915b9",
     "src/session.rs": "4993388763397caeef1d7b8c05783d09afd1cc52d6143d9ea1fd67750901455d",
     "src/variadic.rs": "b161823f571a3258b25da25886876a17a4a4518df52ded9586b1ba145638bc85",
-    "src/vector.rs": "1cb421aa2f93719f25af85b41f57bb8c7371eab0794cdcfedb9f9ff348b3430a",
+    "src/vector.rs": "26089777a8d486ba46b42608c5492dbc8f5d08532e5ba07ebfb50b26ccb10eac",
     "src/libc.ll": "34b267db19ff2dbde60e53ca8c209cca91851709b6b6fb1940c584ece436dac0",
-    "src/driver/build_abi.py": "71dce55739a23317c3b047ec0a2f69d1d65793c07141b96f193c583b721fb9f2",
+    "src/driver/build_abi.py": "42dbc832faa6e304b8dc166842aa788fb1f855d027e47c916d05aa551f7700da",
     "proofs/atomic.rs": "169c00cfb4161470b940c8e6abd4d4fdf8c182cde363523a9de2e7f41d7225ab",
     "proofs/borrowed.rs": "652ebf5f154789d398d86c56ddd8fd61d7cc34e820b0e3531622c8ca13509218",
     "proofs/byte_scan.rs": "188869fc95661dd5bd1fc05759009406b66a2b23cdebcaec22b7fafe215ddafd",
     "proofs/calls.rs": "28e76be426fbaf55cba867806f48dce37817c0c722cb25b7ef991f25cc4000a4",
-    "proofs/counted.rs": "e16137a4bd57ef5cfb23cccaf542f1869bf93f95eb476c9b77f616e4654c4595",
+    "proofs/counted.rs": "27b99440dbf88a294f58981d1bff9ed9f5d67324243dbd486ffbdbe02c504461",
     "proofs/division.rs": "b9e3da1f149281bcab31898bc2df3aee33068511dbf20a02edbff3486ecb53ee",
     "proofs/dominance.rs": "7daabd1ddd034fae81f80879168a89349467bd6a72dad9ac96da585b7086b115",
+    "proofs/fields.rs": "1c7d02eaf4ad47d2182f6af77522e5efed0e26d9b65810ca2eaef473ef8cd35e",
     "proofs/forward.rs": "246aab437a72337f305a500e6b7ba2d6b64e7344f975823015302d486251dfee",
+    "proofs/intrinsics.rs": "926857ac8b9c5560a538dc14e8277636a19cb4ece215b67436fb169c6bc2bb6c",
     "proofs/layout.rs": "d24d8a27178e2c1343b01602fc18a0c111f8c54a94f67898a30834f524d244b3",
     "proofs/memory.rs": "1b09f0956d63bc0ca798ffd7f71a2a7b164f94ee39c5d495ba1fbe16993f437a",
     "proofs/overflow.rs": "f2ad8084f7b93e5b752d4d32aa7f7f450cceedccefcabdfe0a25071da78790c7",
@@ -718,6 +790,7 @@
     "proofs/translation.rs": "4f61941c1338a4821310eb015d8863bb5c429168650885948f24412faa3963b0",
     "proofs/worklist.rs": "a37f49242bb8fb75c08aae33dc79ed23e0dc0390c706c2a803c420ce05aafedd",
     "proofs/address.py": "bc026960b69fbfeb2a7d1f1491e876fed789f077eedae3c37b07d89c7975d5a1",
+    "proofs/byte_steps.py": "ed276875fa0f7ffa0ccf72ddc41e9f2811a70587860b6fbc7f9f64d119bc4032",
     "proofs/controls.py": "1ef08c7e00bfdabe065f9ab75968197a6323896531c987e719d5119c5d117da0",
     "proofs/conversions.py": "036b10d03b4849a605c5328f038fe05983d76d0376513eee513474f1b394b23c",
     "proofs/dispatch.py": "333882836a134bff8082bbc8d4472c5a68edd3cdac69215b7114f1ef501fbb4f",
@@ -735,20 +808,24 @@
     "proofs/runtime.py": "fead7d468f90c0f2dadf7dae198b0f0cd52dd919c72a303b35a9a5a0aa9c8fff",
     "proofs/scalar.py": "87d2a046d7513bfb9e11aab0c04ff8c005bee464d45a3e363bff1e507310b357",
     "proofs/variadic.py": "fca3d93073900ed67d4b86224cce991d9e2208e7213e462ffbd6b3399840b487",
-    "scripts/prove-abi.sh": "c10efeaf284b99733e354790d409b208ffa4f3671beff96917f9125c847f698f",
+    "scripts/prove-abi.sh": "fc846cca67b787ab34dfc9b0af2eba575f3158fd5b473e0a8b11e24885ce900d",
     "scripts/prove-arithmetic.sh": "37c649365aab78a2fdcee7cbc5f23a3f7581626e438091cc7d68e7ae62d76e3d",
     "scripts/prove-atomic.sh": "38d9ef3d905da7c5e0a96e4dd9ee16c3c81ffc319bda4f353037c651cb745ff4",
     "scripts/prove-buffer.sh": "60ef6e913ffe2575ea1b2f1fda5a19781fbf18abf58779bd18fde55ebbaf6513",
     "scripts/prove-byte.sh": "d67d70ab934d8e066db5f8aa1bd4f28e5c9741d86a15de6a54548d749fdfa0e8",
+    "scripts/prove-c-buffer.sh": "3053e8749995e1911369df357f3bd4ed52aca37125beae1dc4bfc745ef5a9dd7",
+    "scripts/prove-c-pair.sh": "8bb824f5a96f3c0746da8ccaa536fb3028276b83d9af7a4fb050afbbb6be955c",
     "scripts/prove-commit.sh": "cde496dd28bfcab7d081d6fc91789e7d973f331776d3de5a059247617aff4b32",
-    "scripts/prove-generated.sh": "35223e3fafbc330750adf79c72a9fda91aa5ff1954935542970ce0741aeff442",
+    "scripts/prove-fields.sh": "70e4b053d714c9370d6ec463518b43ec9b27b06260bbae6a7085a9b200a48c3d",
+    "scripts/prove-generated.sh": "ffe7bbe28a78c82bf2900ff5e34fd3087e65fb15b30de37c295b966f506047f1",
     "scripts/prove-instance.sh": "fc9863e81c362d64baa3edd1118aa1527e84a2fa2ac67e428fe01f2bb0b3aaa5",
     "scripts/prove-interpreter.sh": "608bb527f291e670d1bd302fb2a3b65a2e2fa8d9f14039dbf3f3898fad5e091c",
-    "scripts/prove-models.sh": "94bdb72017034694b442fe4d399c529895da707e074cc63b33bea17d551c65e7",
+    "scripts/prove-intrinsics.sh": "1e0ffc8fa794f2f11b0f6854bec4a311e36475594594eb26c91a1066450327c9",
+    "scripts/prove-models.sh": "47385094d05c170cf9f2cec6a4a5773befd7dffd88928e6da115b08a877924f7",
     "scripts/prove-promotion.sh": "1b3c2d78e4fb5bb84cf3347b37b51bf6ee2189ae46685a90cf60d7f85f92435a",
     "scripts/prove-shift.sh": "5072fbe10806a33022bbb556f12c072c0a1f549625eab2423af8b5b98f5c4e3e",
-    "scripts/prove-symbolic.sh": "ed38191504fb681f7d761aca53bbe38c1bd9cd559f3a5b5a8346057622228010",
-    "scripts/prove-vector.sh": "d12bfc2636d9ff6478b8f429b50390da19a18a44d31aada9f6d17c182be901c7"
+    "scripts/prove-symbolic.sh": "663acaaee1bde26c0abb1116b4a2c2f9690853cad3dd8976708809bb7ee8c9c3",
+    "scripts/prove-vector.sh": "f3ee0e28c38e9f2989240b8ee5d9ef8d9559ce9c2f1d9893c851a89b558ecf84"
   },
   "not_proven": [
     "Universal correctness of arbitrary LLVM input, parsing, code generation or lowering.",

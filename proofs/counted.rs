@@ -63,6 +63,44 @@ proof fn first_exit(m:int, x:int, z:int, down:bool, post:bool, k:int)
     }
 }
 
+// For a positive stride dividing the full modulus, separate the fixed
+// low bits from the upper unit-step counter, including negative indices.
+proof fn scaled(s:int, m:int, y:int, lo:int)
+    requires s > 0, m > 1, 0 <= lo < s,
+    ensures (s*y + lo) % (s*m) == s*(y%m)+lo,
+{
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(y,m);
+    let q = y/m;
+    let r = y%m;
+    assert(0 <= r < m);
+    assert(s*m > 0 && 0 <= s*r+lo < s*m) by(nonlinear_arith)
+        requires s>0, m>1, 0<=lo<s, 0<=r<m;
+    assert(s*y+lo == (s*m)*q+(s*r+lo)) by(nonlinear_arith)
+        requires y == m*q+r;
+    residue(s*m,q,s*r+lo);
+}
+
+// Comparing values with different low bits can never reach the exit.
+// For equal low bits the quotient counter has the same first exit
+// as the full-width strided execution.
+proof fn stride_exit(s:int, m:int, x:int, z:int, a:int, b:int, down:bool, post:bool, k:int)
+    requires s > 0, m > 1, 0 <= x < m, 0 <= z < m,
+             0 <= a < s, 0 <= b < s, 0 <= k,
+             a == b ==> k <= distance(x,z,down,post)%m,
+    ensures ((s*observed(x,k,down,post)+a)%(s*m) == s*z+b) ==
+        (a == b && k == distance(x,z,down,post)%m),
+{
+    let y = observed(x,k,down,post);
+    scaled(s,m,y,a);
+    if (s*y+a)%(s*m) == s*z+b {
+        unique(s,y%m,z);
+        assert(a == b);
+    }
+    if a == b {
+        first_exit(m,x,z,down,post,k);
+    }
+}
+
 // Fuel failure leaves the same residue as repeatedly charging cost.
 // Use an unbounded trip count until the guard guarantees it fits u64.
 proof fn precharge(fuel:int, cost:int, repeats:int)

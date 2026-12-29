@@ -815,9 +815,24 @@ define i8 @update(ptr %buf, i8 %x) {
         r#"
 fn main(){
     let input = [0x13,0xc7,0x20,0xfa,0x8e,0x0,0x2e,0xd5,0x9a];
+    assert_eq!(BUFFER_NAME_0,"read1");
+    assert_eq!(BUFFER_NAME_4,"read64");
+    assert_eq!(BUFFER_NAME_5,"alias");
     let mut data = input;
     let mut check = |name:&str, args:&[u64], fuel:u64| {
         let direct=direct_buffer(name,&data,args,fuel).expect("direct view");
+        if let Ok(one) = <&[u64;1]>::try_from(args) {
+            let fixed=match name {
+                "read1"=>buffer_0(&data,one,fuel),
+                "read8"=>buffer_1(&data,one,fuel),
+                "read16"=>buffer_2(&data,one,fuel),
+                "read32"=>buffer_3(&data,one,fuel),
+                "read64"=>buffer_4(&data,one,fuel),
+                "alias"=>buffer_5(&data,one,fuel),
+                _=>unreachable!(),
+            };
+            assert_eq!(fixed,direct);
+        }
         let general=with_buffer(&mut data,args,fuel,|m,all| execute(name,all,m));
         assert_eq!(direct,general,"{name} {args:?} {fuel}");
         assert_eq!(run_with_buffer(name,&mut data,args,fuel),general.map_err(String::from));

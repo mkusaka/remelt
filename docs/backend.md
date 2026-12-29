@@ -9,7 +9,7 @@ pub fn run(name: &str, args: &[u64], fuel: u64) -> Result<u64, String>
 ```
 
 Arguments and results are bit patterns truncated to the declared width. A void
-return yields zero. Each invocation has fresh memory, so a pointer does not grant
+return yields zero. Each free call has fresh memory, so a pointer does not grant
 access to an array owned by the caller. No function accepts a host address.
 Names appear as escaped Rust string literals, and only numeric indices identify
 registers and basic blocks. Treat generated source as a crate root.
@@ -53,8 +53,8 @@ charge its fuel, even when the guest loop has no exit. The fixed-arity
 path uses stack registers and no guest machine. Cycles that require
 a dispatcher retain guard checks, especially for nested loops. When every function qualifies, the emitter omits the
 dispatcher and shares one implementation between regular calls and buffer
-calls. In mixed modules, the buffer API and internal calls retain the general
-path. See the [measurement](compat.md).
+calls. Internal calls retain the general path. See the
+[measurement](compat.md).
 
 When a whole module uses straight-line scalar functions or a complete register-only
 plan, the emitter leaves out the memory machine, heap allocator, pointer
@@ -81,7 +81,7 @@ operands untouched. A fill initializes every byte it writes.
 ## Memory contract
 
 The [guest heap](heap.md) survives individual returns. Read-only constants
-are installed once per invocation before entering the function. Their IDs
+are installed once per [instance](instances.md) or free call. Their IDs
 occupy the upper half of the ID space. Every byte costs one unit of fuel.
 
 A virtual pointer packs a 32-bit allocation ID and an
@@ -89,9 +89,10 @@ unsigned 32-bit byte offset. Removing an allocation never recycles its ID during
 the same run. Checked GEP arithmetic rejects offsets outside the representable
 range. Loads and stores also check the live allocation and byte range. Storage is
 little-endian with an initialization flag per byte. Loading any uninitialized byte
-traps. This is a restricted model with no host ABI, external pointer binding or
-general LLVM provenance guarantee. Alignment metadata does not introduce host
-pointer operations.
+traps. The optional [C ABI](c-abi.md) passes scalars, staged byte
+values and opaque host-side handles by value. No native pointer becomes
+a guest address. These checks do not establish general LLVM provenance.
+Alignment metadata does not introduce host pointer operations.
 
 The default limits are 16 MiB of live guest payload, 65,536 live allocations,
 16,384 registers per function in the frontend, 64 active frames and 32 MiB of generated source.
@@ -135,6 +136,32 @@ copy of the input. A successful call copies the initialized result back after
 charging one fuel unit per byte in each direction. An error leaves the caller
 buffer unchanged.
 
+In a module without globals, an eligible read-only entry can access
+initialized input directly as an immutable slice. This path checks virtual
+allocation IDs and ranges and charges both transfers. Any possible store,
+allocation or guest call keeps the full buffer adapter. See
+[the proof scope and measurements](compat-search.md).
+
+An eligible entry also exports `BUFFER_NAME_N` and an inline `buffer_N`.
+N is its zero-based function index. The first argument is the immutable
+slice. The fixed-size second argument contains the remaining guest words.
+For an LLVM function with a pointer and one index, a caller can write
+
+```rust
+pub fn byte(input: &[u8; 128], index: u8) -> u8 {
+    translated::buffer_0(input, &[u64::from(index & 127)], 259).unwrap() as u8
+}
+```
+
+The budget here covers two transfers of 128 bytes and a three-instruction
+body with one GEP, one load and a return. The actual signature returns
+`Result<u64, &'static str>`. Callers with variable sizes or lower fuel
+should propagate errors. The [cross-crate regression](../tests/zero_copy.rs)
+requires a fixed-length single-byte probe to compile to exactly one load
+and zero calls, branches, stores or stack allocations in optimized LLVM IR.
+This check caught a non-inlined GEP helper in the initial implementation.
+It makes no such claim for general sizes and offsets.
+
 The complete acyclic backend keeps the same buffer interface. It handles
 only scalar code and cannot access buffer contents. It supplies the same
 first-allocation token, enforces the argument and memory limits and charges
@@ -144,8 +171,8 @@ The straight-line scalar-only backend has no buffer entry point.
 ## Optimization decisions
 
 The optional optimizer folds constant integer operations. A trapping expression
-stays in the program. Stack promotion requires a call-free module of straight-line
-functions, direct accesses to fixed small slots, matching store and load widths
+stays in the program. Stack promotion requires a call-free module and straight-line
+functions, constant offsets into private slots, matching store and load widths
 and no observable addresses. Each slot read becomes a value selection. Removed
 instructions become no-ops to preserve the block budget. The source generator
 can then select its allocation-free scalar path. Input modules with general

@@ -320,6 +320,7 @@ pub(crate) fn signed(v: u64, w: u32) -> i64 {
     ((v << shift) as i64) >> shift
 }
 
+#[inline]
 pub(crate) fn gep(ptr: u64, stride: usize, width: u32, index: u64) -> Trap<u64> {
     let delta = i128::from(signed(index, width)) * stride as i128;
     let offset = u32::try_from(i128::from(ptr as u32) + delta).map_err(|_| "offset overflow")?;
@@ -327,6 +328,7 @@ pub(crate) fn gep(ptr: u64, stride: usize, width: u32, index: u64) -> Trap<u64> 
 }
 
 // The Verus harness extracts this function's expression directly.
+#[inline]
 fn pack(ptr: u64, offset: u32) -> u64 {
     (ptr & 0xffff_ffff_0000_0000u64) | (offset as u64)
 }

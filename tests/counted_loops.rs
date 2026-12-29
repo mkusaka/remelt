@@ -74,47 +74,49 @@ int main(void) {
     )
     .unwrap();
     let clang = env::var_os("CLANG").unwrap_or_else(|| "clang".into());
-    build.run(Command::new(&clang).args([
-        "-O1",
-        "-S",
-        "-emit-llvm",
-        "reduce.c",
-        "-o",
-        "reduce.ll",
-    ]));
-    let binary = build.0.join(format!("native{}", env::consts::EXE_SUFFIX));
-    let mut cc = Command::new(&clang);
-    if cfg!(target_os = "linux") {
-        cc.arg("-fuse-ld=mold");
-    }
-    build.run(cc.args(["-O3", "reduce.ll", "main.c", "-o"]).arg(&binary));
-    let expected = build.run(&mut Command::new(binary));
-    let mut module = parse(&fs::read_to_string(build.0.join("reduce.ll")).unwrap()).unwrap();
-    for optimize in [false, true] {
-        if optimize {
-            remelt::opt::fold(&mut module);
-            remelt::opt::promote(&mut module);
-            remelt::opt::narrow_unsigned(&mut module);
+    for level in ["-O1", "-O2", "-O3"] {
+        build.run(Command::new(&clang).args([
+            level,
+            "-S",
+            "-emit-llvm",
+            "reduce.c",
+            "-o",
+            "reduce.ll",
+        ]));
+        let binary = build.0.join(format!("native{}", env::consts::EXE_SUFFIX));
+        let mut cc = Command::new(&clang);
+        if cfg!(target_os = "linux") {
+            cc.arg("-fuse-ld=mold");
         }
-        let mut actual = String::new();
-        for n in 0..256u32 {
-            let x = n.wrapping_mul(2654435761);
-            let y =
-                remelt::interpreter::run(&module, "reduce", &[n.into(), x.into()], 10000).unwrap();
-            actual.push_str(&format!("{y}\n"));
-        }
-        assert_eq!(actual.as_bytes(), expected);
-        let mut generated = generate(&module).unwrap();
-        generated.push_str(
-            r#"
+        build.run(cc.args(["-O3", "reduce.ll", "main.c", "-o"]).arg(&binary));
+        let expected = build.run(&mut Command::new(binary));
+        let mut module = parse(&fs::read_to_string(build.0.join("reduce.ll")).unwrap()).unwrap();
+        for optimize in [false, true] {
+            if optimize {
+                remelt::opt::fold(&mut module);
+                remelt::opt::promote(&mut module);
+                remelt::opt::narrow_unsigned(&mut module);
+            }
+            let mut actual = String::new();
+            for n in 0..256u32 {
+                let x = n.wrapping_mul(2654435761);
+                let y = remelt::interpreter::run(&module, "reduce", &[n.into(), x.into()], 10000)
+                    .unwrap();
+                actual.push_str(&format!("{y}\n"));
+            }
+            assert_eq!(actual.as_bytes(), expected);
+            let mut generated = generate(&module).unwrap();
+            generated.push_str(
+                r#"
 fn main(){
     for n in 0..256u32 {
         println!("{}",entry_0(&[n.into(),n.wrapping_mul(2654435761).into()],10000).unwrap());
     }
 }
 "#,
-        );
-        assert_eq!(build.rust(&generated), expected);
+            );
+            assert_eq!(build.rust(&generated), expected);
+        }
     }
 }
 
@@ -259,4 +261,172 @@ fn main() {
 "#,
     );
     Build::new("forward").rust(&code);
+}
+
+#[test]
+fn stride_reachability_including_mismatched_low_bits() {
+    let mut ir = String::new();
+    for (name, k) in [
+        ("up", 2),
+        ("down", -2),
+        ("four", 4),
+        ("reverse", -4),
+        ("half", 8),
+    ] {
+        for observed in ["i", "next"] {
+            ir.push_str(&format!(
+                r#"
+define i4 @{name}_{observed}(i4 %start, i4 %end) {{
+entry:
+  br label %body
+body:
+  %i = phi i4 [ %start, %entry ], [ %next, %body ]
+  %next = add i4 %i, {k}
+  %again = icmp ne i4 %{observed}, %end
+  br i1 %again, label %body, label %exit
+exit:
+  ret i4 %i
+}}
+"#
+            ));
+        }
+    }
+    let mut code = generate(&parse(&ir).unwrap()).unwrap();
+    assert_eq!(code.matches("let backedges=").count(), 10);
+    code.push_str(
+        r#"
+fn main(){
+    for (idx,fun) in [dag0,dag1,dag2,dag3,dag4,dag5,dag6,dag7,dag8,dag9].into_iter().enumerate() {
+        let stride=[2,14,4,12,8][idx/2];
+        for a in 0..16 {
+            for b in 0..16 {
+                for budget in 0..=35 {
+                    let mut i=a;
+                    let mut expected=Err("out of fuel");
+                    let mut left=budget;
+                    if left>0 {
+                        left-=1;
+                        while left>=4 {
+                            left-=4;
+                            let next=(i+stride)%16;
+                            if (if idx%2==0{i}else{next})==b {
+                                if left>0 {
+                                    left-=1;
+                                    expected=Ok(i);
+                                }
+                                break;
+                            }
+                            i=next;
+                        }
+                    }
+                    let mut fuel=budget;
+                    assert_eq!(fun(&[a,b],&mut fuel),expected);
+                    assert_eq!(fuel,left);
+                }
+            }
+        }
+        let mut max=u64::MAX;
+        assert_eq!(fun(&[0,1],&mut max),Err("out of fuel"));
+    }
+}
+"#,
+    );
+    Build::new("stride").rust(&code);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn vectorized_read_only_reductions_match_native_and_the_machine() {
+    let build = Build::new("arrays");
+    let mut c = String::new();
+    let mut driver = String::from("#include <stdio.h>\n");
+    let operations = [
+        ("sum", "+"),
+        ("product", "*"),
+        ("all", "&"),
+        ("any", "|"),
+        ("parity", "^"),
+    ];
+    for (op, symbol) in operations {
+        c.push_str(&format!("unsigned {op}(const unsigned *x,unsigned n,unsigned y) {{ for(unsigned i=0;i<n;++i) y {symbol}= x[i]; return y; }}\n"));
+        driver.push_str(&format!(
+            "unsigned {op}(const unsigned *,unsigned,unsigned);\n"
+        ));
+    }
+    driver.push_str(
+        "int main(void){unsigned x[65]; for(unsigned i=0;i<65;++i)x[i]=(i*2654435761u)|1u;\n",
+    );
+    for (op, _) in operations {
+        driver.push_str(&format!(
+            "for(unsigned n=0;n<=65;++n)printf(\"%u\\n\",{op}(x,n,0x13579bdfu));\n"
+        ));
+    }
+    driver.push_str("}\n");
+    fs::write(build.0.join("arrays.c"), c).unwrap();
+    fs::write(build.0.join("driver.c"), driver).unwrap();
+    let clang = env::var_os("CLANG").unwrap_or_else(|| "clang".into());
+    for level in ["-O2", "-O3"] {
+        build.run(Command::new(&clang).args([
+            level,
+            "-S",
+            "-emit-llvm",
+            "arrays.c",
+            "-o",
+            "arrays.ll",
+        ]));
+        build.run(Command::new(&clang).args([
+            level,
+            "-fuse-ld=mold",
+            "arrays.ll",
+            "driver.c",
+            "-o",
+            "native",
+        ]));
+        let expected = build.run(&mut Command::new(build.0.join("native")));
+        let mut module = parse(&fs::read_to_string(build.0.join("arrays.ll")).unwrap()).unwrap();
+        for optimize in [false, true] {
+            if optimize {
+                remelt::opt::fold(&mut module);
+                remelt::opt::promote(&mut module);
+                remelt::opt::narrow_unsigned(&mut module);
+            }
+            let mut got = String::new();
+            let mut data: Vec<_> = (0..65u32)
+                .flat_map(|i| (i.wrapping_mul(2654435761) | 1).to_le_bytes())
+                .collect();
+            for (op, _) in operations {
+                for n in 0..=65 {
+                    let word = remelt::interpreter::run_with_buffer(
+                        &module,
+                        op,
+                        &mut data,
+                        &[n, 0x13579bdf],
+                        10000,
+                    )
+                    .unwrap();
+                    got.push_str(&format!("{word}\n"));
+                }
+            }
+            assert_eq!(got.as_bytes(), expected);
+            let mut code = generate(&module).unwrap();
+            assert!(!code.contains("let backedges="));
+            code.push_str(r#"
+fn main(){
+    let mut data:Vec<_>=(0..65u32).flat_map(|i|(i.wrapping_mul(2654435761)|1).to_le_bytes()).collect();
+    for (name,fun) in [(BUFFER_NAME_0,buffer_0 as fn(&[u8],&[u64;2],u64)->Trap<u64>),
+                       (BUFFER_NAME_1,buffer_1),(BUFFER_NAME_2,buffer_2),(BUFFER_NAME_3,buffer_3),(BUFFER_NAME_4,buffer_4)] {
+        for n in 0..=66 {
+            let args=[n,0x13579bdf];
+            let view=fun(&data,&args,10000);
+            let general=with_buffer(&mut data,&args,10000,|m,all|execute(name,all,m));
+            assert_eq!(view,general);
+            if n==66 { assert_eq!(view,Err("out of bounds")); }
+            else { println!("{}",view.unwrap()); }
+        }
+    }
+}
+"#);
+            assert_eq!(build.rust(&code), expected);
+        }
+    }
 }

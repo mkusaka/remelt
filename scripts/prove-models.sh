@@ -18,7 +18,7 @@ python3 proofs/recursive.py > "$work/recursive.rs"
 python3 proofs/labels.py > "$work/labels.rs"
 python3 proofs/variadic.py > "$work/variadic.rs"
 for model in "$work"/*.rs proofs/*.rs; do
-    if [[ "$model" == proofs/atomic.rs ]]; then continue; fi
+    if [[ "$model" == proofs/atomic.rs || "$model" == proofs/intrinsics.rs ]]; then continue; fi
     echo "Verifying $(basename "$model")" | tee -a "$work/results"
     "$verifier" "$model" 2>&1 | tee -a "$work/results"
 done
