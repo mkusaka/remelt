@@ -174,7 +174,7 @@
       "properties": [
         {
           "name": "recursive_call_boundary",
-          "scope": "Unmodified eval on one self-call at depth 62. Arbitrary u64 budget. Fuel trap below four units, depth trap otherwise.",
+          "scope": "Evaluator with panic checks for unrelated runtime helpers and no fixture teardown on one self-call at depth 62. Arbitrary u64 budget. Fuel trap below four units, depth trap otherwise.",
           "unwind": 4
         }
       ]
@@ -578,7 +578,7 @@
     "scripts/prove-buffer.sh": "60ef6e913ffe2575ea1b2f1fda5a19781fbf18abf58779bd18fde55ebbaf6513",
     "scripts/prove-commit.sh": "cde496dd28bfcab7d081d6fc91789e7d973f331776d3de5a059247617aff4b32",
     "scripts/prove-generated.sh": "e5978521576689b15feac291260051fe1aab21228b99de5a656e3479119a4575",
-    "scripts/prove-interpreter.sh": "3efe29e97027127c49d5a6373f1ff70c607372bed67da4d6e2470891f8f28dd1",
+    "scripts/prove-interpreter.sh": "8e2281ea84ba5d2bb033e3311ac074b03946f675a1451c664d7bea58ba0bd368",
     "scripts/prove-models.sh": "cdd7bd4d2055e6b08b76c961d1afa72fc291854e017ca320fdd7bd93f4361df5",
     "scripts/prove-promotion.sh": "1b3c2d78e4fb5bb84cf3347b37b51bf6ee2189ae46685a90cf60d7f85f92435a",
     "scripts/prove-shift.sh": "5072fbe10806a33022bbb556f12c072c0a1f549625eab2423af8b5b98f5c4e3e",

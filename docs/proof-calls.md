@@ -113,5 +113,13 @@ The first two hosted runs with unwind 10 spent more than 14 minutes
 in the Kani step. The dedicated replay uses unwind 4 because this input
 enters two frames and has no control-flow back edge. The bound also
 applies to library code. Insufficient unwinding fails verification.
-The harness keeps the original evaluator, all u64 budgets, both trap
-assertions and ordinary destructor execution.
+
+The unmodified full-crate attempt at unwind 10 reached the hosted time
+limit. A runner shutdown interrupted the first attempt at unwind 4.
+Neither produced a counterexample or proof. The replay now explores
+paths depth first. It retains the original evaluator and concrete types,
+and the actual runtime constructor, fuel charge and stack mark. In the
+temporary copy every other public crate-level runtime helper is replaced
+with a panic. Reaching even one such helper fails the proof. There are
+no assumptions about whether those calls occur. The two fixture objects
+are forgotten after the call, so their final destructors are out of scope.
