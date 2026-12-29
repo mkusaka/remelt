@@ -14,6 +14,7 @@ python3 proofs/locate.py > "$work/locate.rs"
 python3 proofs/global.py > "$work/global.rs"
 python3 proofs/parser.py > "$work/parser.rs"
 python3 proofs/optimize.py > "$work/optimize.rs"
+python3 proofs/recursive.py > "$work/recursive.rs"
 for model in "$work"/*.rs proofs/*.rs; do
     if [[ "$model" == proofs/atomic.rs ]]; then continue; fi
     echo "Verifying $(basename "$model")" | tee -a "$work/results"

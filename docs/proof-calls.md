@@ -96,30 +96,82 @@ For the two-instruction block containing the call and a return, this takes
 four units starting at depth 62 and 128 units from entry. The result
 covers every u64 fuel value.
 
-The [Kani replay](../scripts/prove-interpreter.sh) appends a private
-harness to an unchanged copy of the interpreter. It executes the actual
-evaluator with the two-instruction self-call at depth 62 for arbitrary
-u64 fuel. It checks the exact error returned on either side of the
-four-unit threshold with unwinding assertions enabled. It does not
-check every recursive program or execute all 64 frames.
+## Extracted recursive interpreter path
 
-A local run was interrupted under memory pressure. A second run with
-path exploration and an explicit virtual memory cap of 1,900,000 KiB
-exhausted that local budget. CI runs the ordinary solver without this
-cap and reports peak resident memory. Only a successful verification
-job on the corresponding commit is evidence for this harness.
+[The Verus extractor](../proofs/recursive.py) specializes the interpreter
+to a function with no arguments, one block and two instructions. The
+first instruction calls the same function with no operands or destination,
+and the second is a void return. The initial machine has no globals to
+install. For every u64 fuel budget and every starting depth below 64,
+the path terminates with exactly one of these errors.
 
-The first two hosted runs with unwind 10 spent more than 14 minutes
-in the Kani step. The dedicated replay uses unwind 4 because this input
-enters two frames and has no control-flow back edge. The bound also
-applies to library code. Insufficient unwinding fails verification.
+- Below `2 * (64 - depth)` units it reports `out of fuel`. The remaining
+  budget is the initial budget modulo two.
+- At or above this threshold it reports `call depth`. The remaining budget
+  is the initial budget minus the threshold.
 
-The unmodified full-crate attempt at unwind 10 reached the hosted time
-limit. A runner shutdown interrupted the first attempt at unwind 4.
-Neither produced a counterexample or proof. The replay now explores
-paths depth first. It retains the original evaluator and concrete types,
-and the actual runtime constructor, fuel charge and stack mark. In the
-temporary copy every other public crate-level runtime helper is replaced
-with a panic. Reaching even one such helper fails the proof. There are
-no assumptions about whether those calls occur. The two fixture objects
-are forgotten after the call, so their final destructors are out of scope.
+Verus checked three functions. The executable witness constructs the
+fixture at depth 62 and verifies the four-unit boundary for arbitrary
+fuel. It prevents an impossible input predicate from making the recursive
+claim vacuous.
+
+The extractor reads the production instruction variants, fuel charge
+body, function lookup, argument count check, initial program counter,
+block lookup, block charge, start index, direct-call guard and recursive
+call with error propagation. The proof uses projected data structures
+and follows only the path to the first instruction. It skips empty
+argument and PHI processing, substitutes an empty argument vector for
+the empty iterator result and splits the direct arm from the shared
+guard. An error prevents reaching the destination write or return.
+Correctness of this specialization requires reviewing the extraction
+against the interpreter. The proof does not check other opcodes, allocator
+behavior, native stack limits or generic interpreter equivalence.
+
+Three local negative controls changed the production interpreter in
+temporary copies. Lowering the depth limit from 63 to 62, charging a
+single unit per block and leaving depth unchanged at the recursive call
+each caused verification to fail after extraction.
+
+## Direct call boundary in a projected evaluator
+
+The standalone Kani harness `recursive_call_boundary` uses one function
+whose only block is a direct self-call followed by a void return. It starts
+at depth 62 and quantifies over every initial u64 fuel budget. The first
+two-unit charge fails for budgets 0 and 1. The recursive charge fails for
+budgets 2 and 3. At least four units must produce the call-depth error.
+The remaining fuel is checked in every case. Unwinding assertions remain
+enabled at bound 14.
+
+The extractor keeps the evaluator signature, function lookup, argument
+count check, block lookup, charge, instruction dispatch header, depth
+guard, recursive direct-call arm and missing-terminator error. It copies
+`Machine::charge` directly from the runtime. Empty argument and register
+lists and the fixed block use arrays. The machine contains only fuel.
+No entry initialization, stack marks, PHIs or other instructions are
+needed on this path. The projected evaluator asserts a nonzero depth,
+and any attempt to read an operand or execute a non-call instruction
+fails verification. The call arm still builds the argument vector,
+invokes the evaluator recursively and propagates its error.
+
+This verifies the extracted control path under those assumptions. It
+does not check the omitted setup, general interpreter, allocator, other
+instructions, ordinary returns, parser or arbitrary guest modules.
+
+## Correspondence and resource limits
+
+[The replay](../scripts/prove-interpreter.sh) also builds the unmodified
+evaluator and runtime with a test driver. It checks all 64 starting
+depths with budgets 0 through 129 and u64::MAX. For each of the 8,384
+cases, the driver checks the error, spends the expected remaining fuel
+and requires the next unit charge to fail. This is a finite execution
+test. The universal fuel result above applies to the extracted path.
+
+An unrestricted whole-crate Kani run on the same fixture is a separate
+experiment. The local default solver was interrupted under memory pressure.
+A local path-exploration trial exhausted a 1,900,000 KiB address-space
+limit. Hosted runs with unwind 10 hit the 60-minute job timeout and
+a run with unwind 4 ended when its runner stopped. These are inconclusive.
+The smaller extracted path exposed a separate bound issue. With unwind
+10 the solver rejected the loop in the error string comparison. At
+unwind 14 the comparison and fuel checks passed. Changing the depth
+guard to 62 in a temporary source copy failed both error and fuel checks.
