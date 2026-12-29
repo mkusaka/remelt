@@ -83,6 +83,7 @@ fn cli() -> Result<(), String> {
     }
     let mut module = parser::parse(&input(Path::new(&path))?)?;
     if optimize {
+        opt::promote(&mut module);
         opt::fold(&mut module);
     }
     match mode {

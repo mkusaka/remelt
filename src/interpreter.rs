@@ -41,6 +41,9 @@ fn eval(module: &Module, id: usize, args: &[u64], m: &mut Machine, depth: usize)
         for inst in &block[start..] {
             let r = |v: &Val| read(&regs, *v);
             match inst {
+                Nop => (),
+                Copy(d, s, n, mv) => m.copy(r(d), r(s), r(n), *mv)?,
+                Fill(d, v, n) => m.fill(r(d), r(v), r(n))?,
                 Bin(d, op, w, a, b) => regs[*d] = bin(op, *w, r(a), r(b))?,
                 Cmp(d, op, w, a, b) => regs[*d] = cmp(op, *w, r(a), r(b))?,
                 Cast(d, op, w, a, out) => regs[*d] = cast(op, *w, r(a), *out)?,

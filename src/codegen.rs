@@ -74,7 +74,8 @@ pub fn generate(module: &Module) -> Result<String, String> {
                 && f.blocks[0].iter().all(|inst| {
                     matches!(
                         inst,
-                        Inst::Bin(..)
+                        Inst::Nop
+                            | Inst::Bin(..)
                             | Inst::Cmp(..)
                             | Inst::Cast(..)
                             | Inst::Select(..)
@@ -127,7 +128,11 @@ pub fn generate(module: &Module) -> Result<String, String> {
             for (pos, inst) in insts.iter().enumerate().skip(phis) {
                 use Inst::*;
                 match *inst {
-                    Bin(..) | Cmp(..) | Cast(..) | Select(..) => scalar(&mut s, inst),
+                    Nop | Bin(..) | Cmp(..) | Cast(..) | Select(..) => scalar(&mut s, inst),
+                    Copy(d, a, n, mv) => {
+                        writeln!(s, "m.copy({}, {}, {}, {mv})?;", expr(d), expr(a), expr(n))
+                    }
+                    Fill(d, v, n) => writeln!(s, "m.fill({}, {}, {})?;", expr(d), expr(v), expr(n)),
                     Alloca(d, n) => writeln!(s, "r[{d}] = m.alloc({n})?;"),
                     Load(d, w, p) => writeln!(s, "r[{d}] = m.load({}, {w})?;", expr(p)),
                     Store(w, v, p) => writeln!(s, "m.store({}, {w}, {})?;", expr(p), expr(v)),
@@ -192,6 +197,7 @@ pub fn generate(module: &Module) -> Result<String, String> {
 fn scalar(s: &mut String, inst: &Inst) -> std::fmt::Result {
     use Inst::*;
     match *inst {
+        Nop => Ok(()),
         Bin(d, ref op, w, a, b) | Cmp(d, ref op, w, a, b) => {
             let fun = if matches!(inst, Bin(..)) {
                 "bin"

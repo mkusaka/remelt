@@ -20,6 +20,9 @@ pub enum Val {
 }
 #[derive(Debug, Clone)]
 pub enum Inst {
+    Nop,
+    Copy(Val, Val, Val, bool),
+    Fill(Val, Val, Val),
     Bin(usize, String, u32, Val, Val),
     Cmp(usize, String, u32, Val, Val),
     Cast(usize, String, u32, Val, u32),

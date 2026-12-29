@@ -390,6 +390,43 @@ impl Decoder<'_, '_> {
         Ok(d)
     }
 
+    fn memory_intrinsic(&mut self, c: &mut Cursor<'_>, kind: &str, width: u32) -> Parsed<Inst> {
+        c.expect("(")?;
+        let mut values = [Val::Imm(0); 4];
+        let source = if kind == "memset" {
+            Ty::Int(8)
+        } else {
+            Ty::Ptr
+        };
+        for (idx, ty) in [Ty::Ptr, source, Ty::Int(width), Ty::Int(1)]
+            .into_iter()
+            .enumerate()
+        {
+            if idx > 0 {
+                c.expect(",")?;
+            }
+            if c.ty()? != ty {
+                return Err("memory intrinsic argument type mismatch".into());
+            }
+            c.attributes()?;
+            values[idx] = self.value(c, ty)?;
+        }
+        c.expect(")")?;
+        if c.0.trim_start().starts_with('#') {
+            c.next()?;
+        }
+        c.end()?;
+        let [dest, src, len, vol] = values;
+        if vol != Val::Imm(0) {
+            return Err("volatile memory intrinsic".into());
+        }
+        Ok(if kind == "memset" {
+            Inst::Fill(dest, src, len)
+        } else {
+            Inst::Copy(dest, src, len, kind == "memmove")
+        })
+    }
+
     fn inst(&mut self, line: &str) -> Parsed<Inst> {
         let mut c = Cursor(line);
         let dst = if line.starts_with('%') {
@@ -532,6 +569,18 @@ impl Decoder<'_, '_> {
                 if let Some(intrinsic) = name.strip_prefix("llvm.") {
                     let (kind, width) =
                         intrinsic.split_once(".i").ok_or("unsupported intrinsic")?;
+                    if matches!(kind, "memcpy.p0.p0" | "memmove.p0.p0" | "memset.p0") {
+                        let op = match kind {
+                            "memset.p0" => "memset",
+                            "memmove.p0.p0" => "memmove",
+                            _ => "memcpy",
+                        };
+                        let w = width.parse::<u32>().map_err(|_| "invalid length width")?;
+                        if dst.is_some() || ret != Ty::Void || !(1..=64).contains(&w) {
+                            return Err("invalid memory intrinsic signature".into());
+                        }
+                        return self.memory_intrinsic(&mut c, op, w);
+                    }
                     let w = ret.integer()?;
                     if !matches!(kind, "smax" | "smin" | "umax" | "umin")
                         || width.parse::<u32>() != Ok(w)
@@ -622,6 +671,102 @@ impl Decoder<'_, '_> {
     }
 }
 
+struct Switch {
+    selector: Val,
+    width: u32,
+    cases: Vec<(Val, usize)>,
+    default: usize,
+}
+
+// Validate the original SSA graph first. A PHI may have several equal operands
+// for a single predecessor when multiple switch cases share a target. Reassign
+// each such operand to the comparison block that now owns the incoming edge.
+fn lower_switches(
+    blocks: &mut Vec<Vec<Inst>>,
+    mut regs: usize,
+    switches: Vec<(usize, Switch)>,
+) -> Parsed<usize> {
+    let mut owners: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+    for (origin, s) in switches {
+        if s.cases.is_empty() {
+            continue;
+        }
+        if blocks.len() + s.cases.len() - 1 > 512 || regs + s.cases.len() > 16384 {
+            return Err("switch exceeds lowered function limits".into());
+        }
+        blocks[origin].pop();
+        let mut here = origin;
+        let count = s.cases.len();
+        for (j, (value, target)) in s.cases.into_iter().enumerate() {
+            let next = if j + 1 == count {
+                s.default
+            } else {
+                blocks.push(Vec::new());
+                blocks.len() - 1
+            };
+            blocks[here].push(Inst::Cmp(regs, "eq".into(), s.width, s.selector, value));
+            blocks[here].push(Inst::Cond(Val::Reg(regs), target, next));
+            owners.entry((origin, target)).or_default().push(here);
+            if j + 1 == count {
+                owners.entry((origin, next)).or_default().push(here);
+            }
+            regs += 1;
+            here = next;
+        }
+    }
+    for (target, block) in blocks.iter_mut().enumerate() {
+        for inst in block {
+            let Inst::Phi(_, arms) = inst else { break };
+            let mut occurrence = BTreeMap::new();
+            for (pred, _) in arms.iter_mut() {
+                if let Some(list) = owners.get(&(*pred, target)) {
+                    let i = occurrence.entry(*pred).or_insert(0usize);
+                    *pred = *list.get(*i).ok_or("lost switch edge")?;
+                    *i += 1;
+                }
+            }
+            arms.sort_by_key(|p| p.0);
+            arms.dedup();
+        }
+    }
+    Ok(regs)
+}
+
+impl Decoder<'_, '_> {
+    fn switch(&mut self, lines: &[Source<'_>]) -> Parsed<Switch> {
+        let text = lines.iter().map(|x| x.1).collect::<Vec<_>>().join(" ");
+        let mut c = Cursor(&text);
+        c.expect("switch")?;
+        let (ty, selector) = self.typed(&mut c)?;
+        let width = ty.integer()?;
+        c.expect(",")?;
+        c.expect("label")?;
+        let default = self.label(&mut c)?;
+        c.expect("[")?;
+        let mut cases = Vec::new();
+        let mut seen = BTreeSet::new();
+        while !c.take("]") {
+            let (t, val) = self.typed(&mut c)?;
+            let Val::Imm(k) = val else {
+                return Err("nonconstant switch case".into());
+            };
+            if ty != t || !seen.insert(k) || cases.len() >= 512 {
+                return Err("bad, duplicate or excessive switch cases".into());
+            }
+            c.expect(",")?;
+            c.expect("label")?;
+            cases.push((val, self.label(&mut c)?));
+        }
+        c.end()?;
+        Ok(Switch {
+            selector,
+            width,
+            cases,
+            default,
+        })
+    }
+}
+
 // Test dominance by removing one candidate definition block and checking reachability.
 // The block limit bounds cost, including for irreducible control flow.
 fn reachable(edges: &[Vec<usize>], excluded: usize) -> Vec<bool> {
@@ -640,7 +785,8 @@ impl Decoder<'_, '_> {
     fn decode(mut self) -> Parsed<Function> {
         let mut blocks = Vec::new();
         let mut edges = vec![vec![]; self.body.blocks.len()];
-        let mut preds = vec![BTreeSet::new(); self.body.blocks.len()];
+        let mut preds = vec![Vec::new(); self.body.blocks.len()];
+        let mut switches = Vec::new();
         for (i, lines) in self.body.blocks.iter().enumerate() {
             self.block = i;
             let mut out = Vec::new();
@@ -648,6 +794,16 @@ impl Decoder<'_, '_> {
             for (pos, &(n, line)) in lines.iter().enumerate() {
                 self.pos = pos;
                 self.line = n;
+                if Cursor(line).peek() == Some("switch") {
+                    let switch = self
+                        .switch(&lines[pos..])
+                        .map_err(|s| format!("line {n}: {s}"))?;
+                    edges[i].extend(switch.cases.iter().map(|p| p.1));
+                    edges[i].push(switch.default);
+                    out.push(Inst::Br(switch.default));
+                    switches.push((i, switch));
+                    break;
+                }
                 let ins = self.inst(line).map_err(|s| format!("line {n}: {s}"))?;
                 if matches!(ins, Inst::Phi(..)) {
                     if !phi_ok {
@@ -674,18 +830,22 @@ impl Decoder<'_, '_> {
                 out.push(ins);
             }
             for &succ in &edges[i] {
-                preds[succ].insert(i);
+                preds[succ].push(i);
             }
             blocks.push(out);
         }
         if !preds[0].is_empty() || reachable(&edges, usize::MAX).contains(&false) {
             return Err("back edge to entry or unreachable block".into());
         }
-        for (i, block) in blocks.iter().enumerate() {
+        for (i, block) in blocks.iter_mut().enumerate() {
             for ins in block {
                 if let Inst::Phi(_, pairs) = ins {
-                    let keys = pairs.iter().map(|p| p.0).collect::<BTreeSet<_>>();
-                    if keys != preds[i] || keys.len() != pairs.len() {
+                    pairs.sort_by_key(|p| p.0);
+                    if pairs.iter().map(|p| p.0).ne(preds[i].iter().copied())
+                        || pairs
+                            .windows(2)
+                            .any(|w| w[0].0 == w[1].0 && w[0].1 != w[1].1)
+                    {
                         return Err("phi does not match predecessors".into());
                     }
                 }
@@ -711,7 +871,7 @@ impl Decoder<'_, '_> {
             name: sig.name.into(),
             args: sig.args.iter().map(|a| a.1.bits()).collect(),
             ret: sig.ret.bits(),
-            regs: self.body.registers.len(),
+            regs: lower_switches(&mut blocks, self.body.registers.len(), switches)?,
             blocks,
         })
     }
@@ -855,6 +1015,46 @@ mod tests {
                 "{body}"
             );
         }
+    }
+
+    #[test]
+    fn switch_rewrites_repeated_phi_predecessors() {
+        let source = "define i32 @f(i32 %x) {
+            entry:
+            switch i32 %x, label %join [
+              i32 1, label %join
+              i32 2, label %other
+              i32 3, label %join
+            ]
+            other:
+            br label %join
+            join:
+            %a = phi i32 [ 5, %entry ], [ 5, %entry ], [ 5, %entry ], [ 3, %other ]
+            ret i32 %a
+        }";
+        let m = parse(source).unwrap();
+        for (x, expected) in [(0, 5), (1, 5), (2, 3), (3, 5), (4, 5)] {
+            assert_eq!(crate::interpreter::run(&m, "f", &[x], 100), Ok(expected));
+        }
+        assert!(parse(&source.replace("i32 3,", "i32 1,")).is_err());
+        assert!(parse(&source.replacen("5,", "6,", 1)).is_err());
+    }
+
+    #[test]
+    fn memory_intrinsic_signatures() {
+        let source = "define void @f(ptr %x, ptr %y){
+            call void @llvm.memcpy.p0.p0.i32(ptr align 4 %x, ptr align 4 %y, i32 4, i1 false)
+            call void @llvm.memmove.p0.p0.i64(ptr %x, ptr %y, i64 1, i1 false)
+            call void @llvm.memset.p0.i64(ptr %x, i8 -1, i64 1, i1 false)
+            ret void
+        }";
+        let m = parse(source).unwrap();
+        let b = &m.functions[0].blocks[0];
+        assert!(matches!(b[0], Inst::Copy(_, _, Val::Imm(4), false)));
+        assert!(matches!(b[1], Inst::Copy(_, _, Val::Imm(1), true)));
+        assert!(matches!(b[2], Inst::Fill(_, Val::Imm(255), Val::Imm(1))));
+        assert!(parse(&source.replace("false", "true")).is_err());
+        assert!(parse(&source.replace("i32 4", "i64 4")).is_err());
     }
 
     #[test]

@@ -50,18 +50,60 @@ impl Machine {
         }
     }
 
-    pub(crate) fn access(&mut self, ptr: u64, n: usize) -> Trap<&mut [Option<u8>]> {
+    fn locate(&self, ptr: u64, n: usize) -> Trap<(usize, std::ops::Range<usize>)> {
         let id = (ptr >> 32) as u32;
         let offset = ptr as u32 as usize;
         let index = self
             .stack
             .binary_search_by_key(&id, |a| a.id)
             .map_err(|_| "invalid allocation")?;
-        self.stack[index]
-            .bytes
-            .get_mut(offset..)
-            .and_then(|s| s.get_mut(..n))
-            .ok_or("out of bounds")
+        let end = offset.checked_add(n).ok_or("out of bounds")?;
+        if end > self.stack[index].bytes.len() {
+            return Err("out of bounds");
+        }
+        Ok((index, offset..end))
+    }
+
+    pub(crate) fn access(&mut self, ptr: u64, n: usize) -> Trap<&mut [Option<u8>]> {
+        let (index, range) = self.locate(ptr, n)?;
+        Ok(&mut self.stack[index].bytes[range])
+    }
+
+    pub(crate) fn fill(&mut self, dest: u64, byte: u64, count: u64) -> Trap<()> {
+        if count == 0 {
+            return Ok(());
+        }
+        self.charge(count)?;
+        let n = usize::try_from(count).map_err(|_| "out of bounds")?;
+        self.access(dest, n)?.fill(Some(byte as u8));
+        Ok(())
+    }
+
+    pub(crate) fn copy(&mut self, dest: u64, src: u64, count: u64, is_move: bool) -> Trap<()> {
+        if count == 0 {
+            return Ok(());
+        }
+        self.charge(count)?;
+        let n = usize::try_from(count).map_err(|_| "out of bounds")?;
+        let (d, dst) = self.locate(dest, n)?;
+        let (s, source) = self.locate(src, n)?;
+        if d == s {
+            // LLVM memcpy allows equal pointers. Only memmove allows partial overlap.
+            if !is_move && dst.start != source.start && dst.start.abs_diff(source.start) < n {
+                return Err("overlapping memcpy");
+            }
+            self.stack[d].bytes.copy_within(source, dst.start);
+        } else {
+            let (to, from) = if d < s {
+                let (left, right) = self.stack.split_at_mut(s);
+                (&mut left[d], &right[0])
+            } else {
+                let (left, right) = self.stack.split_at_mut(d);
+                (&mut right[0], &left[s])
+            };
+            to.bytes[dst].copy_from_slice(&from.bytes[source]);
+        }
+        Ok(())
     }
 }
 

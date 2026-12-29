@@ -1,0 +1,62 @@
+# Scalar LLVM frontend
+
+Remelt consumes line-oriented LLVM assembly from Clang. Start with valid IR,
+little-endian storage and a 64-bit default pointer layout. For independent LLVM
+validation, run `llvm-as` on the same text. Remelt checks the invariants its own
+execution model needs. It is not a general replacement for the LLVM verifier.
+
+## Input contract
+
+- Put each definition header, block label, instruction and closing brace on its
+  own line. Use unquoted names and explicit argument identifiers. An unlabeled
+  entry block takes the next unnamed slot after the numbered arguments.
+- Use opaque `ptr`, `void` results and scalar `i1` through `i64`. Storage supports
+  pointers and i1/i8/i16/i32/i64 elements. Single-dimensional stack arrays
+  support a zero base index and one variable element index.
+- Supported operations cover integer arithmetic and shifts, bitwise operations,
+  integer comparisons, null checks, integer extension and truncation, select,
+  phi, alloca, load, store, GEP, direct calls, branches, switch and returns. The scalar
+  LLVM signed and unsigned minimum and maximum intrinsics lower to binary ops. Nonvolatile memcpy, memmove and
+  memset intrinsics accept default-address-space pointers and integer lengths.
+- A switch may span multiple lines. The validator checks the original edge
+  multiplicities and requires equal phi values on parallel edges. Lowering
+  emits a chain of equality tests, reassigns phi arms to the resulting blocks
+  and coalesces duplicate arms once their new predecessors are known.
+- The decoder indexes every function, label and register before resolving uses.
+  It checks signatures, register types, terminators, predecessor sets and SSA
+  dominance. A phi operand belongs to its predecessor edge. For each definition
+  block needed by the check, remove it and find which use blocks remain
+  reachable from entry. This simple algorithm handles cycles without recursively
+  traversing untrusted graphs. The block limit bounds the cost of the cache.
+- Calls require a definition in the same module or a supported intrinsic.
+  Declarations are informational. Metadata, source paths and attribute groups
+  are omitted. Common Clang flags such as `nsw` do not cause dynamic checks.
+  The intended scope is defined executions satisfying those promises. Poison
+  propagation, ABI interoperability and arbitrary pointer representations are
+  outside this contract.
+- Explicit poison and undef values, volatile and atomic accesses, inline
+  assembly, global storage, indirect calls, unreachable blocks and vector
+  operations are among the unsupported inputs. Rejecting a module before
+  emission keeps unsupported operations visible.
+
+## Limits
+
+The parser accepts at most 8 MiB per module, 64 KiB per line, 1,024 definitions,
+65,536 body lines including labels and 256 bytes per identifier. Each function
+is limited to 256 arguments, 512 blocks and 16,384 registers including arguments.
+These are implementation budgets. They do not imply an execution time limit.
+
+## Experiments
+
+The integration test in `tests/clang.rs` emits IR for an unsigned iterative
+calculation with a non-inlined function call. It compiles that same IR into
+a native executable and compares the output for 256 inputs with interpreted
+execution before and after folding, and with compiled generated Rust. Clang 19
+passed at `-O0`, `-O1`, `-O2` and `-O3` on x86-64 Linux. Set `CLANG` to select another
+compiler. The test requires rustc and, on Linux, mold.
+
+A separate Clang 19 probe combining array summation, a square function, a direct
+call and recursive Fibonacci parsed at `-O0`, `-O1` and `-Os` with vectorization
+disabled. At `-O2` and `-O3`, loop unrolling introduced a phi with an explicit
+poison input. Rejecting that case avoids silently interpreting poison as zero.
+This is a parser observation, not a correctness claim for the probe.

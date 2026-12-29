@@ -25,3 +25,62 @@ pub fn fold(module: &mut Module) -> usize {
     }
     count
 }
+
+// Eliminate private scalar slots only in call-free single-block modules.
+// All memory operations must refer directly to slots. No address may be
+// observed, stored as a value or returned. Reject the entire rewrite if
+// any read lacks a preceding write of the same width.
+pub fn promote(module: &mut Module) -> usize {
+    use crate::Val::Reg;
+    if module
+        .functions
+        .iter()
+        .any(|f| f.blocks.len() != 1 || f.blocks[0].iter().any(|i| matches!(i, Call(..))))
+    {
+        return 0;
+    }
+    let mut count = 0;
+    'function: for f in &mut module.functions {
+        let mut slots = vec![None; f.regs];
+        let mut rewrites = Vec::new();
+        for (i, inst) in f.blocks[0].iter().enumerate() {
+            let escapes = |v| matches!(v,Reg(r) if slots[r].is_some());
+            match *inst {
+                Alloca(d, n) if (1..=8).contains(&n) => {
+                    slots[d] = Some((n, None));
+                    rewrites.push((i, Nop));
+                }
+                Store(w, v, Reg(p)) if !escapes(v) => {
+                    let Some((bytes, value)) = &mut slots[p] else {
+                        continue 'function;
+                    };
+                    if *bytes != w.div_ceil(8) as usize {
+                        continue 'function;
+                    }
+                    *value = Some((w, v));
+                    rewrites.push((i, Nop));
+                }
+                Load(d, w, Reg(p)) => {
+                    let Some((_, Some((width, v)))) = slots[p] else {
+                        continue 'function;
+                    };
+                    if w != width {
+                        continue 'function;
+                    }
+                    rewrites.push((i, Select(d, Imm(1), v, v)));
+                }
+                Bin(_, _, _, a, b) | Cmp(_, _, _, a, b) if !escapes(a) && !escapes(b) => (),
+                Select(_, c, a, b) if !escapes(c) && !escapes(a) && !escapes(b) => (),
+                Cast(_, _, _, a, _) if !escapes(a) => (),
+                Ret(v) if !v.is_some_and(escapes) => (),
+                Nop => (),
+                _ => continue 'function,
+            }
+        }
+        count += rewrites.len();
+        for (idx, inst) in rewrites {
+            f.blocks[0][idx] = inst
+        }
+    }
+    count
+}

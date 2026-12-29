@@ -77,12 +77,18 @@ fn main() {
 
 #[test]
 fn scalar_module_needs_no_guest_frames() {
-    let module = remelt::parser::parse(
+    let mut module = remelt::parser::parse(
         r#"
 define i32 @affine(i32 %n) {
   %a = mul i32 %n, 5
   %b = add i32 %a, 11
   ret i32 %b
+}
+define i32 @promoted(i32 %x) {
+  %slot = alloca i32
+  store i32 %x, ptr %slot
+  %value = load i32, ptr %slot
+  ret i32 %value
 }
 define i64 @signed(i8 %x) {
   %wide = sext i8 %x to i64
@@ -93,6 +99,7 @@ define i64 @signed(i8 %x) {
 "#,
     )
     .unwrap();
+    assert_eq!(remelt::opt::promote(&mut module), 3);
     let mut code = generate(&module).unwrap();
     assert!(!code.contains("struct Frame"));
     assert!(code.contains("let mut r = [0u64;"));
@@ -103,6 +110,8 @@ fn main() {
         assert_eq!(run("affine", &[n], 3), Ok(n*5 + 11));
     }
     assert_eq!(run("affine", &[u64::MAX], 3), Ok(6));
+    assert_eq!(run("promoted", &[42], 4), Ok(42));
+    assert_eq!(run("promoted", &[42], 3).unwrap_err(), "out of fuel");
     assert_eq!(run("signed", &[255], 4), Ok(u64::MAX));
     assert_eq!(run("signed", &[15], 4), Ok(0));
     assert_eq!(run("signed", &[255], 3).unwrap_err(), "out of fuel");
@@ -177,4 +186,50 @@ fn main() {
         println!("{label}");
         build_and_run(&code, &format!("bench-{label}"));
     }
+}
+
+#[test]
+fn bulk_memory_preserves_byte_state_and_charges_fuel() {
+    let module = Module {
+        functions: vec![Function {
+            name: "bulk".into(),
+            args: vec![8],
+            ret: 32,
+            regs: 5,
+            blocks: vec![vec![
+                Alloca(1, 4),
+                Alloca(2, 4),
+                Fill(Reg(1), Reg(0), Imm(4)),
+                Store(8, Imm(127), Reg(1)),
+                Copy(Reg(2), Reg(1), Imm(4), false),
+                Gep(3, Reg(2), 1, 32, Imm(1)),
+                Copy(Reg(3), Reg(2), Imm(3), true),
+                Load(4, 32, Reg(2)),
+                Ret(Some(Reg(4))),
+            ]],
+        }],
+    };
+    let mut code = generate(&module).unwrap();
+    code.push_str(
+        r#"
+fn main() {
+    assert_eq!(run("bulk", &[0xaa], 20), Ok(0xaaaa7f7f));
+    assert_eq!(run("bulk", &[0xaa], 19).unwrap_err(), "out of fuel");
+    let mut m = Machine::new(100);
+    let a = m.alloc(4).unwrap();
+    let b = m.alloc(4).unwrap();
+    m.fill(a,0xff,4).unwrap();
+    assert!(m.copy(a+1,a,3,false).is_err());
+    assert!(m.copy(a+1,b,4,true).is_err());
+    assert_eq!(m.load(a,32),Ok(0xffffffff));
+    m.copy(a,b,4,false).unwrap();
+    assert!(m.load(a,8).is_err());
+    m.copy(a,a,4,false).unwrap();
+    m.copy(0,0,0,false).unwrap();
+    m.fill(0,0,0).unwrap();
+    assert!(m.fill(a,0,u64::MAX).is_err());
+}
+"#,
+    );
+    build_and_run(&code, "bulk");
 }
