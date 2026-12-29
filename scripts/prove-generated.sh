@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Verify two actual emissions, including the internal fast and dispatcher paths.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ -z ${REMELT:-} ]]; then
+    cargo build --locked --bin remelt
+    REMELT="${CARGO_TARGET_DIR:-target}/debug/remelt"
+fi
+compiler=$(realpath "$REMELT")
+verifier=$(command -v "${KANI:-kani}")
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+
+cat > edge.ll <<'IR'
+define i64 @pick(i1 %cond, i64 %x, i64 %y) {
+entry:
+  br i1 %cond, label %left, label %join
+left:
+  br label %join
+join:
+  %out = phi i64 [ %x, %left ], [ %y, %entry ]
+  ret i64 %out
+}
+IR
+"$compiler" emit edge.ll -o dag.rs
+cat >> dag.rs <<'RS'
+
+#[kani::proof]
+fn selected_edge_has_exact_cost() {
+    let flag: bool = kani::any();
+    let a: u64 = kani::any();
+    let b: u64 = kani::any();
+    let budget: u64 = kani::any();
+    let mut fuel = budget;
+    let result = dag0(&[u64::from(flag), a, b], &mut fuel);
+    let cost = if flag { 4 } else { 3 };
+    if budget < cost {
+        assert!(result.is_err());
+        // Each block charges its entire cost before execution.
+        let before_join = cost - 2;
+        assert_eq!(fuel, budget.saturating_sub(before_join));
+    } else {
+        assert_eq!(result, Ok(if flag { a } else { b }));
+        assert_eq!(fuel, budget - cost);
+    }
+}
+RS
+RUSTFLAGS=--edition=2024 "$verifier" --output-format terse dag.rs
+
+cat > swap.ll <<'IR'
+define i64 @swap(i64 %x, i64 %y, i1 %which) {
+entry:
+  br label %loop
+loop:
+  %a = phi i64 [ %x, %entry ], [ %b, %loop ]
+  %b = phi i64 [ %y, %entry ], [ %a, %loop ]
+  %again = phi i1 [ true, %entry ], [ false, %loop ]
+  br i1 %again, label %loop, label %exit
+exit:
+  %out = select i1 %which, i64 %a, i64 %b
+  ret i64 %out
+}
+IR
+"$compiler" emit swap.ll -o swap.rs
+cat >> swap.rs <<'RS'
+
+#[kani::proof]
+#[kani::unwind(12)]
+fn simultaneous_swap() {
+    let flag: bool = kani::any();
+    let a: u64 = kani::any();
+    let b: u64 = kani::any();
+    let result = execute("swap", &[a, b, u64::from(flag)], &mut Machine::new(11));
+    assert_eq!(result, Ok(if flag { b } else { a }));
+}
+RS
+RUSTFLAGS=--edition=2024 "$verifier" --output-format terse swap.rs

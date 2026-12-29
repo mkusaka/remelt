@@ -58,3 +58,47 @@ fn word_offset_cannot_change_allocation() {
         assert!(result.is_err());
     }
 }
+
+#[kani::proof]
+#[kani::unwind(4)]
+fn fuel_charges_are_atomic_and_exact() {
+    let budget: u64 = kani::any();
+    let cost: u64 = kani::any();
+    let mut m = crate::runtime::Machine::new(budget);
+    assert_eq!(m.charge(cost).is_ok(), cost <= budget);
+    let left = if cost <= budget {
+        budget - cost
+    } else {
+        budget
+    };
+    assert!(m.charge(left).is_ok());
+    assert!(m.charge(1).is_err());
+    assert!(m.charge(0).is_ok());
+}
+
+#[kani::proof]
+#[kani::unwind(12)]
+fn unary_byte_operations_respect_width() {
+    let input: u64 = kani::any();
+    let x = input as u8;
+    let op = |name| crate::runtime::unary(name, 8, input);
+    assert_eq!(op("abs"), Ok(u64::from((x as i8).unsigned_abs())));
+    assert_eq!(op("ctpop"), Ok(u64::from(x.count_ones())));
+    assert_eq!(op("ctlz"), Ok(u64::from(x.leading_zeros())));
+    assert_eq!(op("cttz"), Ok(u64::from(x.trailing_zeros())));
+    assert_eq!(op("bitreverse"), Ok(u64::from(x.reverse_bits())));
+}
+
+#[kani::proof]
+#[kani::unwind(10)]
+fn byte_shifts_reject_oversized_counts() {
+    let x: u8 = kani::any();
+    let n: u8 = kani::any();
+    let op = |name| bin(name, 8, x.into(), n.into()).ok();
+    assert_eq!(op("shl"), x.checked_shl(n.into()).map(u64::from));
+    assert_eq!(op("lshr"), x.checked_shr(n.into()).map(u64::from));
+    assert_eq!(
+        op("ashr"),
+        (x as i8).checked_shr(n.into()).map(|v| u64::from(v as u8))
+    );
+}

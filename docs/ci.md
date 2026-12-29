@@ -12,7 +12,7 @@ tools and the separate fuzz workspace use third-party packages.
 | CI | Main, pull requests and manual runs | Stable Rust formatting, Clippy, nextest, doctests, release build and deterministic runtime mutations |
 | Extended verification | Main on runtime, harness, fuzz or extended workflow changes, Mondays at 03:17 UTC, and manual runs | Four independently reported jobs |
 | Upstream compatibility | Scheduled and manual runs only | Two musl differential scripts and a compiler-rt parity check using Clang 19 and mold |
-| Kani | Extended | Mask, signed interpretation, byte extension, wrapping arithmetic and four-byte pointer offsets in the actual runtime |
+| Kani | Extended | Mask, signed interpretation, byte extension, wrapping arithmetic, shifts, unary operations, fuel accounting and four-byte pointer offsets in the actual runtime |
 | Verus | Extended | The extracted address packing expression preserves both the allocation ID and the offset |
 | libFuzzer | Extended | Five minutes of UTF-8 parser and code generator inputs, seeded with a loop and a memory round trip |
 | cargo-mutants | Extended | Test sensitivity to changes in the shared runtime, including arithmetic and memory |
@@ -29,7 +29,7 @@ no longer matches the expected shape. Its bit-vector assertions prove a
 field relationship. They do not check allocation ownership, lifetime,
 or whole-program translation. The Kani job checks a separate property
 of the caller `gep`. A local Kani 0.69.0 standalone run with Rust
-beta-2026-12-22 and edition 2024 verified all five harnesses in an isolated
+beta-2026-12-22 and edition 2024 verified all eight runtime harnesses across two runs in an isolated
 crate containing copies of the runtime and harness source. This covers the
 functions as tested, independently of the GitHub Actions job.
 
@@ -77,3 +77,23 @@ driver="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/parse"
 "$driver" fuzz/corpus/parse -seed=174 -runs=100000 -max_len=16384 -timeout=10
 "$driver" fuzz/corpus/parse -seed=175 -runs=1000000 -max_len=16384 -timeout=10
 ```
+
+## Standalone checks for generated code
+
+Run `bash scripts/prove-generated.sh` with Ohm selected and Kani 0.69.0
+installed. To use existing binaries, set `REMELT` and `KANI` to their paths.
+The script translates two LLVM modules into a temporary directory, appends
+one harness to each emitted Rust source and verifies each crate separately.
+
+- The DAG harness calls the emitted `dag0` with a mutable fuel counter.
+  Its shorter path costs three instructions and the longer one costs four.
+  The proof quantifies over both 64-bit inputs, the branch condition and all
+  initial budgets. It checks the chosen PHI value, insufficient-fuel errors
+  and remaining fuel, including failed whole-block charges.
+- The dispatcher harness runs the emitted `execute` with a budget of 11
+  and an unwind bound of 12. A fixed loop swaps two arbitrary 64-bit
+  inputs using simultaneous PHI assignments. A symbolic selector observes
+  either register after one back edge.
+
+Each result applies to its generated fixture. Neither harness proves
+translation correctness for arbitrary control-flow graphs.
