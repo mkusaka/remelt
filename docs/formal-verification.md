@@ -37,7 +37,7 @@ A matching digest alone proves no property.
 
 The [result checker](../scripts/check-proof-results.py) also compares
 the per-unit Verus counts and the names and totals from Kani logs to
-the inventory. This revision expects 158 obligations in 17 units and
+the inventory. This revision expects 167 obligations in 19 units and
 31 Kani harnesses in 32 executions, since the lane proof runs in both
 emission modes. CI requires successful exits and matching logs.
 The parser depends on the pinned tool versions. Review changes to
@@ -167,7 +167,8 @@ guarantee for multiple guests.
 
 - [SSA and poison](proof-ssa.md) cover staged PHIs, switch-label mapping,
   select, freeze, shift guards and the least closed set of flagged registers. [Dominance](proof-dominance.md) states
-  the graph and indexing hypotheses.
+  the graph and indexing hypotheses. The extracted parser checks include
+  use validation and temporary register allocation.
 - [Calls](proof-calls.md) model guest token separation and continuation
   state. A boundary regression exposed different errors for an invalid
   target at full depth. The interpreter now checks depth first, like the

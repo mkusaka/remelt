@@ -282,6 +282,28 @@
     },
     {
       "tool": "Verus 0.2026.12.27.fb52791",
+      "kind": "extracted_expression_and_model",
+      "source": "proofs/parser.py",
+      "contract": "docs/proof-dominance.md",
+      "verified_obligations": 6,
+      "functions": [
+        "dominates",
+        "temp_reg",
+        "validate"
+      ]
+    },
+    {
+      "tool": "Verus 0.2026.12.27.fb52791",
+      "kind": "extracted_expression_and_model",
+      "source": "proofs/optimize.py",
+      "contract": "docs/proof-translation.md",
+      "verified_obligations": 3,
+      "functions": [
+        "replacement"
+      ]
+    },
+    {
+      "tool": "Verus 0.2026.12.27.fb52791",
       "kind": "model",
       "source": "proofs/worklist.rs",
       "contract": "docs/proof-ssa.md",
@@ -545,7 +567,9 @@
     "proofs/global.py": "79c1a1e3a35d853f203b38b4481d623a89238267c6f0b16d8a07325c2f0eac68",
     "proofs/limits.py": "03eb220ee3ad7b9945482aab446a7f958216a1b6c786c6de0bb81304eecb3b62",
     "proofs/locate.py": "647cd0c29f6adcc5e5172aa218eccf1b765d3b2ce26c15353839aea35b058a75",
+    "proofs/optimize.py": "b8c21c505ed69bb4d31f2af177df0f0244a128a67cc2e18ab8551eea5b53f6f0",
     "proofs/pack.py": "ed4428e37051f4122a3f604abfd4afa877c0847ec9e050924b03bcc98960c01c",
+    "proofs/parser.py": "9c5511ad725a06bc6eb22f30c21fd899e803ed9005c8fab5a81167b84f7b556e",
     "proofs/roundtrip.py": "3a0f8258ca4b6505d1cce2d158f465317215c0071c8b63ee44671ec2911cf190",
     "proofs/runtime.py": "fead7d468f90c0f2dadf7dae198b0f0cd52dd919c72a303b35a9a5a0aa9c8fff",
     "proofs/scalar.py": "87d2a046d7513bfb9e11aab0c04ff8c005bee464d45a3e363bff1e507310b357",
@@ -555,7 +579,7 @@
     "scripts/prove-commit.sh": "cde496dd28bfcab7d081d6fc91789e7d973f331776d3de5a059247617aff4b32",
     "scripts/prove-generated.sh": "e5978521576689b15feac291260051fe1aab21228b99de5a656e3479119a4575",
     "scripts/prove-interpreter.sh": "00b4f4d1b1aa1b57cd4acbfa58ffec083f84561c25b166be4fdb91e62ba78a01",
-    "scripts/prove-models.sh": "6124e285cab5a60c6dc7a8e13f34cc0dec6ac4152870cf1a093a10cae10b7dc9",
+    "scripts/prove-models.sh": "cdd7bd4d2055e6b08b76c961d1afa72fc291854e017ca320fdd7bd93f4361df5",
     "scripts/prove-promotion.sh": "1b3c2d78e4fb5bb84cf3347b37b51bf6ee2189ae46685a90cf60d7f85f92435a",
     "scripts/prove-shift.sh": "5072fbe10806a33022bbb556f12c072c0a1f549625eab2423af8b5b98f5c4e3e",
     "scripts/prove-symbolic.sh": "ed38191504fb681f7d761aca53bbe38c1bd9cd559f3a5b5a8346057622228010",

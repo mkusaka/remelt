@@ -53,3 +53,21 @@ Steps must terminate between charges. Fuel affects only charge checks.
 Extra charges such as guest allocation and buffer copies require a finer
 step model or a separate proof. This result does not establish equal fuel
 for private-slot elimination, verify code generation or cover host failures.
+
+## Extracted unsigned comparison rules
+
+[The optimizer extractor](../proofs/optimize.py) reads the comparison
+guard and predicate table from `narrow_unsigned` and the six corresponding
+comparison expressions from the runtime. It checks that the replacement
+writes the original destination and selects the same bit on both arms.
+Opcode strings become distinct enum tags. Other opcodes and the loop's
+`continue` case mean no rewrite.
+
+Verus verified three obligations with zero errors. For any in-range
+register index the rewrite occurs exactly for a recognized predicate
+and a strict upper bound below the immediate. The replacement bit lies
+in 0..=1 and agrees with the runtime comparison for every operand at
+or below that bound. This assumes operands and the immediate have been
+normalized to their integer width and the tracked upper bound is sound.
+It checks the local decision, not the construction of all register bounds
+or the behavior of an entire optimized module.

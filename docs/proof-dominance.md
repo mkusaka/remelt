@@ -71,3 +71,30 @@ of the dominance test. Same-block
 instruction order and choosing the predecessor as the use site for PHI
 operands are separate parser obligations. The exhaustive four-node graph
 test in the implementation checks the concrete algorithm independently.
+
+## Parser checks on concrete SSA uses
+
+[The extractor](../proofs/parser.py) verifies the dominance query and
+the parser branch that decides each register use. It extracts the type
+enum with structural equality, the use record, the definition vector
+and the two clock vectors. The projected decoder retains the argument
+count, drops unrelated fields and replaces error formatting with static
+diagnostics. Continuing the validation loop is success for that use.
+
+For every valid register index and in-range block indices with equal
+clock-vector lengths, success requires a present definition and matching
+type. Given those two conditions, arguments are accepted. A nonargument
+must have a strictly earlier definition in the same block or a definition
+whose interval includes the use block's entry clock. No ordering or
+nesting of the clocks is required for this equivalence. Interpreting the
+intervals as path dominance still needs the graph hypotheses above.
+
+The same unit verifies temporary register allocation. Below 16,384
+entries it returns the old length and appends one undefined slot,
+preserving the prefix. At or above that bound it returns an error and
+leaves all slots unchanged. Neither result changes the argument data.
+
+The pinned Verus run reported 6 verified, 0 errors. This checks the
+per-use decision and temporary allocation. It does not prove collection
+of all uses, construction of valid indices or correctness of the entire
+parser.
