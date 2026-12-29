@@ -63,6 +63,8 @@ cargo run --locked -- run twice.ll -- twice 21
 
 ## Design and evidence
 
+- [CLI and standalone crate generation](docs/cli.md)
+- [Translation and compilation cost](docs/performance.md)
 - [Release gates and decisions](docs/roadmap.md)
 - [Frontend and compatibility limits](docs/frontend.md)
 - [Memory, lowering and a scalar benchmark](docs/backend.md)

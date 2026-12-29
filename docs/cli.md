@@ -1,0 +1,36 @@
+# Command line
+
+Run these examples from the repository root with `remelt` on PATH.
+Place the command before the input and flags after it. Use `--help` for usage.
+
+```sh
+remelt check examples/triangular.ll
+remelt run examples/triangular.ll --opt --fuel 1000 -- triangular 10
+remelt examples/triangular.ll -o triangular.rs
+remelt emit examples/triangular.ll --emit crate -o generated
+```
+
+- `check` validates the supported IR subset and prints the function count.
+- `run` interprets the input. After `--`, supply a function name and decimal
+  unsigned argument bit patterns. The default function is `main` and the
+  default budget is 1,000,000 fuel units. The second example prints `55`.
+- `emit` is the default command. `--emit rust` writes library source to stdout
+  or to a new file with `-o`. `--emit crate` requires `-o DIR`. Its parent
+  must exist and the destination must be new, even if it would be empty.
+  The generated directory contains `Cargo.toml` and `src/lib.rs`. The package
+  uses Rust 2024, has no dependencies and disables publishing. A write error
+  can leave a partial directory. Inspect it before retrying with a new name.
+
+Use `--opt` to enable private slot promotion and constant folding. To resolve
+direct calls across files, repeat `--link MODULE` in input order, for example
+`remelt check caller.ll --link callee.bc`. Linking invokes `llvm-link`. A single
+`.bc` input uses `llvm-dis`. Use trusted LLVM tools and trusted inputs for
+both operations. The combined input and resulting assembly are each limited
+to 8 MiB, with at most 128 modules.
+
+Verify a generated crate offline with
+`cargo check --offline --manifest-path generated/Cargo.toml`. Local development
+uses the Ohm frontend on PATH. A consumer can depend on the directory as a
+path dependency named `remelt_generated` and call
+`remelt_generated::run("triangular", &[10], 1000)`, which returns `Ok(55)`.
+See [the frontend contract](frontend.md) for input limits and semantics.

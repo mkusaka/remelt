@@ -50,3 +50,116 @@ fn exhaustion_fails_closed() {
     assert!(!result.status.success());
     assert_eq!(result.stderr, b"remelt: out of fuel\n");
 }
+
+#[test]
+fn cross_module_linking_resolves_direct_calls() {
+    let dir = env::temp_dir().join(format!("remelt-link-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("driver.ll");
+    fs::write(&path,"declare i64 @triangular(i64)\ndefine i64 @main() {\n %x = call i64 @triangular(i64 10)\n ret i64 %x\n}\n").unwrap();
+    let result = Command::new(BIN)
+        .arg("run")
+        .arg(path)
+        .args(["--link", "examples/triangular.ll"])
+        .output()
+        .unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(result.stdout, b"55\n");
+    assert!(result.status.success());
+}
+
+#[test]
+fn generated_crate_builds_offline_and_refuses_overwrite() {
+    let root = env::temp_dir().join(format!("remelt-crate-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let dir = root.join("output with spaces");
+    // A surrounding manifest must not become part of the generated package.
+    fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
+    let mut emit = Command::new(BIN);
+    emit.args([
+        "emit",
+        "examples/triangular.ll",
+        "--opt",
+        "--emit",
+        "crate",
+        "-o",
+    ])
+    .arg(&dir);
+    let result = emit.output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(result.stdout.is_empty());
+    let manifest = fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+    assert!(manifest.contains("name = \"remelt_generated\""));
+    assert!(manifest.contains("publish = false"));
+    assert!(!manifest.contains("dependencies"));
+    let source = fs::read_to_string(dir.join("src/lib.rs")).unwrap();
+    let plain = Command::new(BIN)
+        .args(["examples/triangular.ll", "--emit", "rust", "--opt"])
+        .output()
+        .unwrap();
+    assert!(plain.status.success());
+    assert_eq!(plain.stdout, source.as_bytes());
+    assert!(source.contains("#![forbid(unsafe_code)]"));
+    for text in [&manifest, &source] {
+        assert!(!text.contains(&*root.to_string_lossy()));
+    }
+    fs::create_dir(dir.join("tests")).unwrap();
+    fs::write(
+        dir.join("tests/api.rs"),
+        r#"#![forbid(unsafe_code)]
+#[test]
+fn library_api(){
+    assert_eq!(remelt_generated::run("triangular", &[10], 1000), Ok(55));
+}
+"#,
+    )
+    .unwrap();
+    let built = Command::new("cargo")
+        .current_dir(&dir)
+        .env("CARGO_TARGET_DIR", dir.join("target"))
+        .args(["test", "--offline", "--test", "api"])
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    fs::write(dir.join("src/lib.rs"), "keep").unwrap();
+    assert!(!emit.output().unwrap().status.success());
+    assert_eq!(fs::read_to_string(dir.join("src/lib.rs")).unwrap(), "keep");
+    assert_eq!(
+        fs::read_to_string(dir.join("Cargo.toml")).unwrap(),
+        manifest
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn bad_emission_flags_fail_before_creating_output() {
+    let path = env::temp_dir().join(format!("remelt-invalid-{}", std::process::id()));
+    let missing = Command::new(BIN)
+        .args(["examples/triangular.ll", "--emit", "crate"])
+        .output()
+        .unwrap();
+    assert!(!missing.status.success());
+    assert!(missing.stdout.is_empty());
+    for flags in [
+        &["--emit", "unknown"][..],
+        &["--emit", "crate", "--emit", "rust"],
+    ] {
+        let result = Command::new(BIN)
+            .arg("examples/triangular.ll")
+            .args(flags)
+            .arg("-o")
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(!path.exists());
+    }
+}

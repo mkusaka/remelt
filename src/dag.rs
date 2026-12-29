@@ -65,8 +65,10 @@ fn edge(out: &mut String, f: &Function, b: usize, t: usize) -> Result<(), String
     Ok(())
 }
 
-pub(super) fn emit(out: &mut String, module: &Module) -> Result<(), String> {
-    out.push_str("fn direct(name:&str,args:&[u64],fuel:u64)->Option<Trap<u64>>{match name {\n");
+pub(super) fn emit(out: &mut String, module: &Module) -> Result<bool, String> {
+    out.push_str(
+        "fn direct(name:&str,args:&[u64],fuel:&mut u64)->Option<Trap<u64>>{match name {\n",
+    );
     let mut items = vec![];
     for (id, f) in module.functions.iter().enumerate() {
         if let Some(plan) = order(f) {
@@ -75,8 +77,9 @@ pub(super) fn emit(out: &mut String, module: &Module) -> Result<(), String> {
         }
     }
     out.push_str("_=>None,}}\n");
+    let complete = !items.is_empty() && items.len() == module.functions.len();
     for (id, f, plan) in items {
-        writeln!(out,"fn dag{id}(args:&[u64],mut fuel:u64)->Trap<u64>{{if args.len()!={}{{return Err(\"argument count\")}} let mut r=[0u64;{}];let mut pc=0usize;",f.args.len(),f.regs).unwrap();
+        writeln!(out,"fn dag{id}(args:&[u64],fuel:&mut u64)->Trap<u64>{{if args.len()!={}{{return Err(\"argument count\")}} let mut r=[0u64;{}];let mut pc=0usize;",f.args.len(),f.regs).unwrap();
         for (i, w) in f.args.iter().enumerate() {
             writeln!(out, "r[{i}]=args[{i}]&mask({w});").unwrap();
         }
@@ -84,7 +87,7 @@ pub(super) fn emit(out: &mut String, module: &Module) -> Result<(), String> {
             let body = &f.blocks[b];
             writeln!(
                 out,
-                "if pc=={b}{{fuel=fuel.checked_sub({}).ok_or(\"out of fuel\")?;let _=fuel;",
+                "if pc=={b}{{*fuel=fuel.checked_sub({}).ok_or(\"out of fuel\")?;",
                 body.len()
             )
             .unwrap();
@@ -116,5 +119,5 @@ pub(super) fn emit(out: &mut String, module: &Module) -> Result<(), String> {
         }
         out.push_str("Err(\"invalid block\")}\n");
     }
-    Ok(())
+    Ok(complete)
 }

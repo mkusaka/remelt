@@ -35,7 +35,8 @@ impl Frame {
 }
 
 pub fn run(name: &str, args: &[u64], fuel: u64) -> Result<u64, String> {
-    if let Some(value)=direct(name,args,fuel){return value.map_err(String::from)}
+    let mut remaining=fuel;
+    if let Some(value)=direct(name,args,&mut remaining){return value.map_err(String::from)}
     execute(name, args, &mut Machine::new(fuel)).map_err(String::from)
 }
 
@@ -94,7 +95,24 @@ pub fn generate(module: &Module) -> Result<String, String> {
         return scalar_module(s, module);
     }
     s.push_str(include_str!("buffer.rs"));
-    dag::emit(&mut s, module)?;
+    if dag::emit(&mut s, module)? {
+        s.push_str(
+            r#"
+pub fn run(name:&str,args:&[u64],mut fuel:u64)->Result<u64,String>{
+    direct(name,args,&mut fuel).unwrap_or(Err("unknown function")).map_err(String::from)
+}
+
+pub fn run_with_buffer(name:&str,bytes:&mut [u8],args:&[u64],fuel:u64)->Result<u64,String>{
+    with_buffer(bytes,args,fuel,|m,all|direct(name,all,&mut m.fuel)
+        .unwrap_or(Err("unknown function"))).map_err(String::from)
+}
+"#,
+        );
+        if s.len() > SOURCE_LIMIT {
+            return Err("generated source size limit".into());
+        }
+        return Ok(s);
+    }
     s.push_str(PRELUDE);
     for (id, f) in module.functions.iter().enumerate() {
         if f.regs > 65536 || f.regs < f.args.len() {

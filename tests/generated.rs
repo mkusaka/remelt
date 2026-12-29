@@ -255,9 +255,12 @@ large:
     .unwrap();
     let mut s = generate(&m).unwrap();
     assert!(s.contains("fn dag0("));
+    assert!(!s.contains("struct Frame"));
     s.push_str(
         r#"
  fn main(){
+   assert_eq!(run_with_buffer("choose", &mut [0; 2], &[], 10), Ok(1));
+   assert_eq!(run_with_buffer("choose", &mut [0; 2], &[], 9), Err("out of fuel".into()));
    for x in 0..=255 {
      assert_eq!(run("choose",&[x],6),Ok(if x<10{x+1}else{x-1}));
      assert_eq!(run("choose",&[x],5),Err("out of fuel".into()));

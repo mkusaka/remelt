@@ -40,8 +40,10 @@ with 2 to 64 acyclic blocks, at most 128 registers and no calls or memory
 operations. A topological pass orders blocks independently of source layout.
 Each edge stages all incoming PHI values before assigning them. A block guard
 and a checked fuel subtraction replace repeated dispatcher visits. Cycles
-fall back to the general dispatcher. The buffer API and internal calls retain
-the general path. See the [measurement](compat.md).
+fall back to the general dispatcher. When every function qualifies, the emitter omits the
+dispatcher and shares one implementation between regular calls and buffer
+calls. In mixed modules, the buffer API and internal calls retain the general
+path. See the [measurement](compat.md).
 
 All strategies charge a block's instruction count on entry, including PHIs and
 the terminator. A continuation does not charge again. Bulk copies and fills also
