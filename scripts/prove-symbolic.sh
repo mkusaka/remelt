@@ -10,5 +10,6 @@ python3 -B proofs/controls.py "$solver"
 python3 -B proofs/float.py "$remelt" "$solver"
 python3 -B proofs/conversions.py "$solver"
 python3 -B proofs/roundtrip.py "$remelt"
+python3 -B proofs/division_identity.py "$remelt"
 bash scripts/prove-atomic.sh
 python3 -B proofs/scalar.py "$remelt" "$solver"

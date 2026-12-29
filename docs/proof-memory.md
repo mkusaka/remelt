@@ -65,12 +65,26 @@ covers two bytes in and two out. The callback performs no separate guest
 block charge. This isolates the actual host adapter and memory methods
 from code generation and instruction fuel accounting.
 
-The current harness uses unwind 4. On a heavily shared local runner,
+[Hosted Kani at 3f3ea19](https://github.com/mkusaka/remelt/actions/runs/52507705459/job/162445303417)
+completed this full harness with unwind 4 and unwinding assertions enabled.
+The result was 0 of 2,484 failed and 74 unreachable. Verification took
+22.77 seconds on that runner. This covers a two-byte caller buffer, no
+extra arguments and the specific callback above. It does not quantify
+over arbitrary callback programs or buffer lengths.
+
+On a heavily shared local runner,
 Kani 0.69.0 reached CBMC but the default proof attempt exceeded a
 420-second wall-clock limit. An earlier attempt with unwind 12 exceeded
 480 seconds. Both outcomes are inconclusive. Neither establishes that
 the unwind bound suffices or that the assertions hold. The separate
 commit-path result below only covers its extracted code.
+
+A diagnostic run passed `--slice-formula --drop-unused-functions` to
+CBMC. Kani's verbose log already showed formula slicing and an earlier
+unused-function removal pass. A direct replay of the instrumented GOTO
+file reached propositional reduction after SSA conversion. We interrupted
+the overlapping trials under local memory pressure. Run this harness by
+itself when measuring resource use.
 
 ## Extracted runtime methods
 
@@ -118,3 +132,69 @@ Kani 0.69.0 with CBMC 6.11.0 and unwind 5 reported **0 failed out of 543,
 about caller-location and foreign-function constructs in the unit. The
 verified paths did not reach them. This is a bounded proof with fixed
 length, complementary to the arbitrary-length indexed Verus model.
+
+## Extracted range checks
+
+[The range extractor](../proofs/locate.py) copies the production
+`Allocation` type, the offset expression in `Machine::locate`, and every
+statement after the stack or heap lookup through the final `Ok`. It checks
+the declaration of `Machine::storage` and keeps only that field in the
+proof unit. From the repository root, run
+
+```sh
+(
+    set -eu
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    python3 proofs/locate.py > "$work/locate.rs"
+    verus "$work/locate.rs"
+)
+```
+
+Verus reported **1 verified, 0 errors**. The only precondition on the
+resolved index is that it is inside the storage vector. For any pointer
+bits and any `usize` request length, the extracted code succeeds exactly
+when the mathematical sum of the low 32 pointer bits and the length fits
+the selected byte vector. Success preserves the index and yields a valid
+half-open range of exactly the requested length. Overflow in `usize`
+returns an error. A zero-length request succeeds at the end of the
+allocation and fails beyond it.
+
+This check starts after lookup. It assumes a valid storage index and
+does not establish allocation identity, liveness, read-only rejection,
+or correctness of the stack search and heap map. It ends before the
+mutable subslice borrow and says nothing about byte initialization.
+
+## Extracted read-only global slices
+
+[The extractor](../proofs/global.py) reads `Machine::global_slice` from the
+runtime, checks `GLOBAL_BASE`, and emits the method as a standalone
+function. It keeps both range lookups and the original closure expression
+inside `Option::and_then`. Verus needs a typed closure and a postcondition
+to reason about the combinator. It checks this postcondition against the
+extracted expression. The proof uses the standard Verus library contracts
+for checked subtraction, slice lookup and option combinators.
+
+```sh
+(
+    set -eu
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    python3 proofs/global.py > "$work/global.rs"
+    verus "$work/global.rs"
+)
+```
+
+Verus reported **2 verified, 0 errors** with arbitrary boxed byte slices,
+pointer bits and `usize` request lengths. Let the slot be the upper 32 bits
+minus `GLOBAL_BASE` in mathematical integers, and the offset be the lower
+32 bits. The result succeeds exactly when the slot exists and the offset
+plus length fits that slot. The returned slice has the requested length
+and byte sequence. This includes empty requests at the end of the object.
+The proof does not cover global installation, selection of this helper by
+the caller, error strings or the physical address of the returned slice.
+
+As a local negative control, changing only `tail.get(..n)` to
+`tail.get(..0)` in a temporary runtime copy caused Verus to reject the
+closure postcondition. This checks that the extractor keeps the actual
+lookup expression and the closure contract is independently enforced.

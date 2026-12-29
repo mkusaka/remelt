@@ -15,6 +15,7 @@ Verus archive supplies Z3 4.16.0. Use Ohm locally and official Cargo in
 the matching executables if they are outside PATH.
 
 ```bash
+python3 -B scripts/test-proof-results.py
 python3 scripts/check-proofs.py
 bash scripts/prove-models.sh
 bash scripts/prove-symbolic.sh
@@ -31,7 +32,17 @@ The inventory checks SHA-256 review anchors for Rust sources, proof code
 and replay scripts, as well as Kani harness names and unwind bounds. When
 a source changes, review the mapping between it and the obligations, rerun
 the affected checks, then update the corresponding digest and scope.
-A matching digest alone proves no property. Solver errors, missing answers,
+A matching digest alone proves no property.
+
+The [result checker](../scripts/check-proof-results.py) also compares
+the per-unit Verus counts and the names and totals from Kani logs to
+the inventory. This revision expects 158 obligations in 17 units and
+30 Kani harnesses in 31 executions, since the lane proof runs in both
+emission modes. CI requires successful exits and matching logs.
+The parser depends on the pinned tool versions. Review changes to
+summary formats before accepting new evidence.
+
+Solver errors, missing answers,
 timeouts and unknown results fail the symbolic checks. Negative controls
 require counterexamples to incorrect arithmetic, a wrong ordered predicate
 and an inclusive upper bound. They also reject unexpected Rust templates,
@@ -113,6 +124,32 @@ Some have narrower runtime or model checks below.
   and their intrinsic implementations. It does not compare NaN payloads
   or prove a hardware implementation of rounding.
 
+### Integer division and remainder
+
+[Division identity checks](../proofs/division_identity.py) compile emitted
+Rust wrappers with exactly two fuel units. For each of `sdiv`, `udiv`,
+`srem` and `urem` at i8, i16, i32 and i64, the optimized LLVM body must
+contain the original operation with divisor 3, 5 or 7 followed by a return
+of that result. Both emission modes give 96 comparisons in total.
+The checker validates any inferred return range and rejects a changed
+opcode, reversed operands and a different divisor in a known-good body.
+
+These checks trust rustc and LLVM. They exclude variable divisors,
+exceptional division, non-native widths and multi-operation graphs.
+An exploratory i4 wrapper retained extra masks and sign extension, so
+a single-instruction identity check would not apply.
+
+### Guest pointer arithmetic
+
+[The address proof](../proofs/address.py) extracts the production GEP
+calculation after signed index interpretation. Its input is an arbitrary
+i64, including the minimum. For every guest token and every target stride
+up to 64 bits the intermediate product and sum fit i128. The function
+accepts precisely the mathematical results in the unsigned 32-bit range
+and returns that offset with the original allocation ID. This does not
+establish that the allocation is live or that the offset is dereferenceable.
+Kani checks signed index interpretation separately.
+
 ### Private atomic operations
 
 [The symbolic executor](../proofs/atomic.rs) runs the actual decoder and
@@ -128,7 +165,7 @@ guarantee for multiple guests.
 ## Mathematical models
 
 - [SSA and poison](proof-ssa.md) cover staged PHIs, switch-label mapping,
-  select, freeze and shift guards. [Dominance](proof-dominance.md) states
+  select, freeze, shift guards and the least closed set of flagged registers. [Dominance](proof-dominance.md) states
   the graph and indexing hypotheses.
 - [Calls](proof-calls.md) model guest token separation and continuation
   state. A boundary regression exposed different errors for an invalid
@@ -136,7 +173,8 @@ guarantee for multiple guests.
   emitted code. The regression checks depths 62, 63 and 64 in both engines.
 - [Memory](proof-memory.md) models allocation identity, retirement,
   initialization, disjointness, copies, resize, byte loops, checked
-  arithmetic and commit. [Layout](proof-layout.md) treats offsets and
+  arithmetic and commit. Extracted checks cover post-lookup bounds and
+  exact read-only global slices. [Layout](proof-layout.md) treats offsets and
   alignment. Models do not establish every implementation precondition.
 - [Overflow flags](proof-overflow.md) cover signed and unsigned add,
   subtract and multiply. [Division](../proofs/division.rs) characterizes

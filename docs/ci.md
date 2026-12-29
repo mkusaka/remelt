@@ -37,6 +37,16 @@ concurrency limit.
 
 ### Verified hosted runs
 
+- [Kani at 3f3ea19](https://github.com/mkusaka/remelt/actions/runs/52507705459/job/162445303417)
+  passed 29 distinct harnesses across 30 executions, including the
+  two-byte adapter and the four-byte extracted commit. The later
+  all-width bit-count harness is outside that run.
+- [Verus at 3f3ea19](https://github.com/mkusaka/remelt/actions/runs/52507705459/job/162445302943)
+  verified 139 obligations in 13 units. The same job passed the 13,376
+  scalar templates and floating and atomic checks for that revision.
+  Later additions require a new successful run. The examples below
+  describe earlier checks, before the suite expanded.
+
 - [CI at 7c0cb7c](https://github.com/mkusaka/remelt/actions/runs/52479802686)
   passed formatting, Clippy, 98 nextest cases (one skipped), doctests,
   release build, deterministic mutations and isolated release comparisons.
@@ -51,7 +61,7 @@ comparisons and shifts. It also checks integer widths 1 through 64 at their
 sign and size boundaries, frame restoration and fuel exhaustion. The
 reference for byte arithmetic uses Rust's fixed-width operations.
 
-Kani uses the preconditions and unwind bounds in `src/proofs.rs`.
+At 8f5f6bf, Kani used the preconditions and unwind bounds in `src/proofs.rs`.
 A passing run covers those harnesses only. The Verus script extracts
 the expression of `pack` from `src/runtime.rs` and fails if the function
 no longer matches the expected shape. Its bit-vector assertions prove a
@@ -65,7 +75,9 @@ functions as tested, independently of the GitHub Actions job.
 To replay the Verus check with the toolchain in the workflow, run
 `python3 proofs/pack.py > pack.rs`, then `verus pack.rs` and remove the
 generated file. The local check with Verus 0.2026.12.27.fb52791 and Rust
-1.100.1 reported three verified obligations and zero errors.
+1.100.1 reported three verified obligations and zero errors on that early
+snapshot. The current pack unit includes range checks and yields seven
+verified obligations across three proof functions.
 
 For fuzz failures, minimize the input before adding a deterministic regression.
 For surviving mutants, distinguish an observable missing test from an

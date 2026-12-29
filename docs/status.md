@@ -30,8 +30,9 @@ At [743b92f](https://github.com/mkusaka/remelt/commit/743b92f2082ef8494ae5cb9562
 the local Ohm run passed 98 nextest cases with one ignored timing benchmark.
 Both formatting checks, all-target Clippy with warnings denied and release
 compilation passed. The [packaging experiment](release.md) used identical
-CLI sources. The [proof manifest](proofs.json) and [mutation and coverage
-notes](ci.md) identify their own snapshots. GitHub Actions, cross-platform
+CLI sources. The [proof manifest](proofs.json) records hashes for the
+implementation and verification sources in this tree. Consult the
+[hosted run history](ci.md) for revision-specific results. GitHub Actions, cross-platform
 tests and a release decision require separate review.
 
 ## Known limitations

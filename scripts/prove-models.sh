@@ -9,8 +9,12 @@ python3 proofs/pack.py > "$work/pack.rs"
 python3 proofs/runtime.py > "$work/runtime.rs"
 python3 proofs/limits.py > "$work/limits.rs"
 python3 proofs/dispatch.py > "$work/dispatch.rs"
+python3 proofs/address.py > "$work/address.rs"
+python3 proofs/locate.py > "$work/locate.rs"
+python3 proofs/global.py > "$work/global.rs"
 for model in "$work"/*.rs proofs/*.rs; do
     if [[ "$model" == proofs/atomic.rs ]]; then continue; fi
-    echo "Verifying $(basename "$model")"
-    "$verifier" "$model"
+    echo "Verifying $(basename "$model")" | tee -a "$work/results"
+    "$verifier" "$model" 2>&1 | tee -a "$work/results"
 done
+python3 scripts/check-proof-results.py verus "$work/results"

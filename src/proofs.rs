@@ -321,3 +321,32 @@ fn wide_gep_offsets_are_checked() {
         assert!(address.is_err());
     }
 }
+
+#[kani::proof]
+#[kani::unwind(14)]
+fn bit_counts_and_reversal_at_every_width() {
+    let (w, a, _, m) = operands();
+    let x = a & m;
+    let unary = |name, word| crate::runtime::unary(name, w, word).unwrap();
+    let pop = unary("ctpop", a);
+    let lz = unary("ctlz", a);
+    let tz = unary("cttz", a);
+    let reverse = unary("bitreverse", a);
+    let width = u64::from(w);
+    assert!(pop <= width && lz <= width && tz <= width);
+    if x == 0 {
+        assert_eq!((pop, lz, tz), (0, width, width));
+    } else {
+        // This recurrence and the zero base characterize the population count.
+        assert_eq!(pop, (x & 1) + unary("ctpop", x >> 1));
+        assert!(lz < width && tz < width);
+        assert_eq!(x >> (width - 1 - lz), 1);
+        let low = 1u64 << tz;
+        assert_eq!(x & (low - 1), 0);
+        assert_eq!(x & low, low);
+    }
+    let i: u32 = kani::any();
+    kani::assume(i < w);
+    assert_eq!(reverse & !m, 0);
+    assert_eq!((reverse >> i) & 1, (x >> (w - 1 - i)) & 1);
+}

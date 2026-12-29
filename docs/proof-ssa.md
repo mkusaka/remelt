@@ -53,3 +53,31 @@ These local results assume correct shadow allocation and initialization,
 propagation to all affected instructions, canonical i1 values, and correct
 payload operations. They do not establish worklist completeness, guard
 placement at observable uses, or all LLVM sources of poison.
+
+## Poison flag discovery
+
+Run `verus proofs/worklist.rs`. The [worklist proof](../proofs/worklist.rs)
+models the first phase of [poison lowering](../src/poison.rs). Its six
+verified functions include a one-node cycle that enqueues itself once.
+No graph-size bound is used.
+
+Let the seeds be the original queue and the edges be the recorded
+dependencies. For any successor-closed superset C of the seeds, the
+following invariant holds initially and after every pop.
+
+- Discovered nodes, flagged or pending, include all seeds and lie in C.
+- Every successor of a flagged node has been discovered.
+
+The rest of the queue may still contain the popped node. The invariant
+therefore handles repeated edges, cycles and duplicated seeds. At queue
+exhaustion the flagged set is closed and lies in every such C, making it
+the least successor-closed superset of the seeds. Each first visit adds one
+flag. The pair consisting of the unflagged vertex count and pending item
+count decreases lexicographically, even with duplicate work items.
+
+This argument assumes a finite graph with valid register IDs. It models
+queue membership as a set and uses the actual item count separately.
+Implementations must push exactly the recorded successors on first visit
+and none on revisits. The proof does not check the completeness of edge
+construction, subsequent instruction rewriting, host allocation or the
+final register limit.

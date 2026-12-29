@@ -1,7 +1,7 @@
 # Indirect calls and continuations
 
 Run `verus proofs/calls.rs` from the repository root. Verus
-`0.2026.12.27.fb52791` reported **10 verified, 0 errors** for
+`0.2026.12.27.fb52791` reported **16 verified, 0 errors** for
 [the model](../proofs/calls.rs), including helper obligations.
 
 The premise-free `callback_witness` exercises a nonempty saved stack,
@@ -85,3 +85,19 @@ The extractor checks the error text and adjacent lookup site. The proof
 checks the result variant and assumes that interpreter depth equals the
 number of saved callers. It does not establish that relation by executing
 the dispatch loop.
+
+## Recursion and fuel
+
+For a direct self-call with a positive fixed block cost and no earlier
+effects, `charge_order` proves by induction that the depth error is
+reached exactly when the budget covers all remaining charges, including
+the block attempting the forbidden call. The alternative is fuel exhaustion.
+For the two-instruction block containing the call and a return, this takes
+four units starting at depth 62 and 128 units from entry. The result
+covers every u64 fuel value.
+
+This models the block charge and the extracted depth guard. A separate
+experimental Kani run on the entire recursive interpreter was interrupted
+under local resource pressure before producing a verdict. It is not a
+verified harness. The compiled regression for depth and target ordering
+and the Verus proof have different scopes.

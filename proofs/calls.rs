@@ -175,5 +175,42 @@ proof fn callback_witness()
     disjoint(2, 3, 0xc0000000, 1);
 }
 
+
+// A chain of direct calls with a fixed, positive block cost and no
+// earlier effects. A successful charge precedes each depth test.
+spec fn depth_trap(depth: nat, fuel: nat, cost: nat) -> bool
+    decreases 64 - depth,
+{
+    if fuel < cost { false }
+    else if depth >= 63 { true }
+    else { depth_trap(depth+1, (fuel-cost) as nat, cost) }
+}
+
+proof fn charge_order(depth: nat, fuel: nat, cost: nat)
+    requires depth < 64, cost > 0,
+    ensures depth_trap(depth,fuel,cost) == (fuel >= (64-depth)*cost),
+    decreases 64 - depth,
+{
+    reveal_with_fuel(depth_trap, 2);
+    if depth == 63 { assert((64-depth)*cost == cost) by(nonlinear_arith) requires depth == 63; }
+    if depth < 63 {
+        assert((64-depth)*cost == (64-(depth+1))*cost + cost) by(nonlinear_arith);
+        if fuel >= cost {
+            charge_order(depth+1,(fuel-cost) as nat,cost);
+        } else {
+            assert((64-depth)*cost >= cost) by(nonlinear_arith)
+                requires depth < 64, cost > 0;
+        }
+    }
+}
+
+proof fn recursive_boundary(fuel: u64)
+    ensures depth_trap(62,fuel as nat,2) == (fuel >= 4),
+            depth_trap(0,fuel as nat,2) == (fuel >= 128),
+{
+    charge_order(62,fuel as nat,2);
+    charge_order(0,fuel as nat,2);
+}
+
 }
 fn main() {}
