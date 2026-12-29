@@ -159,6 +159,15 @@ pub(crate) fn bin(op: &str, w: u32, a: u64, b: u64) -> Trap<u64> {
     let m = mask(w);
     let (a, b) = (a & m, b & m);
     let v = match op {
+        "fadd" | "fsub" | "fmul" | "fdiv" | "frem" => {
+            return match w {
+                32 => Ok(u64::from(
+                    float_op(op, f32::from_bits(a as u32), f32::from_bits(b as u32))?.to_bits(),
+                )),
+                64 => Ok(float_op(op, f64::from_bits(a), f64::from_bits(b))?.to_bits()),
+                _ => Err("invalid floating width"),
+            };
+        }
         "add" => a.wrapping_add(b),
         "sub" => a.wrapping_sub(b),
         "mul" => a.wrapping_mul(b),
@@ -194,6 +203,9 @@ pub(crate) fn bin(op: &str, w: u32, a: u64, b: u64) -> Trap<u64> {
 pub(crate) fn cmp(op: &str, w: u32, a: u64, b: u64) -> Trap<u64> {
     let (a, b) = (a & mask(w), b & mask(w));
     Ok(u64::from(match op {
+        pred if pred.starts_with('f') => {
+            float_cmp(&pred[1..], float_value(a, w)?, float_value(b, w)?)?
+        }
         "eq" => a == b,
         "ne" => a != b,
         "ult" => a < b,
@@ -210,6 +222,28 @@ pub(crate) fn cmp(op: &str, w: u32, a: u64, b: u64) -> Trap<u64> {
 
 pub(crate) fn cast(op: &str, w: u32, a: u64, out: u32) -> Trap<u64> {
     let v = match op {
+        "bitcast" if w == out && matches!(w, 32 | 64) => a,
+        "fptrunc" if w == 64 && out == 32 => u64::from((f64::from_bits(a) as f32).to_bits()),
+        "fpext" if w == 32 && out == 64 => f64::from(f32::from_bits(a as u32)).to_bits(),
+        "sitofp" | "uitofp" if (1..=64).contains(&w) => match (op, out) {
+            ("sitofp", 32) => u64::from((signed(a, w) as f32).to_bits()),
+            ("sitofp", 64) => (signed(a, w) as f64).to_bits(),
+            ("uitofp", 32) => u64::from(((a & mask(w)) as f32).to_bits()),
+            ("uitofp", 64) => ((a & mask(w)) as f64).to_bits(),
+            _ => return Err("invalid floating width"),
+        },
+        "fptoui" | "fptosi" if (1..=64).contains(&out) => {
+            // Truncate before testing the exact half-open representable range.
+            // Using MAX as f64 would round up at the 64-bit boundary.
+            let n = float_value(a, w)?.trunc();
+            let is_signed = op == "fptosi";
+            let limit = (1u128 << (out - u32::from(is_signed))) as f64;
+            let lower = if is_signed { -limit } else { 0.0 };
+            if !(lower..limit).contains(&n) {
+                return Err("out of range float to integer");
+            }
+            if is_signed { n as i64 as u64 } else { n as u64 }
+        }
         "sext" => signed(a, w) as u64,
         "zext" | "trunc" => a & mask(w),
         _ => return Err("invalid cast"),
@@ -223,6 +257,7 @@ pub(crate) fn unary(op: &str, w: u32, value: u64) -> Trap<u64> {
     }
     let value = value & mask(w);
     match op {
+        "fneg" if matches!(w, 32 | 64) => Ok(value ^ (1u64 << (w - 1))),
         "c_abs" if value == 1u64 << (w - 1) => Err("absolute value overflow"),
         "abs" | "c_abs" => Ok(signed(value, w).unsigned_abs()),
         "ctpop" => Ok(u64::from(value.count_ones())),
@@ -231,5 +266,70 @@ pub(crate) fn unary(op: &str, w: u32, value: u64) -> Trap<u64> {
         "bswap" if matches!(w, 16 | 32 | 48 | 64) => Ok(value.swap_bytes() >> (64 - w)),
         "bitreverse" => Ok(value.reverse_bits() >> (64 - w)),
         _ => Err("unsupported unary operation"),
+    }
+}
+
+// Keep arithmetic at the declared precision. Only comparisons and conversions
+// use the exact embedding of non-NaN binary32 into binary64.
+fn float_op<T>(op: &str, a: T, b: T) -> Trap<T>
+where
+    T: std::ops::Add<Output = T>
+        + std::ops::Sub<Output = T>
+        + std::ops::Mul<Output = T>
+        + std::ops::Div<Output = T>
+        + std::ops::Rem<Output = T>,
+{
+    Ok(match op {
+        "fadd" => a + b,
+        "fsub" => a - b,
+        "fmul" => a * b,
+        "fdiv" => a / b,
+        "frem" => a % b,
+        _ => return Err("invalid floating op"),
+    })
+}
+
+fn float_value(a: u64, w: u32) -> Trap<f64> {
+    match w {
+        32 => Ok(f64::from(f32::from_bits(a as u32))),
+        64 => Ok(f64::from_bits(a)),
+        _ => Err("invalid floating width"),
+    }
+}
+
+fn float_cmp(pred: &str, a: f64, b: f64) -> Trap<bool> {
+    let unordered = a.is_nan() || b.is_nan();
+    Ok(match pred {
+        "false" => false,
+        "true" => true,
+        "ord" => !unordered,
+        "uno" => unordered,
+        "oeq" => a == b,
+        "one" => !unordered && a != b,
+        "olt" => a < b,
+        "ole" => a <= b,
+        "ogt" => a > b,
+        "oge" => a >= b,
+        "ueq" => unordered || a == b,
+        "une" => a != b,
+        "ult" => unordered || a < b,
+        "ule" => unordered || a <= b,
+        "ugt" => unordered || a > b,
+        "uge" => unordered || a >= b,
+        _ => return Err("invalid floating predicate"),
+    })
+}
+
+pub(crate) fn fma(w: u32, a: u64, b: u64, c: u64) -> Trap<u64> {
+    match w {
+        32 => Ok(u64::from(
+            f32::from_bits(a as u32)
+                .mul_add(f32::from_bits(b as u32), f32::from_bits(c as u32))
+                .to_bits(),
+        )),
+        64 => Ok(f64::from_bits(a)
+            .mul_add(f64::from_bits(b), f64::from_bits(c))
+            .to_bits()),
+        _ => Err("invalid floating width"),
     }
 }

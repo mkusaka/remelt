@@ -8,6 +8,7 @@ pub fn fold(module: &mut Module) -> usize {
         .flat_map(|f| f.blocks.iter_mut().flatten())
     {
         let (d, value) = match inst {
+            Fma(d, w, Imm(a), Imm(b), Imm(c)) => (*d, fma(*w, *a, *b, *c)),
             Unary(d, op, w, Imm(a)) => (*d, unary(op, *w, *a)),
             Bin(d, op, w, Imm(a), Imm(b)) => (*d, bin(op, *w, *a, *b)),
             Cmp(d, op, w, Imm(a), Imm(b)) => (*d, cmp(op, *w, *a, *b)),
@@ -72,6 +73,7 @@ pub fn promote(module: &mut Module) -> usize {
                 }
                 Bin(_, _, _, a, b) | Cmp(_, _, _, a, b) if !escapes(a) && !escapes(b) => (),
                 Select(_, c, a, b) if !escapes(c) && !escapes(a) && !escapes(b) => (),
+                Fma(_, _, a, b, c) if !escapes(a) && !escapes(b) && !escapes(c) => (),
                 Unary(_, _, _, a) if !escapes(a) => (),
                 Cast(_, _, _, a, _) if !escapes(a) => (),
                 Ret(v) if !v.is_some_and(escapes) => (),

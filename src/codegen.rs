@@ -82,6 +82,7 @@ pub fn generate(module: &Module) -> Result<String, String> {
                     matches!(
                         inst,
                         Inst::Nop
+                            | Inst::Fma(..)
                             | Inst::Unary(..)
                             | Inst::Bin(..)
                             | Inst::Cmp(..)
@@ -155,7 +156,7 @@ pub fn run_with_buffer(name:&str,bytes:&mut [u8],args:&[u64],fuel:u64)->Result<u
             for (pos, inst) in insts.iter().enumerate().skip(phis) {
                 use Inst::*;
                 match *inst {
-                    Nop | Unary(..) | Bin(..) | Cmp(..) | Cast(..) | Select(..) => {
+                    Nop | Fma(..) | Unary(..) | Bin(..) | Cmp(..) | Cast(..) | Select(..) => {
                         scalar(&mut s, inst)
                     }
                     Copy(d, a, n, mv) => {
@@ -227,6 +228,9 @@ fn scalar(s: &mut String, inst: &Inst) -> std::fmt::Result {
     use Inst::*;
     match *inst {
         Nop => Ok(()),
+        Fma(d, w, a, b, c) => {
+            writeln!(s, "r[{d}] = fma({w},{},{},{})?;", expr(a), expr(b), expr(c))
+        }
         Unary(d, ref op, w, a) => writeln!(s, "r[{d}] = unary({op:?}, {w}, {})?;", expr(a)),
         Bin(d, ref op, w, a, b) if matches!(op.as_str(), "add" | "sub" | "mul") => {
             writeln!(

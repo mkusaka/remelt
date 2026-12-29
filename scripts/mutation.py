@@ -14,7 +14,7 @@ mutations = [
     ("a ^ b,", "a | b,"),
     ("b >= u64::from(w.min(64))", "b > u64::from(w.min(64))"),
     ("signed(a, w) >> b", "signed(a, w) << b"),
-    ("a <= b,", "a < b,"),
+    ('"ule" => a <= b,', '"ule" => a < b,'),
     ("signed(a, w) >= signed(b, w)", "signed(a, w) > signed(b, w)"),
     ("value.count_ones()", "value.count_zeros()"),
     ("value.reverse_bits()", "value.swap_bytes()"),

@@ -21,6 +21,7 @@ pub enum Val {
 #[derive(Debug, Clone)]
 pub enum Inst {
     Nop,
+    Fma(usize, u32, Val, Val, Val),
     Unary(usize, String, u32, Val),
     Copy(Val, Val, Val, bool),
     Fill(Val, Val, Val),
@@ -38,6 +39,8 @@ pub enum Inst {
     Cond(Val, usize, usize),
     Ret(Option<Val>),
 }
+#[cfg(test)]
+mod float_tests;
 pub mod interpreter;
 pub mod opt;
 #[cfg(kani)]

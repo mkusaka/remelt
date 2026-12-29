@@ -1,0 +1,305 @@
+#![forbid(unsafe_code)]
+//! Treat the documented opcode table as executable release evidence.
+use remelt::{codegen, interpreter, opt, parser};
+use std::collections::BTreeSet;
+
+fn accepted(op: &str) -> (&'static str, u64) {
+    match op {
+        "fneg" => (
+            "%v = fneg float 3.0\n%r = fptosi float %v to i8\nret i8 %r",
+            253,
+        ),
+        "fadd" => (
+            "%v = fadd double 1.5, 2.5\n%r = fptoui double %v to i8\nret i8 %r",
+            4,
+        ),
+        "fsub" => (
+            "%v = fsub float 3.5, 1.5\n%r = fptoui float %v to i8\nret i8 %r",
+            2,
+        ),
+        "fmul" => (
+            "%v = fmul float 3.0, 2.5\n%r = fptoui float %v to i8\nret i8 %r",
+            7,
+        ),
+        "fdiv" => (
+            "%v = fdiv double 7.0, 2.0\n%r = fptoui double %v to i8\nret i8 %r",
+            3,
+        ),
+        "frem" => (
+            "%v = frem double 7.0, 2.0\n%r = fptoui double %v to i8\nret i8 %r",
+            1,
+        ),
+        "fcmp" => (
+            "%v = fcmp uno float 0x7FF8000000000000, 0.0\n%r = zext i1 %v to i8\nret i8 %r",
+            1,
+        ),
+        "fptoui" => ("%r = fptoui float 201.75 to i8\nret i8 %r", 201),
+        "fptosi" => ("%r = fptosi double -1.75 to i8\nret i8 %r", 255),
+        "uitofp" => (
+            "%v = uitofp i8 211 to double\n%r = fptoui double %v to i8\nret i8 %r",
+            211,
+        ),
+        "sitofp" => (
+            "%v = sitofp i8 -3 to float\n%r = fptosi float %v to i8\nret i8 %r",
+            253,
+        ),
+        "fptrunc" => (
+            "%v = fptrunc double 4.5 to float\n%r = fptoui float %v to i8\nret i8 %r",
+            4,
+        ),
+        "fpext" => (
+            "%v = fpext float 2.5 to double\n%r = fptoui double %v to i8\nret i8 %r",
+            2,
+        ),
+        "bitcast" => (
+            "%v = bitcast i32 1065353216 to float\n%r = fptoui float %v to i8\nret i8 %r",
+            1,
+        ),
+        "ret" => ("ret i8 42", 42),
+        "br" => ("br label %exit\nexit:\nret i8 9", 9),
+        "switch" => (
+            "switch i8 3, label %a [ i8 3, label %b ]\na:\nret i8 0\nb:\nret i8 7",
+            7,
+        ),
+        "add" => ("%r = add i8 255, 2\nret i8 %r", 1),
+        "sub" => ("%r = sub i8 0, 1\nret i8 %r", 255),
+        "mul" => ("%r = mul i8 64, 5\nret i8 %r", 64),
+        "udiv" => ("%r = udiv i8 254, 2\nret i8 %r", 127),
+        "sdiv" => ("%r = sdiv i8 -7, 2\nret i8 %r", 253),
+        "urem" => ("%r = urem i8 255, 7\nret i8 %r", 3),
+        "srem" => ("%r = srem i8 -7, 3\nret i8 %r", 255),
+        "shl" => ("%r = shl i8 3, 7\nret i8 %r", 128),
+        "lshr" => ("%r = lshr i8 128, 7\nret i8 %r", 1),
+        "ashr" => ("%r = ashr i8 -128, 7\nret i8 %r", 255),
+        "and" => ("%r = and i8 6, 3\nret i8 %r", 2),
+        "or" => ("%r = or i8 6, 3\nret i8 %r", 7),
+        "xor" => ("%r = xor i8 6, 3\nret i8 %r", 5),
+        "alloca" | "load" | "store" | "getelementptr" => (
+            "%a = alloca [2 x i8]\n%p = getelementptr [2 x i8], ptr %a, i32 0, i32 1\nstore i8 77, ptr %p\n%r = load i8, ptr %p\nret i8 %r",
+            77,
+        ),
+        "trunc" => ("%r = trunc i32 258 to i8\nret i8 %r", 2),
+        "zext" => ("%r = zext i3 7 to i8\nret i8 %r", 7),
+        "sext" => ("%r = sext i3 7 to i8\nret i8 %r", 255),
+        "icmp" => (
+            "%c = icmp slt i8 255, 0\n%r = zext i1 %c to i8\nret i8 %r",
+            1,
+        ),
+        "phi" => (
+            "br label %exit\nexit:\n%r = phi i8 [ 19, %entry ]\nret i8 %r",
+            19,
+        ),
+        "call" => ("%r = call i8 @helper()\nret i8 %r", 11),
+        "select" => ("%r = select i1 false, i8 4, i8 5\nret i8 %r", 5),
+        _ => panic!("no positive example for {op}"),
+    }
+}
+
+fn rejected(op: &str) -> &'static str {
+    match op {
+        "indirectbr" => "indirectbr ptr %p, [label %dest]",
+        "invoke" => "invoke void @g() to label %next unwind label %error",
+        "resume" => "resume {ptr, i32} %e",
+        "unreachable" => "unreachable",
+        "cleanupret" => "cleanupret from %pad unwind to caller",
+        "catchret" => "catchret from %pad to label %next",
+        "catchswitch" => "%r = catchswitch within none [label %exit] unwind to caller",
+        "callbr" => "callbr void asm sideeffect \"\", \"!i\"() to label %a [label %b]",
+        "fence" => "fence seq_cst",
+        "cmpxchg" => "%r = cmpxchg ptr %p, i32 1, i32 2 seq_cst seq_cst",
+        "atomicrmw" => "%r = atomicrmw add ptr %p, i32 1 seq_cst",
+        "ptrtoint" => "%r = ptrtoint ptr null to i64",
+        "inttoptr" => "%r = inttoptr i64 0 to ptr",
+        "addrspacecast" => "%r = addrspacecast ptr null to ptr addrspace(1)",
+        "cleanuppad" => "%r = cleanuppad within none []",
+        "catchpad" => "%r = catchpad within %scope []",
+        "va_arg" => "%r = va_arg ptr %p, i32",
+        "extractelement" => "%r = extractelement <2 x i32> %v, i32 0",
+        "insertelement" => "%r = insertelement <2 x i32> %v, i32 1, i32 0",
+        "shufflevector" => {
+            "%r = shufflevector <2 x i32> %v, <2 x i32> %v, <2 x i32> zeroinitializer"
+        }
+        "extractvalue" => "%r = extractvalue {i8,i8} %p, 0",
+        "insertvalue" => "%r = insertvalue {i8,i8} %p, i8 1, 0",
+        "landingpad" => "%r = landingpad {ptr,i32} cleanup",
+        "freeze" => "%r = freeze i8 1",
+        _ => panic!("no rejection example for {op}"),
+    }
+}
+
+#[test]
+fn documented_llvm19_inventory() {
+    let mut ids = BTreeSet::new();
+    let mut names = BTreeSet::new();
+    let mut supported = 0;
+    for row in include_str!("../docs/coverage.md")
+        .lines()
+        .filter(|l| l.starts_with("| "))
+    {
+        let mut fields = row.split('|').skip(1).map(str::trim);
+        let Ok(id) = fields.next().unwrap().parse::<u32>() else {
+            continue;
+        };
+        let op = fields.next().unwrap().trim_matches('`');
+        let status = fields.next().unwrap();
+        assert!(
+            ids.insert(id) && names.insert(op),
+            "duplicate row {id} {op}"
+        );
+        match status {
+            "subset" => {
+                supported += 1;
+                let (body, value) = accepted(op);
+                assert!(body.split_whitespace().any(|s| s == op));
+                let ir = format!(
+                    "define i8 @probe() {{\nentry:\n{body}\n}}\ndefine i8 @helper() {{\nret i8 11\n}}"
+                );
+                let mut m = parser::parse(&ir).unwrap_or_else(|e| panic!("{op}: {e}"));
+                for optimized in [false, true] {
+                    if optimized {
+                        opt::promote(&mut m);
+                        opt::fold(&mut m);
+                    }
+                    assert_eq!(interpreter::run(&m, "probe", &[], 100), Ok(value), "{op}");
+                    assert!(codegen::generate(&m).is_ok(), "{op}");
+                }
+            }
+            "reject" => {
+                let example = rejected(op);
+                assert!(example.split_whitespace().any(|s| s == op));
+                let ir = format!("define void @probe() {{\n{example}\n}}");
+                assert_eq!(
+                    parser::parse(&ir).unwrap_err(),
+                    "line 2: unsupported instruction",
+                    "{op}"
+                );
+            }
+            _ => panic!("unrecognized status {status} for {op}"),
+        }
+    }
+    assert_eq!(ids, (1..=67).filter(|id| !matches!(id, 58 | 59)).collect());
+    assert_eq!(supported, 41);
+}
+
+#[test]
+fn operand_and_target_boundaries() {
+    for expr in [
+        "add i65 1, 2",
+        "fadd fast float 1.0, 1.0",
+        "fcmp nnan oeq double 1.0, 1.0",
+        "icmp eq float 1.0, 1.0",
+        "fpext double 1.0 to float",
+        "bitcast float 1.0 to i64",
+        "fneg i32 1",
+        "fneg float 0x3FF0000000000001",
+        "fneg half 1.0",
+        "add <2 x i8> %x, %y",
+        "load volatile i8, ptr null",
+        "load atomic i8, ptr null monotonic, align 1",
+        "add i8 poison, 1",
+        "add i8 undef, 1",
+        "call i8 %fp()",
+        "call i8 @external()",
+        "alloca {i8,i8}",
+    ] {
+        let ir = format!("define void @f() {{\n%r = {expr}\nret void\n}}");
+        assert!(
+            parser::parse(&ir).unwrap_err().starts_with("line 2:"),
+            "{expr}"
+        );
+    }
+    for layout in ["E-p:64:64", "e-p:32:32", "e-p0:32:32"] {
+        let ir = format!("target datalayout = \"{layout}\"\ndefine void @f() {{\nret void\n}}");
+        assert!(parser::parse(&ir).unwrap_err().contains("layout"));
+    }
+}
+
+#[test]
+fn runtime_traps_survive_folding() {
+    for (expr, error) in [
+        ("udiv i8 1, 0", "division by zero"),
+        ("sdiv i8 -128, -1", "invalid signed division"),
+        ("shl i8 1, 8", "invalid shift"),
+    ] {
+        let ir = format!("define i8 @f() {{\n%r = {expr}\nret i8 %r\n}}");
+        let mut m = parser::parse(&ir).unwrap();
+        opt::fold(&mut m);
+        assert_eq!(interpreter::run(&m, "f", &[], 10).unwrap_err(), error);
+    }
+}
+
+#[test]
+fn floating_storage_preserves_literal_bits() {
+    for (ty, bits, literal, expected) in [
+        ("float", "i32", "-0.000000e+00", 0x8000_0000),
+        ("float", "i32", "0x3FF0000000000000", 0x3f80_0000),
+        ("float", "i32", "0x7FF8000020000000", 0x7fc0_0001),
+        ("double", "i64", "0xFFF0000000000000", 0xfff0_0000_0000_0000),
+    ] {
+        let ir = format!(
+            "define {bits} @f() {{\n%p = alloca {ty}\nstore {ty} {literal}, ptr %p\n%v = load {ty}, ptr %p\n%r = bitcast {ty} %v to {bits}\nret {bits} %r\n}}"
+        );
+        let m = parser::parse(&ir).unwrap();
+        assert_eq!(interpreter::run(&m, "f", &[], 100), Ok(expected));
+    }
+}
+
+#[test]
+fn floating_predicates_distinguish_unordered_operands() {
+    for pred in [
+        "false", "oeq", "ogt", "oge", "olt", "ole", "one", "ord", "ueq", "ugt", "uge", "ult",
+        "ule", "une", "uno", "true",
+    ] {
+        let ir =
+            format!("define i1 @f(double %x) {{\n%r = fcmp {pred} double %x, 2.0\nret i1 %r\n}}");
+        let m = parser::parse(&ir).unwrap();
+        let unordered = pred.starts_with('u') || pred == "true";
+        let less = matches!(
+            pred,
+            "olt" | "ole" | "one" | "ord" | "ult" | "ule" | "une" | "true"
+        );
+        for (input, expected) in [(f64::NAN, unordered), (1.0, less)] {
+            assert_eq!(
+                interpreter::run(&m, "f", &[input.to_bits()], 100),
+                Ok(u64::from(expected)),
+                "{pred}"
+            );
+        }
+    }
+}
+
+#[test]
+fn fused_intrinsics_round_only_once() {
+    // (1 + epsilon) * (1 - epsilon) - 1 equals -epsilon^2. Rounding
+    // the product separately would lose the entire residual.
+    for (ty, suffix, a, b, c, result) in [
+        (
+            "float",
+            "f32",
+            0x3f80_0001,
+            0x3f7f_fffe,
+            0xbf80_0000,
+            0xa880_0000,
+        ),
+        (
+            "double",
+            "f64",
+            0x3ff0_0000_0000_0001,
+            0x3fef_ffff_ffff_fffe,
+            0xbff0_0000_0000_0000,
+            0xb970_0000_0000_0000,
+        ),
+    ] {
+        for intrinsic in ["fma", "fmuladd"] {
+            let ir = format!(
+                "define {ty} @f({ty} %a, {ty} %b, {ty} %c) {{\n %r = tail call {ty} @llvm.{intrinsic}.{suffix}({ty} %a, {ty} %b, {ty} %c)\n ret {ty} %r\n}}"
+            );
+            let module = parser::parse(&ir).unwrap();
+            assert_eq!(interpreter::run(&module, "f", &[a, b, c], 100), Ok(result));
+            assert!(codegen::generate(&module).is_ok());
+            assert!(parser::parse(&ir.replace(suffix, "f16")).is_err());
+            assert!(parser::parse(&ir.replace(&format!(", {ty} %c)\n"), ")\n")).is_err());
+            assert!(parser::parse(&ir.replace("tail call", "tail call fast")).is_err());
+        }
+    }
+}

@@ -131,6 +131,7 @@ enum Ty {
     Void,
     Ptr,
     Int(u32),
+    Float(u32),
 }
 
 impl Ty {
@@ -138,13 +139,21 @@ impl Ty {
         match self {
             Self::Void => 0,
             Self::Ptr => 64,
-            Self::Int(w) => w,
+            Self::Int(w) | Self::Float(w) => w,
         }
     }
     fn bytes(self) -> Parsed<usize> {
         match self {
-            Self::Int(1 | 8 | 16 | 32 | 64) | Self::Ptr => Ok(self.bits().div_ceil(8) as usize),
+            Self::Int(1 | 8 | 16 | 32 | 64) | Self::Float(_) | Self::Ptr => {
+                Ok(self.bits().div_ceil(8) as usize)
+            }
             _ => Err("unsupported memory layout".into()),
+        }
+    }
+    fn float_width(self) -> Parsed<u32> {
+        match self {
+            Self::Float(w) => Ok(w),
+            _ => Err("expected float or double".into()),
         }
     }
     fn integer(self) -> Parsed<u32> {
@@ -160,9 +169,11 @@ impl Cursor<'_> {
         let t = self.next()?;
         match t {
             "ptr" => Ok(Ty::Ptr),
+            "float" => Ok(Ty::Float(32)),
+            "double" => Ok(Ty::Float(64)),
             _ => match t.strip_prefix('i').and_then(|s| s.parse::<u32>().ok()) {
                 Some(w @ 1..=64) => Ok(Ty::Int(w)),
-                _ => Err("expected ptr or i1 through i64".into()),
+                _ => Err("expected ptr, i1 through i64, float or double".into()),
             },
         }
     }
@@ -310,6 +321,41 @@ fn collect<'a>(sig: Signature<'a>, lines: &[Source<'a>]) -> Parsed<Body<'a>> {
     })
 }
 
+// LLVM's hexadecimal float syntax encodes a widened binary64 value. Preserve
+// the sign and payload explicitly when narrowing a NaN to avoid quieting it.
+fn float_constant(text: &str, width: u32) -> Parsed<Val> {
+    let value = if let Some(hex) = text.strip_prefix("0x") {
+        if hex.len() != 16 {
+            return Err("expected 16 hexadecimal digits".into());
+        }
+        f64::from_bits(u64::from_str_radix(hex, 16).map_err(|_| "invalid floating literal")?)
+    } else {
+        let v = text
+            .parse::<f64>()
+            .map_err(|_| "expected floating literal")?;
+        if !v.is_finite() || !text.contains('.') {
+            return Err("unsupported floating literal".into());
+        }
+        v
+    };
+    let bits = value.to_bits();
+    if width == 64 {
+        return Ok(Val::Imm(bits));
+    }
+    if value.is_nan() {
+        if bits & ((1u64 << 29) - 1) != 0 {
+            return Err("NaN payload cannot fit float".into());
+        }
+        let sign = (bits >> 32) & 0x8000_0000;
+        return Ok(Val::Imm(sign | 0x7f80_0000 | ((bits >> 29) & 0x007f_ffff)));
+    }
+    let narrow = value as f32;
+    if f64::from(narrow).to_bits() != bits {
+        return Err("inexact float literal".into());
+    }
+    Ok(Val::Imm(u64::from(narrow.to_bits())))
+}
+
 struct Use {
     reg: usize,
     ty: Ty,
@@ -361,6 +407,7 @@ impl Decoder<'_, '_> {
         match (ty, s) {
             (Ty::Ptr, "null") | (Ty::Int(1), "false") => Ok(Val::Imm(0)),
             (Ty::Int(1), "true") => Ok(Val::Imm(1)),
+            (Ty::Float(width), _) => float_constant(s, width),
             (Ty::Int(w), _) => {
                 let v = s
                     .parse::<i128>()
@@ -492,6 +539,68 @@ impl Decoder<'_, '_> {
                 let y = self.value(&mut c, t)?;
                 Inst::Bin(self.define(dst, t)?, op.into(), t.integer()?, x, y)
             }
+            "fneg" => {
+                let (t, x) = self.typed(&mut c)?;
+                Inst::Unary(self.define(dst, t)?, op.into(), t.float_width()?, x)
+            }
+            "fadd" | "fsub" | "fmul" | "fdiv" | "frem" => {
+                let (t, x) = self.typed(&mut c)?;
+                c.expect(",")?;
+                let y = self.value(&mut c, t)?;
+                Inst::Bin(self.define(dst, t)?, op.into(), t.float_width()?, x, y)
+            }
+            "fcmp" => {
+                let pred = c.next()?;
+                if !matches!(
+                    pred,
+                    "false"
+                        | "oeq"
+                        | "ogt"
+                        | "oge"
+                        | "olt"
+                        | "ole"
+                        | "one"
+                        | "ord"
+                        | "ueq"
+                        | "ugt"
+                        | "uge"
+                        | "ult"
+                        | "ule"
+                        | "une"
+                        | "uno"
+                        | "true"
+                ) {
+                    return Err("unknown float comparison".into());
+                }
+                let (t, x) = self.typed(&mut c)?;
+                c.expect(",")?;
+                let y = self.value(&mut c, t)?;
+                Inst::Cmp(
+                    self.define(dst, Ty::Int(1))?,
+                    format!("f{pred}"),
+                    t.float_width()?,
+                    x,
+                    y,
+                )
+            }
+            "fptoui" | "fptosi" | "uitofp" | "sitofp" | "fptrunc" | "fpext" | "bitcast" => {
+                let (from, x) = self.typed(&mut c)?;
+                c.expect("to")?;
+                let to = c.ty()?;
+                let valid = match (op, from, to) {
+                    ("fptoui" | "fptosi", Ty::Float(_), Ty::Int(_))
+                    | ("uitofp" | "sitofp", Ty::Int(_), Ty::Float(_))
+                    | ("fptrunc", Ty::Float(64), Ty::Float(32))
+                    | ("fpext", Ty::Float(32), Ty::Float(64)) => true,
+                    ("bitcast", Ty::Int(a), Ty::Float(b))
+                    | ("bitcast", Ty::Float(a), Ty::Int(b)) => a == b,
+                    _ => false,
+                };
+                if !valid {
+                    return Err("invalid floating cast".into());
+                }
+                Inst::Cast(self.define(dst, to)?, op.into(), from.bits(), x, to.bits())
+            }
             "icmp" => {
                 c.take("samesign");
                 let pred = c.next()?;
@@ -504,6 +613,9 @@ impl Decoder<'_, '_> {
                 let (t, x) = self.typed(&mut c)?;
                 c.expect(",")?;
                 let y = self.value(&mut c, t)?;
+                if matches!(t, Ty::Float(_)) {
+                    return Err("icmp cannot compare floats".into());
+                }
                 if t == Ty::Ptr && (!matches!(pred, "eq" | "ne") || ![x, y].contains(&Val::Imm(0)))
                 {
                     return Err("only null pointer comparisons supported".into());
@@ -610,6 +722,33 @@ impl Decoder<'_, '_> {
                     return self.unary_call(&mut c, dst, "c_abs", ret);
                 }
                 if let Some(intrinsic) = name.strip_prefix("llvm.") {
+                    if let Some(("fma" | "fmuladd", suffix)) = intrinsic.split_once('.') {
+                        let width = ret.float_width()?;
+                        if !matches!((width, suffix), (32, "f32") | (64, "f64")) {
+                            return Err("invalid multiply-add precision".into());
+                        }
+                        c.expect("(")?;
+                        let mut args = [Val::Imm(0); 3];
+                        for (idx, v) in args.iter_mut().enumerate() {
+                            if idx > 0 {
+                                c.expect(",")?;
+                            }
+                            if c.ty()? != ret {
+                                return Err("multiply-add argument type mismatch".into());
+                            }
+                            c.attributes()?;
+                            *v = self.value(&mut c, ret)?;
+                        }
+                        c.expect(")")?;
+                        if c.0.trim_start().starts_with('#') {
+                            c.next()?;
+                        }
+                        c.end()?;
+                        // llvm.fmuladd permits fusion. Select it consistently, including
+                        // on hosts where native code would round the product separately.
+                        let [a, b, z] = args;
+                        return Ok(Inst::Fma(self.define(dst, ret)?, width, a, b, z));
+                    }
                     if matches!(intrinsic, "lifetime.start.p0" | "lifetime.end.p0") {
                         if dst.is_some() || ret != Ty::Void {
                             return Err("invalid lifetime marker".into());

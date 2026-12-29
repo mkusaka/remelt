@@ -16,6 +16,7 @@ fn order(f: &Function) -> Option<Vec<usize>> {
                 Inst::Br(t) => edges[b].push(*t),
                 Inst::Cond(_, a, c) => edges[b].extend([*a, *c]),
                 Inst::Nop
+                | Inst::Fma(..)
                 | Inst::Unary(..)
                 | Inst::Bin(..)
                 | Inst::Cmp(..)

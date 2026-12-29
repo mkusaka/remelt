@@ -269,3 +269,27 @@ large:
     );
     build_and_run(&s, "dag");
 }
+
+#[test]
+fn fused_multiply_add_preserves_the_low_product() {
+    let m = remelt::parser::parse(
+        "define float @fused(float %a, float %b, float %c) {
+ %r = call float @llvm.fma.f32(float %a, float %b, float %c)
+ ret float %r
+}
+declare float @llvm.fma.f32(float, float, float)",
+    )
+    .unwrap();
+    let eps = f32::EPSILON;
+    let args = [1.0 + eps, 1.0 - eps, -1.0].map(|v| u64::from(v.to_bits()));
+    let expected = u64::from((-eps * eps).to_bits());
+    assert_eq!(
+        remelt::interpreter::run(&m, "fused", &args, 2),
+        Ok(expected)
+    );
+    let mut s = generate(&m).unwrap();
+    s.push_str(&format!(
+        "fn main(){{assert_eq!(run(\"fused\",&{args:?},2),Ok({expected}));}}"
+    ));
+    build_and_run(&s, "fma");
+}

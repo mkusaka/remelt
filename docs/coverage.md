@@ -1,0 +1,125 @@
+# LLVM instruction coverage
+
+This inventory follows the [LLVM 19.1.7 instruction definitions](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/include/llvm/IR/Instruction.def).
+IDs 58 and 59 are internal pass placeholders, leaving 65 assembly opcodes.
+The table uses assembly spellings. `subset` means at least one covered form
+has an executable example. `reject` means the frontend rejects the opcode
+itself. The totals (41 and 24) measure syntax categories, not program coverage
+or proof of semantic equivalence.
+
+Run `cargo test --locked --test contract` with the selected frontend. The test
+reads the table below, checks unique IDs and mnemonics, and exercises each row.
+A change in status requires an accompanying fixture. Accepted cases check
+interpretation before and after optimization and source emission. Compilation
+and native differential testing are separate checks in `tests/clang.rs`.
+Rejected cases probe instruction dispatch, including fragments that require
+additional context to be valid standalone LLVM programs.
+
+| ID | Opcode | Status | Family |
+| ---: | --- | --- | --- |
+| 1 | `ret` | subset | term |
+| 2 | `br` | subset | term |
+| 3 | `switch` | subset | term |
+| 4 | `indirectbr` | reject | term |
+| 5 | `invoke` | reject | term |
+| 6 | `resume` | reject | term |
+| 7 | `unreachable` | reject | term |
+| 8 | `cleanupret` | reject | term |
+| 9 | `catchret` | reject | term |
+| 10 | `catchswitch` | reject | term |
+| 11 | `callbr` | reject | term |
+| 12 | `fneg` | subset | unary |
+| 13 | `add` | subset | binary |
+| 14 | `fadd` | subset | binary |
+| 15 | `sub` | subset | binary |
+| 16 | `fsub` | subset | binary |
+| 17 | `mul` | subset | binary |
+| 18 | `fmul` | subset | binary |
+| 19 | `udiv` | subset | binary |
+| 20 | `sdiv` | subset | binary |
+| 21 | `fdiv` | subset | binary |
+| 22 | `urem` | subset | binary |
+| 23 | `srem` | subset | binary |
+| 24 | `frem` | subset | binary |
+| 25 | `shl` | subset | binary |
+| 26 | `lshr` | subset | binary |
+| 27 | `ashr` | subset | binary |
+| 28 | `and` | subset | binary |
+| 29 | `or` | subset | binary |
+| 30 | `xor` | subset | binary |
+| 31 | `alloca` | subset | memory |
+| 32 | `load` | subset | memory |
+| 33 | `store` | subset | memory |
+| 34 | `getelementptr` | subset | memory |
+| 35 | `fence` | reject | memory |
+| 36 | `cmpxchg` | reject | memory |
+| 37 | `atomicrmw` | reject | memory |
+| 38 | `trunc` | subset | cast |
+| 39 | `zext` | subset | cast |
+| 40 | `sext` | subset | cast |
+| 41 | `fptoui` | subset | cast |
+| 42 | `fptosi` | subset | cast |
+| 43 | `uitofp` | subset | cast |
+| 44 | `sitofp` | subset | cast |
+| 45 | `fptrunc` | subset | cast |
+| 46 | `fpext` | subset | cast |
+| 47 | `ptrtoint` | reject | cast |
+| 48 | `inttoptr` | reject | cast |
+| 49 | `bitcast` | subset | cast |
+| 50 | `addrspacecast` | reject | cast |
+| 51 | `cleanuppad` | reject | funcletpad |
+| 52 | `catchpad` | reject | funcletpad |
+| 53 | `icmp` | subset | other |
+| 54 | `fcmp` | subset | other |
+| 55 | `phi` | subset | other |
+| 56 | `call` | subset | other |
+| 57 | `select` | subset | other |
+| 60 | `va_arg` | reject | other |
+| 61 | `extractelement` | reject | other |
+| 62 | `insertelement` | reject | other |
+| 63 | `shufflevector` | reject | other |
+| 64 | `extractvalue` | reject | other |
+| 65 | `insertvalue` | reject | other |
+| 66 | `landingpad` | reject | other |
+| 67 | `freeze` | reject | other |
+
+## Where the subset ends
+
+- Scalar integer registers cover i1 through i64. Binary arithmetic masks to
+  width. Signed and unsigned predicates use distinct comparisons. Integer
+  extension and truncation require a change of width in the right direction.
+  Vector forms are outside the contract.
+- Scalar float and double operate on raw 32-bit and 64-bit register bits.
+  Floating comparisons cover all 16 standard predicates. Bitcast supports
+  equal-width integer and floating pairs. Fast-math flags, constrained
+  floating intrinsics and non-default rounding modes are outside the subset.
+  Scalar `llvm.fma` and `llvm.fmuladd` count under `call` and always use
+  fused semantics. Native `llvm.fmuladd` lowering may instead use two roundings.
+  No guarantee is made about the payload of an arithmetic NaN.
+- The intended execution model is little-endian with 64-bit default pointers.
+  Explicit big-endian or 32-bit default pointer layouts fail validation.
+  Missing layouts use the model above. The target triple is informational.
+  There is no general target ABI or complete DataLayout implementation.
+- Stack slots hold scalar values or fixed one-dimensional arrays. Only
+  i1/i8/i16/i32/i64, float, double and opaque pointers have storage rules. Addressing uses
+  guest allocation IDs and bounded byte offsets. Pointer comparisons are
+  limited to null equality or inequality. General provenance, aliasing and
+  alignment promises are not verified. Atomic and volatile access is rejected.
+- Calls resolve by name after module linking, with exact argument and return
+  types for defined functions. Recognized intrinsic families and C absolute
+  value shims are listed in [the frontend contract](frontend.md). Declaration
+  lines do not authorize arbitrary native calls. Indirect calls, varargs and
+  exception handling have no execution model.
+- Control flow requires reachable blocks with explicit terminators and no
+  edge back to entry. The decoder checks dominance and incoming phi edges.
+  Switch lowering uses equality comparisons and branches. Fuel measures
+  lowered operations, so a switch need not cost one unit.
+- Execution assumes valid IR and satisfied semantic promises. Some attributes
+  and flags, including `nsw`, `nuw`, `exact` and `inbounds`, are consumed
+  without checking their preconditions. Explicit `poison` and `undef` operands
+  are rejected. There is no deferred poison tracking. For example an oversized
+  shift can trap immediately even if its result would never be selected.
+  Such executions are outside the equivalence claim.
+- Instruction diagnostics normally identify a line. Graph and module errors
+  can lack one. Runtime errors such as exhaustion and uninitialized reads are
+  distinct from translation errors. Successful parsing is not LLVM verification.

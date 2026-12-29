@@ -10,9 +10,20 @@ execution model needs. It is not a general replacement for the LLVM verifier.
 - Put each definition header, block label, instruction and closing brace on its
   own line. Use unquoted names and explicit argument identifiers. An unlabeled
   entry block takes the next unnamed slot after the numbered arguments.
-- Use opaque `ptr`, `void` results and scalar `i1` through `i64`. Storage supports
-  pointers and i1/i8/i16/i32/i64 elements. Single-dimensional stack arrays
+- Use opaque `ptr`, `void` results scalar `i1` through `i64`, `float` and `double`. Storage supports
+  pointers, float, double and i1/i8/i16/i32/i64 elements. Single-dimensional stack arrays
   support a zero base index and one variable element index.
+- Pass scalar float and double values as their unsigned bit patterns. Decimal
+  literals must be finite and include a decimal point. A float must narrow
+  exactly from the parsed binary64 value. Hexadecimal constants use LLVM's
+  16-digit binary64 notation, including widened binary32 constants. Narrowing
+  a NaN literal requires a representable payload. Scalar arithmetic, comparisons
+  and conversions use default floating behavior. Fast-math flags are rejected.
+  Scalar `llvm.fma` and `llvm.fmuladd` calls accept matching `f32` and `f64`
+  suffixes. Both use a single rounding. A native compiler can choose separate
+  rounding for `llvm.fmuladd` and produce a different low bit or a different
+  result after cancellation. Use `-ffp-contract=off` for a reference program
+  that requires separate multiply and add operations.
 - Supported operations cover integer arithmetic and shifts, bitwise operations,
   integer comparisons, null checks, integer extension and truncation, select,
   phi, alloca, load, store, GEP, direct calls, branches, switch and returns. The scalar

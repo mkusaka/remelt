@@ -1,0 +1,48 @@
+# Scalar floating-point semantics
+
+The runtime carries bit patterns in `u64` registers. Binary32 occupies the low
+32 bits and binary64 uses the entire register. Callers can pass
+`u64::from(x.to_bits())` for an `f32` and `x.to_bits()` for an `f64`.
+The return value uses the same representation. Virtual memory remains
+little-endian.
+
+## Operations
+
+- `fadd`, `fsub`, `fmul`, `fdiv` and `frem` use the declared precision.
+  The remainder uses a quotient truncated toward zero. Division by signed zero
+  follows floating-point arithmetic, including infinities and NaNs.
+- `llvm.fma` uses Rust's `mul_add` with one final rounding. For
+  `llvm.fmuladd`, which permits contraction, Remelt chooses the fused result.
+  A native target using separate multiply and add may differ. Ordinary
+  `fmul` followed by `fadd` retains separate rounding. The cancellation test
+  computes (1 + epsilon) times (1 - epsilon) minus one. The fused result is
+  negative epsilon squared, while separate operations give zero.
+- `fneg` flips exactly the sign bit. Same-width `bitcast` preserves every bit,
+  including signed zeros and NaN payloads.
+- All 16 `fcmp` predicates handle unordered comparisons explicitly. For example,
+  ordered inequality is false when either operand is NaN. Unordered inequality
+  is true in that case. Positive and negative zero compare equal.
+- `fpext` and `fptrunc` convert between binary32 and binary64. Integer
+  conversions to binary32 go directly to the destination precision, avoiding
+  double rounding through an intermediate binary64.
+- `fptosi` and `fptoui` truncate toward zero, then check the exact integer
+  interval using power-of-two endpoints. For example, -0.75 converts to
+  unsigned zero, while 256.0 cannot convert to an unsigned byte. NaNs,
+  infinities and out-of-range conversions trap. LLVM models invalid results
+  as poison, so an eager trap can reject programs where that value would
+  remain unobserved.
+
+## Scope and tests
+
+The model assumes ordinary host floating-point execution with default rounding
+and no flushing of subnormals. It does not model a dynamic floating-point
+environment, exception flags, constrained intrinsics, fast-math assumptions,
+vector lanes or extended precision. NaN arithmetic and precision-changing casts
+can change NaN sign or payload. Portable tests should compare NaN classes for
+arithmetic and reserve bitwise payload checks for `bitcast` and `fneg`.
+
+The runtime tests in `src/float_tests.rs` exercise both precisions, all comparison
+predicates with both NaN positions, signed zeros, extreme integer bounds and
+a 64-bit integer that would round differently through binary64. They exercise
+the runtime directly. End-to-end translation also depends on the frontend's
+supported syntax and target layout.
