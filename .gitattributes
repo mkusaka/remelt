@@ -1,0 +1,3 @@
+# Keep embedded Rust, IR, proof inputs and their review hashes stable.
+* text=auto eol=lf
+*.bc binary

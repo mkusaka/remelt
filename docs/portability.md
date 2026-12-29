@@ -29,3 +29,15 @@ performance on these platforms.
 The initial local Linux x86-64 run passed 29 tests. [All three native jobs](https://github.com/mkusaka/remelt/actions/runs/52483208383)
 passed on commit 4f90cd3. This result covers the selected suite and target
 combinations at that revision.
+
+## Embedded sources and line endings
+
+A Windows checkout exposed an LF-only search across the GEP attribute
+and function signature. The scalar emitter now locates the signature
+and checks the preceding attribute after trimming whitespace. The C
+library splitter accepts either line ending at closing braces. Git
+attributes keep embedded sources and hash inputs in LF form by default.
+A separate local copy with Rust, IR and documentation converted to CRLF
+passed 65 checks across the library, opcode contract, corpus, C library
+and optimization suites on Linux. The Windows job provides the independent
+platform check.

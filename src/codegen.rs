@@ -133,10 +133,14 @@ fn finish_pure(mut s: String, runtime: &str) -> Result<String, String> {
     let section = |start: &str| runtime.find(start).ok_or("missing runtime section");
     let machine = section("pub(crate) struct Machine")?;
     let mask = section("pub(crate) fn mask(")?;
-    let gep = section("#[inline]\npub(crate) fn gep(")?;
+    let gep = section("pub(crate) fn gep(")?;
+    let helpers = runtime[mask..gep]
+        .trim_end()
+        .strip_suffix("#[inline]")
+        .ok_or("missing GEP attribute")?;
     let bin = section("pub(crate) fn bin(")?;
     s.push_str(&runtime[..machine]);
-    s.push_str(&runtime[mask..gep]);
+    s.push_str(helpers);
     // Direct arithmetic lowering often needs only mask and signed. Keep the
     // complete checked arithmetic family when any fallback call was emitted.
     if ["bin(", "cmp(", "cast(", "unary(", "fma("]
@@ -676,6 +680,18 @@ pub fn run_with_buffer_at<const POS: usize>(name:&str,bytes:&mut [u8],args:&[u64
 #[cfg(test)]
 mod tests {
     use super::generate;
+
+    #[test]
+    fn scalar_runtime_accepts_both_checkout_line_endings() {
+        let lf = include_str!("runtime.rs").replace("\r\n", "\n");
+        let crlf = lf.replace('\n', "\r\n");
+        for prefix in ["", "fn calls_bin() {}"] {
+            let a = super::finish_pure(prefix.into(), &lf).unwrap();
+            let b = super::finish_pure(prefix.into(), &crlf).unwrap();
+            assert_eq!(a.replace("\r\n", "\n"), b.replace("\r\n", "\n"));
+            assert!(!a.trim_end().ends_with("#[inline]"));
+        }
+    }
     use crate::parser::parse;
 
     #[test]

@@ -41,8 +41,8 @@ fn link_libc(input: &str, bodies: &mut Vec<Body<'_>>) -> Parsed<()> {
     if needed.is_empty() {
         return Ok(());
     }
-    for source in include_str!("libc.ll").split_terminator("\n}\n") {
-        let mut lines = source.lines();
+    for source in include_str!("libc.ll").split_terminator("\n}") {
+        let mut lines = source.trim_start().lines();
         let Some(first) = lines.next().filter(|s| s.starts_with("define ")) else {
             continue;
         };
