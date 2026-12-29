@@ -18,12 +18,12 @@ registers and basic blocks. Treat generated source as a crate root.
 
 For general control flow the program counter is a tuple of function ID, block ID
 and continuation offset. Guest calls suspend the current frame and enter a new
-frame. A return frees allocations created since the callee's entry, restores the
+frame. A return frees the callee's stack allocations, restores the
 caller and resumes after the call. This keeps guest recursion off the native call
 stack. PHI operands are staged in a reusable buffer before registers are updated.
 The predecessor is preserved across call continuations.
 
-A small scalar-only module uses a direct match on its entry point and a fixed
+A small scalar-only module without globals uses a direct match on its entry point and a fixed
 array of registers. Successful execution needs no heap allocation, frame stack or
 block dispatcher. The current threshold is at most 128 functions with at most
 128 registers each. Every function must have a single block containing only
@@ -61,7 +61,11 @@ operands untouched. A fill initializes every byte it writes.
 
 ## Memory contract
 
-A virtual pointer packs a monotonically assigned 32-bit allocation ID and an
+The [guest heap](heap.md) survives individual returns. Read-only constants
+are installed once per invocation before entering the function. Their IDs
+occupy the upper half of the ID space. Every byte costs one unit of fuel.
+
+A virtual pointer packs a 32-bit allocation ID and an
 unsigned 32-bit byte offset. Removing an allocation never recycles its ID during
 the same run. Checked GEP arithmetic rejects offsets outside the representable
 range. Loads and stores also check the live allocation and byte range. Storage is

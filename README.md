@@ -81,6 +81,10 @@ Use `remelt verify INPUT --opt -- FUNCTION ARG` for one concrete differential ch
 - [musl year conversion and DAG timing](docs/compat.md)
 - [musl memcmp](docs/compat-extra.md)
 - [LLVM compiler-rt parity](docs/compat-compiler-rt.md)
+- [Guest heap and lifetime rules](docs/heap.md)
+- [zlib and LZ4 compatibility](docs/library-gaps.md)
+- [Extracted LZ4 sizing routines](docs/lz4.md)
+- [musl decimal parsing](docs/atoi.md)
 - [Security boundary](SECURITY.md)
 
 The MIT license covers Remelt. Review the license of each input program

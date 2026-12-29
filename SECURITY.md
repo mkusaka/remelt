@@ -23,7 +23,8 @@ other guest data. Do not mix secrets and untrusted code in one invocation.
 The public IR data types are for compiler development. Always use parser::parse
 before evaluation or emission. Manually constructed IR bypasses validation.
 
-Generated source retains exported names and constants from the input.
+Generated source retains exported names and constants from the input,
+including byte strings and entire read-only tables.
 Debug paths and raw module metadata are omitted. Review generated code and
 diagnostics before publishing. Never put secrets in fixtures or issue reports.
 Please report security concerns privately to the maintainer using a minimal,

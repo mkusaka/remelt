@@ -8,12 +8,12 @@ Run the linked checks on the candidate revision before releasing.
 | --- | --- | --- |
 | M0 | Ohm builds, mold, Clippy, nextest, SHA-pinned actions | Confirm the hosted run on the release revision |
 | M1 | LLVM assembly decoder and external bitcode adapter | Native bitcode reader and a tested version matrix |
-| M2 | SSA validation, block interpreter, concrete scalar freeze | Deferred poison and undef semantics |
+| M2 | SSA validation, block interpreter, scalar freeze and PHI poison tracking | General deferred poison and undef semantics |
 | M3 | Byte initialization, allocation IDs, lifetime and range checks | Complete target layouts, alias and provenance rules |
 | M4 | Standalone source and cargo package, native comparison | Expand semantic checks with each supported feature |
 | M5 | [Executable opcode inventory](coverage.md) | Unsupported categories and additional operand forms |
-| M6 | Module linking, checked slice I/O, selected intrinsics and abs shims | Dynamic allocation, globals, indirect calls and host interfaces |
-| M7 | [Three upstream C functions and a C++ template](final-regression.md) | Full upstream library test suites |
+| M6 | Linking, slice I/O, read-only arrays, [heap](heap.md), intrinsics and abs shims | Mutable globals, indirect calls and host interfaces |
+| M7 | [Scalar and buffer checks](final-regression.md), [zlib Adler](library-gaps.md) and [musl atoi](atoi.md) | Full upstream library test suites |
 | M8 | [Property, fuzz, mutation and coverage evidence](ci.md) | Branch and full mutation scores, longer fuzz campaigns |
 | M9 | [Scoped Kani and Verus checks](proofs.json) | General rewrite and translation proofs |
 | M10 | [Explicit trust boundary and budgets](../SECURITY.md) | Independent isolation review, full process budgets and sandbox mode |
