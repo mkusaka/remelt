@@ -14,12 +14,6 @@ access to an array owned by the caller. No function accepts a host address.
 Names appear as escaped Rust string literals, and only numeric indices identify
 registers and basic blocks. Treat generated source as a crate root.
 
-The general backend also exports `run_with_buffer(name, bytes, args, fuel)`.
-It copies one mutable byte slice into guest memory and prepends its virtual
-pointer to the supplied arguments. Copy-in and copy-out each cost one unit of
-fuel per byte. The caller sees changes only after successful execution and
-validation that all returned bytes are initialized.
-
 ## Execution choices
 
 For general control flow the program counter is a tuple of function ID, block ID
@@ -41,7 +35,15 @@ Mixing in any other function selects the general backend for the whole module.
 These thresholds bound the size of local arrays. Their performance on large
 functions has not been established.
 
-Both strategies charge a block's instruction count on entry, including PHIs and
+Inside a mixed module the general backend specializes scalar entry points
+with 2 to 64 acyclic blocks, at most 128 registers and no calls or memory
+operations. A topological pass orders blocks independently of source layout.
+Each edge stages all incoming PHI values before assigning them. A block guard
+and a checked fuel subtraction replace repeated dispatcher visits. Cycles
+fall back to the general dispatcher. The buffer API and internal calls retain
+the general path. See the [measurement](compat.md).
+
+All strategies charge a block's instruction count on entry, including PHIs and
 the terminator. A continuation does not charge again. Bulk copies and fills also
 consume one unit per byte before they access memory. Fuel bounds guest instruction
 counts, with no guarantee on wall time or the cost of individual instructions.
@@ -67,7 +69,7 @@ general LLVM provenance guarantee. Alignment metadata does not introduce host
 pointer operations.
 
 The default limits are 16 MiB of live guest payload, 65,536 live allocations,
-65,536 registers per function, 64 active frames and 32 MiB of generated source.
+16,384 registers per function in the frontend, 64 active frames and 32 MiB of generated source.
 The source size check rejects oversized output, but does not bound peak compiler
 RSS. Guest bytes exclude metadata, initialization flags, registers, temporary
 buffers and the host allocator. Use independent process limits for compilation

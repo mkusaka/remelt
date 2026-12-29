@@ -27,9 +27,16 @@ jobs:
       - name: Install native tools and stable Rust
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y mold clang llvm
+          sudo apt-get install -y mold clang-19 llvm-19
+          dirname "$(readlink -f "$(command -v llvm-link-19)")" >> "$GITHUB_PATH"
           rustup toolchain install stable --profile minimal --component clippy,rustfmt
           rustup default stable
+      - name: Check LLVM tools
+        run: |
+          clang --version
+          llvm-link --version
+          llvm-as --version
+          llvm-dis --version
       - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-nextest
@@ -39,3 +46,5 @@ jobs:
       - run: cargo nextest run --locked --all-targets
       - run: cargo test --locked --doc
       - run: cargo build --locked --release
+      - name: Check deterministic runtime mutations
+        run: python3 scripts/mutation.py

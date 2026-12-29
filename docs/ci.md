@@ -9,8 +9,9 @@ tools and the separate fuzz workspace use third-party packages.
 
 | Check | Trigger | Evidence |
 | --- | --- | --- |
-| CI | Main, pull requests and manual runs | Stable Rust formatting, Clippy, nextest, doctests and release build |
+| CI | Main, pull requests and manual runs | Stable Rust formatting, Clippy, nextest, doctests, release build and deterministic runtime mutations |
 | Extended verification | Main on runtime, harness, fuzz or extended workflow changes, Mondays at 03:17 UTC, and manual runs | Four independently reported jobs |
+| Upstream compatibility | Scheduled and manual runs only | Two musl differential scripts and a compiler-rt parity check using Clang 19 and mold |
 | Kani | Extended | Mask, signed interpretation, byte extension, wrapping arithmetic and four-byte pointer offsets in the actual runtime |
 | Verus | Extended | The extracted address packing expression preserves both the allocation ID and the offset |
 | libFuzzer | Extended | Five minutes of UTF-8 parser and code generator inputs, seeded with a loop and a memory round trip |
@@ -49,3 +50,30 @@ credential persistence. Run `pinact run -u` after editing workflow dependencies,
 review the updated action SHAs and run `pinact run --fix=false --no-api`.
 The offline check validates SHA syntax only. The initial pins used pinact
 5.0.2. Verus is separately pinned by release and archive SHA-256.
+
+## Local coverage-guided smoke run
+
+An isolated development snapshot of the parser and generator completed
+100,000 input executions with seed 174 and 1,000,000 more with seed 175
+and the accumulated corpus. No crash or timeout was reported. The second
+run reached 973 coverage counters. This number depends on instrumentation
+and is not a source-coverage percentage. The checks used Ohm 1.100.0-18,
+mold and libfuzzer-sys 0.4.13 on x86-64 Linux. They exercise the parser
+and source generator, without compiling or executing generated code.
+
+With Ohm selected as in the README, run the following in a temporary
+checkout. Keep generated corpus entries outside the checked-in seeds.
+
+```sh
+export RUSTFLAGS="-C link-arg=-fuse-ld=mold --cfg fuzzing -Cpasses=sancov-module \
+-Cllvm-args=-sanitizer-coverage-level=4 -Cllvm-args=-sanitizer-coverage-inline-8bit-counters \
+-Cllvm-args=-sanitizer-coverage-pc-table -Cllvm-args=-sanitizer-coverage-trace-compares \
+-Cdebug-assertions -Cpanic=abort"
+export CARGO_TARGET_DIR="$PWD/fuzz/target"
+cargo build --release --target x86_64-unknown-linux-gnu --manifest-path fuzz/Cargo.toml
+mkdir -p fuzz/corpus/parse
+cp fuzz/seeds/*.ll fuzz/corpus/parse/
+driver="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/parse"
+"$driver" fuzz/corpus/parse -seed=174 -runs=100000 -max_len=16384 -timeout=10
+"$driver" fuzz/corpus/parse -seed=175 -runs=1000000 -max_len=16384 -timeout=10
+```

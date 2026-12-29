@@ -13,7 +13,7 @@ before selecting a workload. It has no general C ABI or sandbox guarantee.
 Use [Ohm](https://github.com/astral-experiments/ohm-rust) for local development.
 Select the installed Ohm toolchain and check that both version strings show
 Ohm. CI uses official Rust. On Linux install mold, Clang and LLVM including
-llvm-as and llvm-dis. The following commands use Ohm's Cargo frontend.
+llvm-as, llvm-link and llvm-dis. The following commands use Ohm's Cargo frontend.
 
 ```sh
 rustc -V
@@ -57,7 +57,9 @@ cargo run --locked -- run twice.ll -- twice 21
 - `remelt [emit] INPUT [--opt] [-o FILE]` writes a Rust crate root. Choose
   a fresh output path or omit it for stdout. The CLI refuses to overwrite files.
 - A `.bc` extension selects the external llvm-dis adapter. Use a compatible
-  LLVM version and trusted bitcode. Text input needs no subprocess.
+  LLVM version and trusted bitcode. A single text input needs no subprocess.
+- Repeat `--link other.ll` to resolve symbols with llvm-link before parsing.
+  Linked inputs share the input byte budget. Use trusted modules only.
 
 ## Design and evidence
 
@@ -65,7 +67,9 @@ cargo run --locked -- run twice.ll -- twice 21
 - [Frontend and compatibility limits](docs/frontend.md)
 - [Memory, lowering and a scalar benchmark](docs/backend.md)
 - [Checks and proof scope](docs/ci.md)
-- [musl compatibility experiment](docs/compat.md)
+- [musl year conversion and DAG timing](docs/compat.md)
+- [musl memcmp](docs/compat-extra.md)
+- [LLVM compiler-rt parity](docs/compat-compiler-rt.md)
 - [Security boundary](SECURITY.md)
 
 The MIT license covers Remelt. Review the license of each input program

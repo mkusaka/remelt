@@ -1,7 +1,7 @@
 # Security boundary
 
 Use trusted programs in an isolated build environment. This experimental
-translator does not provide process isolation. Treat the compiler, llvm-dis,
+translator does not provide process isolation. Treat the compiler, llvm-dis, llvm-link,
 rustc and resulting executables as separate processes requiring their own
 resource and permission limits. Do not compile untrusted submissions on a
 machine with credentials or privileged filesystem access. Use a trusted PATH.

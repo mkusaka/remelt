@@ -67,3 +67,27 @@ jobs:
         run: |
           cargo install --locked cargo-mutants
           cargo mutants --file src/runtime.rs --timeout 90
+
+  compatibility:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RUSTFLAGS: -C link-arg=-fuse-ld=mold
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install native tools and stable Rust
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y mold clang-19
+          dirname "$(readlink -f "$(command -v clang-19)")" >> "$GITHUB_PATH"
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Compare year conversion with native musl
+        run: bash scripts/compat.sh
+      - name: Compare memcmp results with native musl
+        run: bash scripts/compat-extra.sh
+      - name: Compare compiler-rt parity with bit counts
+        run: bash scripts/compat-compiler-rt.sh
