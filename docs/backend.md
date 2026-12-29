@@ -103,11 +103,11 @@ in one block, depth exhaustion, fuel exhaustion, signed comparisons and 65,536
 inputs to a scalar arithmetic kernel. The interpreter and generated code share
 arithmetic and memory helpers, so agreement alone cannot validate those helpers.
 
-The ignored `affine_benchmark` compiles two optimized generated libraries. An
+The ignored `affine_benchmark` compiles two optimized standalone executables. An
 unused second function forces the general backend for the same arithmetic
 kernel. Each variant uses the median of seven runs of one million calls, checks
 the result sum and hides the function name and input from constant propagation.
-With Ohm 1.100.0-18 and mold on Linux x86-64, one local run measured 1.49 ns per
+With Ohm 1.100.0-18 and mold on Linux x86-64, an early run measured 1.49 ns per
 scalar call and 3.71 ns per general call. This includes name dispatch. The tiny
 kernel and different module composition limit the comparison. No speed claim
 against Clang or a real library follows from this experiment.
@@ -116,7 +116,7 @@ To repeat with the local Ohm toolchain selected on PATH, run its Cargo frontend
 as follows.
 
 ```sh
-cargo test --test generated -- --ignored --nocapture
+cargo test --locked --offline --release --test generated affine_benchmark -- --ignored --exact --nocapture
 ```
 
 ## Buffer interface
@@ -175,8 +175,10 @@ wrapping Rust. Both probe functions disable their own inlining so the
 compiler emits each body. Inlining of their callees is still allowed.
 The local Ohm 1.100.0-18 optimized build emitted the same three instructions
 in both cases, LEA, ADD and RET. No calls remained. The generated source
-was 1,278 bytes after adding the fixed entry, compared with 1,152 bytes
-in the [earlier size experiment](recheck.md). This comparison uses a
+initially measured 1,278 bytes after adding the fixed entry, compared with 1,152 bytes
+in the [earlier size experiment](recheck.md). The [e85560d check](candidate-e85560d.md)
+measured 1,299 bytes with the debug translator and optimized consumer.
+This comparison uses a
 constant sufficient budget and one specific function. It does not establish
 zero overhead for variable budgets, guest memory or dynamic dispatch.
 

@@ -65,6 +65,10 @@ Use `remelt verify INPUT --opt -- FUNCTION ARG` for one concrete differential ch
 
 ## Design and evidence
 
+- [Candidate e85560d and signed artifact verification](docs/candidate-e85560d.md)
+- [Source and branch coverage](docs/candidate-coverage.md)
+- [Large-module compiler cost](docs/lz4-compile.md)
+
 - [Whole-module scalar and vectorized LZ4](docs/lz4-roundtrip.md)
 - [Clang optimization level matrix](docs/optimization-levels.md)
 - [Upstream jsmn parser suite](docs/jsmn.md)

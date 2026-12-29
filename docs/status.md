@@ -1,27 +1,28 @@
 # Release assessment
 
-The current build is for evaluation. No v1.0 tag, registry publication or
+The signed 0.1.0 candidate passed the scoped M15 checks. No v1.0 tag, registry publication or
 sandbox guarantee is implied. Gate numbers refer to [the roadmap](roadmap.md).
 Run the linked checks on the candidate revision before releasing.
+See the [e85560d review](candidate-e85560d.md) for scoped results.
 
-| Gate | Available evidence | Remaining work |
+| Gate | Available evidence | Scope and follow-up |
 | --- | --- | --- |
-| M0 | Ohm builds, mold, Clippy, nextest, SHA-pinned actions | Confirm the hosted run on the release revision |
-| M1 | Assembly decoder, external bitcode adapter, [12 local tests on LLVM 19](llvm-versions.md) | Repeat the hosted LLVM 18–20 tests on the candidate |
+| M0 | Ohm builds, mold, Clippy, nextest, SHA-pinned actions | [Hosted CI passed on e85560d](https://github.com/mkusaka/remelt/actions/runs/52490690213) |
+| M1 | Assembly decoder, external bitcode adapter, [12 local tests on LLVM 19](llvm-versions.md) | LLVM 18–20 passed. [Signed CLI link comparison](linked-candidate.md) |
 | M2 | SSA validation, freeze, PHI, select, shift poison tracking and [undef refinements](frontend.md) | Only the documented poison and undef forms have defined lowering |
 | M3 | Initialization and range checks, allocation IDs, [Clang layout oracle](../tests/layout_properties.rs) | Complete target layouts, alias and provenance rules |
 | M4 | [Standalone source and dependency-free crate](cli.md), native comparison | Expand semantic checks with each supported feature |
 | M5 | [LLVM 19 opcode tests](coverage.md) cover 53 subsets and 12 rejections | 12 unsupported categories explicitly rejected. Extend with paired fixtures |
 | M6 | Local callbacks, linking, slice I/O, private and internal globals, [heap](heap.md), intrinsics and abs shims | External state, varargs and host interfaces |
 | M7 | [jsmn suite](jsmn.md), [scalar and buffer checks](final-regression.md), [zlib Adler](library-gaps.md), [musl atoi](atoi.md) and [LZ4 round trips](lz4-roundtrip.md) and [stack VM](compat-stack-vm.md), [Lua VM shifts](compat-vm.md) | See [six optimization levels](optimization-levels.md). No whole-library guarantee |
-| M8 | [Property, fuzz, mutation and coverage evidence](ci.md) | 330 viable runtime mutants caught at 0b89316. Branch coverage unmeasured |
+| M8 | [Property, fuzz, mutation and coverage evidence](ci.md) | [Local line and branch measurement](candidate-coverage.md) has incomplete match-arm coverage |
 | M9 | [Scoped Kani and Verus checks](proofs.json) | General rewrite and translation proofs |
 | M10 | [Explicit trust boundary, Docker interpreter runner and budgets](../SECURITY.md) | Trusted programs only. Isolation review and full compiler process budgets remain open |
 | M11 | Unsigned range simplification, constant folding, [two-slot promotion](promotion-proof.md) | The [Verus model](promotion-proof.md) assumes nonescaping slots. General aliases remain excluded |
 | M12 | [Fixed-arity entry points](../tests/generated.rs) for scalar, acyclic and bounded-size loop fast paths | [Measured call overhead](entry-inlining.md). No native SIMD guarantee |
 | M13 | [Translation and compiler costs](performance.md), [performance recheck](recheck.md) | [Verified source reuse](build-reuse.md) and [stack VM profile](stack-vm-performance.md) cover one build pattern |
-| M14 | [Platform](portability.md) and [LLVM drift](drift.md) workflows | Recheck all three passing native targets on the candidate |
-| M15 | [Linux two-build check](../scripts/release-check.sh) compares CLI binaries and tar archives and emits SHA-256 checksums | Verify [signed provenance](release.md), [external consumption](consumer-check.md) and all checks on one SHA under the [compatibility policy](compatibility.md) |
+| M14 | [Platform](portability.md) and [LLVM drift](drift.md) workflows | Windows x64, Linux ARM64 and macOS ARM64 passed on e85560d |
+| M15 | [Linux two-build check](../scripts/release-check.sh) compares CLI binaries and tar archives and emits SHA-256 checksums | Passed [signed provenance](release.md), [external consumption](consumer-check.md) and all 15 jobs on one SHA under the [compatibility policy](compatibility.md) |
 
 ## Local validation snapshot
 
