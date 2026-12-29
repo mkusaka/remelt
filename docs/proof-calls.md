@@ -96,8 +96,15 @@ For the two-instruction block containing the call and a return, this takes
 four units starting at depth 62 and 128 units from entry. The result
 covers every u64 fuel value.
 
-This models the block charge and the extracted depth guard. A separate
-experimental Kani run on the entire recursive interpreter was interrupted
-under local resource pressure before producing a verdict. It is not a
-verified harness. The compiled regression for depth and target ordering
-and the Verus proof have different scopes.
+The [Kani replay](../scripts/prove-interpreter.sh) appends a private
+harness to an unchanged copy of the interpreter. It executes the actual
+evaluator with the two-instruction self-call at depth 62 for arbitrary
+u64 fuel. It checks the exact error returned on either side of the
+four-unit threshold with unwinding assertions enabled. It does not
+check every recursive program or execute all 64 frames.
+
+A local run was interrupted under memory pressure. A second run with
+path exploration and an explicit virtual memory cap of 1,900,000 KiB
+exhausted that local budget. CI runs the ordinary solver without this
+cap and reports peak resident memory. Only a successful verification
+job on the corresponding commit is evidence for this harness.

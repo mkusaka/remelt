@@ -75,6 +75,8 @@ jobs:
           for suite in generated shift promotion vector commit buffer; do
             bash "scripts/prove-$suite.sh" 2>&1 | tee -a "$RUNNER_TEMP/kani-results"
           done
+          cat /sys/fs/cgroup/memory.max || true
+          /usr/bin/time -f "Peak memory %M KiB" bash scripts/prove-interpreter.sh 2>&1 | tee -a "$RUNNER_TEMP/kani-results"
           python3 scripts/check-proof-results.py kani "$RUNNER_TEMP/kani-results"
       - name: Exercise parser and code generator
         if: matrix.check == 'fuzz'

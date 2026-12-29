@@ -170,6 +170,18 @@
     {
       "tool": "Kani 0.69.0",
       "kind": "bounded_model_check",
+      "source": "scripts/prove-interpreter.sh",
+      "properties": [
+        {
+          "name": "recursive_call_boundary",
+          "scope": "Unmodified eval on one self-call at depth 62. Arbitrary u64 budget. Fuel trap below four units, depth trap otherwise.",
+          "unwind": 10
+        }
+      ]
+    },
+    {
+      "tool": "Kani 0.69.0",
+      "kind": "bounded_model_check",
       "source": "scripts/prove-promotion.sh",
       "properties": [
         {
@@ -542,6 +554,7 @@
     "scripts/prove-buffer.sh": "60ef6e913ffe2575ea1b2f1fda5a19781fbf18abf58779bd18fde55ebbaf6513",
     "scripts/prove-commit.sh": "cde496dd28bfcab7d081d6fc91789e7d973f331776d3de5a059247617aff4b32",
     "scripts/prove-generated.sh": "e5978521576689b15feac291260051fe1aab21228b99de5a656e3479119a4575",
+    "scripts/prove-interpreter.sh": "00b4f4d1b1aa1b57cd4acbfa58ffec083f84561c25b166be4fdb91e62ba78a01",
     "scripts/prove-models.sh": "6124e285cab5a60c6dc7a8e13f34cc0dec6ac4152870cf1a093a10cae10b7dc9",
     "scripts/prove-promotion.sh": "1b3c2d78e4fb5bb84cf3347b37b51bf6ee2189ae46685a90cf60d7f85f92435a",
     "scripts/prove-shift.sh": "5072fbe10806a33022bbb556f12c072c0a1f549625eab2423af8b5b98f5c4e3e",
