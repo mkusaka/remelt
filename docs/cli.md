@@ -1,7 +1,7 @@
 # Command line
 
 Run these examples from the repository root with `remelt` on PATH.
-Place the command before the input and flags after it. Use `--help` for usage.
+Place the command before the input and flags after it. Use `--help` for usage and `--version` for the package version.
 
 ```sh
 remelt check examples/triangular.ll
@@ -33,6 +33,9 @@ Verify a generated crate offline with
 uses the Ohm frontend on PATH. A consumer can depend on the directory as a
 path dependency named `remelt_generated` and call
 `remelt_generated::run("triangular", &[10], 1000)`, which returns `Ok(55)`.
+For small scalar functions, see [fixed-arity entries](backend.md#fixed-arity-rust-calls)
+to avoid dynamic name lookup. The [external consumer test](../tests/entries.rs)
+compiles emitted libraries and links an independent Rust executable.
 See [the frontend contract](frontend.md) for input limits and semantics.
 
 ## Concrete verification

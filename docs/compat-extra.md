@@ -41,3 +41,12 @@ outside the timer. Scheduling and run order affect these values. They show
 test cost only. No speedup or native throughput ratio follows from this run.
 The experiment covers an individual musl routine and this wrapper, with no
 claim of general libc, ABI or cross-platform compatibility.
+
+## 2026-12-29 regression check
+
+After the fixed-arity entry changes, the digest-verified fixture passed all
+69,761 cases in each of the 12 configurations above with Clang 19.1.7,
+Ohm 1.100.0-18 and mold 2.37.1. All 837,132 calls matched native results
+and preserved the buffer. This checks the existing `run_with_buffer` API.
+In both modes, generated source measured 22,454 bytes at -O0, 22,446 at
+-O1 through -O3 and -Os, and 21,376 at -Oz.

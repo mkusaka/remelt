@@ -1,4 +1,9 @@
-# Regression checks after scalar floating-point support
+# Upstream regression evidence
+
+This table combines separate development runs. It is not a certification
+of one revision. Use the scheduled or manual compatibility job in
+[extended verification](../.github/workflows/verification.yml) to run the
+whole matrix on one checkout.
 
 These checks re-exercise integer operations, branch lowering, guest memory and
 the generated API after changes to the shared runtime and code generator. The
@@ -17,12 +22,21 @@ execution under all 12 configurations.
 | [compat-compiler-rt.sh](../scripts/compat-compiler-rt.sh) | compiler-rt `__paritysi2` | Bit count modulo two | 2,359,296 |
 | [compat-extra.sh](../scripts/compat-extra.sh) | musl `memcmp` | Native return value and unchanged bytes | 837,132 |
 | [compat.sh](../scripts/compat.sh) | musl `__year_to_secs` | Native year conversion with both pointer modes | 240,012 pairs |
+| [compat-atoi.sh](../scripts/compat-atoi.sh) | musl `atoi` | Native decimal conversion and independent integer oracle | 786,528 |
+| [compat-zlib.sh](../scripts/compat-zlib.sh) | zlib Adler-32 | Native and independent modular sums | 132 |
+| [compat-lz4.sh](../scripts/compat-lz4.sh) | Two extracted LZ4 sizing functions | Whole native library | 1,684,296 |
 
 For offline reproduction, set `BUILTINS_DIR`, `MUSL_MEMCMP_SOURCE` and
 `MUSL_SOURCE` as described in the [compiler-rt](compat-compiler-rt.md),
 [byte comparison](compat-extra.md) and [calendar](compat.md) experiments.
 The calendar harness tests both a null pointer and an output pointer for each
 year. The byte comparison harness passes two ranges inside one guest buffer.
+
+For the remaining rows set `MUSL_ATOI_DIR`, `ZLIB_DIR` and `LZ4_DIR` to
+the input directories described in [decimal parsing](atoi.md),
+[Adler-32](library-gaps.md) and [LZ4 extraction](lz4.md). LZ4 results
+cover only the two extracted functions. None of the checks demonstrate
+a complete library translation or an end-to-end compression round trip.
 
 ## C++ scope
 
