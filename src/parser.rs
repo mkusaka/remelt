@@ -164,6 +164,55 @@ impl Ty {
     }
 }
 
+#[derive(Clone)]
+struct Storage {
+    size: usize,
+    element: Option<usize>,
+    offsets: Vec<usize>,
+}
+
+// Only natural scalar layouts are admitted. Compute these permissions once
+// per module rather than rescanning the layout string for every instruction.
+#[derive(Clone, Copy)]
+struct StructLayout {
+    natural: bool,
+    i64_natural: bool,
+}
+
+impl StructLayout {
+    fn from_layout(layout: &str) -> Self {
+        let mut natural = true;
+        let mut i64_natural = false;
+        for field in layout.split('-') {
+            let mut parts = field.split(':');
+            let key = parts.next().unwrap_or_default();
+            let first = parts.next().unwrap_or_default();
+            natural &= match key {
+                "a" => matches!(first, "0" | "8"),
+                "p" | "p0" => {
+                    first == "64"
+                        && parts.next() == Some("64")
+                        && parts.nth(1).is_none_or(|index| index == "64")
+                }
+                "i1" | "i8" => first == "8",
+                "i16" => first == "16",
+                "i32" | "f32" => first == "32",
+                "i64" => {
+                    i64_natural = first == "64";
+                    i64_natural
+                }
+                "f64" => first == "64",
+                _ if key.starts_with('A') => key == "A0",
+                _ => true,
+            }
+        }
+        Self {
+            natural,
+            i64_natural,
+        }
+    }
+}
+
 impl Cursor<'_> {
     fn ty(&mut self) -> Parsed<Ty> {
         let t = self.next()?;
@@ -178,7 +227,55 @@ impl Cursor<'_> {
         }
     }
 
-    fn storage(&mut self) -> Parsed<(usize, Option<usize>)> {
+    fn resolve_storage<'s>(
+        &mut self,
+        layout: StructLayout,
+        types: &'s BTreeMap<&str, Storage>,
+    ) -> Parsed<std::borrow::Cow<'s, Storage>> {
+        use std::borrow::Cow;
+        if self.0.trim_start().starts_with('%') {
+            let name = self.name('%')?;
+            return types
+                .get(name)
+                .map(Cow::Borrowed)
+                .ok_or_else(|| "unknown named struct".into());
+        }
+        self.storage(layout).map(Cow::Owned)
+    }
+
+    fn storage(&mut self, layout: StructLayout) -> Parsed<Storage> {
+        if self.take("{") {
+            if !layout.natural {
+                return Err("unsupported struct data layout".into());
+            }
+            let mut offsets = Vec::new();
+            let mut size = 0usize;
+            let mut align = 1;
+            loop {
+                // At most 256 fields of at most 8 bytes, including alignment padding.
+                if offsets.len() >= 256 {
+                    return Err("too many struct fields".into());
+                }
+                let ty = self.ty()?;
+                if ty == Ty::Int(64) && !layout.i64_natural {
+                    return Err("struct requires explicit i64:64 alignment in data layout".into());
+                }
+                let bytes = ty.bytes()?;
+                let offset = size.next_multiple_of(bytes);
+                align = align.max(bytes);
+                offsets.push(offset);
+                size = offset + bytes;
+                if self.take("}") {
+                    break;
+                }
+                self.expect(",")?;
+            }
+            return Ok(Storage {
+                size: size.next_multiple_of(align),
+                element: None,
+                offsets,
+            });
+        }
         if self.take("[") {
             let count = self
                 .next()?
@@ -191,9 +288,17 @@ impl Cursor<'_> {
                 .checked_mul(elem)
                 .filter(|n| *n <= 16 * 1024 * 1024)
                 .ok_or("array too large")?;
-            Ok((size, Some(elem)))
+            Ok(Storage {
+                size,
+                element: Some(elem),
+                offsets: Vec::new(),
+            })
         } else {
-            Ok((self.ty()?.bytes()?, None))
+            Ok(Storage {
+                size: self.ty()?.bytes()?,
+                element: None,
+                offsets: Vec::new(),
+            })
         }
     }
 
@@ -365,6 +470,8 @@ struct Use {
 }
 
 struct Decoder<'a, 'b> {
+    types: &'b BTreeMap<&'a str, Storage>,
+    layout: StructLayout,
     body: &'b Body<'a>,
     signatures: &'b BTreeMap<&'a str, (usize, &'b Signature<'a>)>,
     defs: Vec<Option<(Ty, usize, usize)>>,
@@ -539,7 +646,7 @@ impl Decoder<'_, '_> {
                 } else {
                     self.value(&mut c, ty)?
                 };
-                Inst::Select(self.define(dst, ty)?, Val::Imm(1), v, v)
+                Inst::Freeze(self.define(dst, ty)?, v)
             }
             "add" | "sub" | "mul" | "sdiv" | "udiv" | "srem" | "urem" | "and" | "or" | "xor"
             | "shl" | "ashr" | "lshr" => {
@@ -664,7 +771,11 @@ impl Decoder<'_, '_> {
                 let mut pairs = Vec::new();
                 loop {
                     c.expect("[")?;
-                    let v = self.value(&mut c, t)?;
+                    let v = if c.take("poison") {
+                        Val::Poison
+                    } else {
+                        self.value(&mut c, t)?
+                    };
                     c.expect(",")?;
                     let pred = self.label(&mut c)?;
                     if matches!(v, Val::Reg(_)) {
@@ -681,7 +792,7 @@ impl Decoder<'_, '_> {
                 Inst::Phi(self.define(dst, t)?, pairs)
             }
             "alloca" => {
-                let (bytes, _) = c.storage()?;
+                let bytes = c.resolve_storage(self.layout, self.types)?.size;
                 c.memory_suffix()?;
                 Inst::Alloca(self.define(dst, Ty::Ptr)?, bytes)
             }
@@ -705,7 +816,8 @@ impl Decoder<'_, '_> {
                 while matches!(c.peek(), Some("inbounds" | "nuw" | "nusw")) {
                     c.next()?;
                 }
-                let (mut stride, elem) = c.storage()?;
+                let storage = c.resolve_storage(self.layout, self.types)?;
+                let mut stride = storage.size;
                 c.expect(",")?;
                 let p = self.pointer(&mut c)?;
                 c.expect(",")?;
@@ -713,10 +825,28 @@ impl Decoder<'_, '_> {
                 if c.take(",") {
                     t.integer()?;
                     if i != Val::Imm(0) {
-                        return Err("expected zero array base index".into());
+                        return Err(if storage.element.is_some() {
+                            "expected zero array base index"
+                        } else {
+                            "expected zero aggregate base index"
+                        }
+                        .into());
                     }
-                    stride = elem.ok_or("expected array")?;
-                    (t, i) = self.typed(&mut c)?;
+                    if let Some(elem) = storage.element {
+                        stride = elem;
+                        (t, i) = self.typed(&mut c)?;
+                    } else {
+                        let (Ty::Int(32), Val::Imm(field)) = self.typed(&mut c)? else {
+                            return Err("expected constant i32 struct field".into());
+                        };
+                        let offset = storage
+                            .offsets
+                            .get(field as usize)
+                            .ok_or("invalid struct field")?;
+                        stride = 1;
+                        t = Ty::Int(64);
+                        i = Val::Imm(*offset as u64);
+                    }
                 }
                 Inst::Gep(self.define(dst, Ty::Ptr)?, p, stride, t.integer()?, i)
             }
@@ -1092,11 +1222,12 @@ impl Decoder<'_, '_> {
             }
         }
         let sig = &self.body.sig;
+        let regs = lower_switches(&mut blocks, self.body.registers.len(), switches)?;
         Ok(Function {
             name: sig.name.into(),
             args: sig.args.iter().map(|a| a.1.bits()).collect(),
             ret: sig.ret.bits(),
-            regs: lower_switches(&mut blocks, self.body.registers.len(), switches)?,
+            regs: crate::poison::lower(&mut blocks, regs)?,
             blocks,
         })
     }
@@ -1111,6 +1242,8 @@ pub fn parse(input: &str) -> Parsed<Module> {
     let mut current = None;
     let mut lines = Vec::new();
     let mut instructions = 0;
+    let mut struct_layout = None;
+    let mut type_lines = Vec::new();
     for (idx, raw) in input.lines().enumerate() {
         let n = idx + 1;
         if raw.len() > 65536 {
@@ -1133,6 +1266,11 @@ pub fn parse(input: &str) -> Parsed<Module> {
             }
             let s = line.split(", !").next().unwrap_or_default().trim_end();
             lines.push((n, s));
+        } else if line.starts_with('%') {
+            if type_lines.len() >= 1024 {
+                return Err(format!("line {n}: too many named structs"));
+            }
+            type_lines.push((n, line));
         } else if line.starts_with("define ") {
             if bodies.len() >= 1024 {
                 return Err("too many functions".into());
@@ -1140,6 +1278,12 @@ pub fn parse(input: &str) -> Parsed<Module> {
             current = Some(header(line).map_err(|s| format!("line {n}: {s}"))?);
         } else if line.starts_with("target datalayout") {
             let layout = line.split('"').nth(1).ok_or("invalid target layout")?;
+            if struct_layout
+                .replace(StructLayout::from_layout(layout))
+                .is_some()
+            {
+                return Err("duplicate target data layout".into());
+            }
             if !layout.starts_with("e-")
                 || layout.split('-').any(|f| {
                     (f.starts_with("p:") || f.starts_with("p0:"))
@@ -1164,6 +1308,31 @@ pub fn parse(input: &str) -> Parsed<Module> {
     if current.is_some() || bodies.is_empty() {
         return Err("missing or incomplete function".into());
     }
+    // Read definitions after the module header pass so every type uses the same
+    // DataLayout. Nested named types are intentionally not resolved recursively.
+    let layout = struct_layout.unwrap_or(StructLayout {
+        natural: true,
+        i64_natural: true,
+    });
+    let mut types = BTreeMap::new();
+    for (line, source) in type_lines {
+        let parsed = (|| -> Parsed<(&str, Storage)> {
+            let mut c = Cursor(source);
+            let name = c.name('%')?;
+            c.expect("=")?;
+            c.expect("type")?;
+            if c.peek() != Some("{") {
+                return Err("expected unpacked scalar struct".into());
+            }
+            let storage = c.storage(layout)?;
+            c.end()?;
+            Ok((name, storage))
+        })()
+        .map_err(|e| format!("line {line}: named struct: {e}"))?;
+        if types.insert(parsed.0, parsed.1).is_some() {
+            return Err(format!("line {line}: duplicate named struct"));
+        }
+    }
     let mut signatures = BTreeMap::new();
     for (i, body) in bodies.iter().enumerate() {
         if signatures.insert(body.sig.name, (i, &body.sig)).is_some() {
@@ -1178,6 +1347,8 @@ pub fn parse(input: &str) -> Parsed<Module> {
         }
         functions.push(
             Decoder {
+                layout,
+                types: &types,
                 body,
                 signatures: &signatures,
                 defs,

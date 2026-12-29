@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "recorded_on": "2026-12-29",
+  "evidence": "Local Linux x86-64 development snapshots. Re-run on the revision under review.",
+  "bounds": "A null unwind value means no explicit harness unwind override. It does not claim unbounded verification.",
+  "suites": [
+    {
+      "tool": "Kani 0.69.0",
+      "kind": "bounded_model_check",
+      "source": "src/proofs.rs",
+      "implementation": "src/runtime.rs",
+      "runtime_blob_at_run": "227d8d0b11c4f089da10c83efc0bc8c3b14a8579",
+      "assumptions": [
+        "Standalone crate containing the runtime and proof modules, Rust beta-2026-12-22, edition 2024.",
+        "The snapshot predates the separate fma helper. The properties concern integer and fuel operations only."
+      ],
+      "last_run": { "status": "passed", "harnesses": 8, "failures": 0 },
+      "properties": [
+        { "name": "mask_matches_power_of_two", "scope": "Widths 1 through 64 produce the low-bit mask.", "unwind": null },
+        { "name": "sign_extension_matches_twos_complement", "scope": "Any u64 input and width 1 through 64 interpreted as signed two's complement.", "unwind": null },
+        { "name": "integer_extensions_preserve_the_low_byte", "scope": "Sign extension from 8 to 64 bits, truncation back to 8 and zero extension from 8 bits.", "unwind": 10 },
+        { "name": "byte_arithmetic_wraps", "scope": "All u8 pairs for modular addition, subtraction and multiplication.", "unwind": 10 },
+        { "name": "word_offset_cannot_change_allocation", "scope": "Any packed address, signed i32 index and four-byte stride. Preserve the high half or reject offset overflow.", "unwind": null },
+        { "name": "fuel_charges_are_atomic_and_exact", "scope": "Any u64 budget and charge. Failed subtraction preserves the budget, and consuming the remainder leaves zero.", "unwind": 4 },
+        { "name": "unary_byte_operations_respect_width", "scope": "Low byte of any u64 under abs, ctpop, ctlz, cttz and bitreverse.", "unwind": 12 },
+        { "name": "byte_shifts_reject_oversized_counts", "scope": "All u8 input and count pairs for shl, lshr and ashr.", "unwind": 10 }
+      ]
+    },
+    {
+      "tool": "Kani 0.69.0",
+      "kind": "bounded_model_check",
+      "source": "scripts/prove-generated.sh",
+      "implementation": "Rust emitted for the two embedded IR fixtures",
+      "assumptions": [
+        "The exact branch and loop structures are fixed by the fixtures.",
+        "Each harness invokes an internal generated entry point with the expected argument types."
+      ],
+      "last_run": { "status": "passed", "harnesses": 2, "failures": 0 },
+      "properties": [
+        { "name": "selected_edge_has_exact_cost", "scope": "Both branch choices, two arbitrary u64 inputs and any initial u64 budget. Check the selected PHI, exhaustion and fuel remaining on paths costing three or four instructions.", "unwind": null },
+        { "name": "simultaneous_swap", "scope": "Two arbitrary u64 inputs and either observed register after one loop back edge. Fixed budget of 11.", "unwind": 12 }
+      ]
+    },
+    {
+      "tool": "Verus 0.2026.12.27.fb52791",
+      "kind": "bit_vector_proof",
+      "source": "proofs/pack.py",
+      "implementation": "src/runtime.rs pack expression",
+      "assumptions": [
+        "The extractor identifies one pack expression with a u64 address and u32 offset."
+      ],
+      "last_run": { "status": "passed", "verified_obligations": 3, "failures": 0 },
+      "properties": [
+        { "name": "pack_preserves_both_fields", "scope": "The high 32 bits retain the allocation identifier and the low 32 bits equal the supplied offset." }
+      ]
+    }
+  ],
+  "not_proven": [
+    "Whole-program equivalence or correctness of arbitrary LLVM IR translation.",
+    "General control-flow restructuring, optimizer soundness or preservation of LLVM poison and undef semantics.",
+    "Floating-point semantics, including fused multiply-add.",
+    "Allocation liveness, pointer provenance, complete sandbox isolation or host resource limits.",
+    "Fuzzing, property tests, differential checks, mutation results and coverage percentages are test evidence."
+  ]
+}

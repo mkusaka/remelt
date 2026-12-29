@@ -6,6 +6,8 @@ rustc and resulting executables as separate processes requiring their own
 resource and permission limits. Do not compile untrusted submissions on a
 machine with credentials or privileged filesystem access. Use a trusted PATH.
 
+The `verify` command invokes rustc and runs an executable in a temporary directory. It requires trusted input and a trusted compiler.
+
 The CLI accepts at most 8 MiB per input and at most 8 MiB of decoded assembly.
 The emitter caps source at 32 MiB. The runtime limits live guest data to
 16 MiB, live allocations to 65,536 and call depth to 64. Initialization

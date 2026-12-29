@@ -8,6 +8,7 @@ const SOURCE_LIMIT: usize = 32 * 1024 * 1024;
 
 fn expr(v: Val) -> String {
     match v {
+        Val::Poison => unreachable!("frontend must lower poison"),
         Val::Imm(n) => format!("{n}u64"),
         Val::Reg(i) => format!("r[{i}]"),
     }
@@ -68,7 +69,7 @@ const END: &str = r#"
 /// Generate a self-contained Rust library from a validated module.
 pub fn generate(module: &Module) -> Result<String, String> {
     let mut s = String::from(
-        "#![forbid(unsafe_code)]\n#![allow(dead_code, unused_mut, unused_variables)]\n",
+        "#![forbid(unsafe_code)]\n#![allow(dead_code, unused_mut, unused_variables, unused_assignments)]\n",
     );
     s.push_str(include_str!("runtime.rs"));
     if !module.functions.is_empty()
@@ -164,6 +165,10 @@ pub fn run_with_buffer(name:&str,bytes:&mut [u8],args:&[u64],fuel:u64)->Result<u
                     }
                     Fill(d, v, n) => writeln!(s, "m.fill({}, {}, {})?;", expr(d), expr(v), expr(n)),
                     Unreachable => writeln!(s, r#"return Err("reached unreachable");"#),
+                    Freeze(d, v) => writeln!(s, "r[{d}]={};", expr(v)),
+                    Guard(v) => {
+                        writeln!(s, r#"if {}!=0{{return Err("poison consumed")}}"#, expr(v))
+                    }
                     Alloca(d, n) => writeln!(s, "r[{d}] = m.alloc({n})?;"),
                     Load(d, w, p) => writeln!(s, "r[{d}] = m.load({}, {w})?;", expr(p)),
                     Store(w, v, p) => writeln!(s, "m.store({}, {w}, {})?;", expr(p), expr(v)),

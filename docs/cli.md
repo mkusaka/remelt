@@ -34,3 +34,17 @@ uses the Ohm frontend on PATH. A consumer can depend on the directory as a
 path dependency named `remelt_generated` and call
 `remelt_generated::run("triangular", &[10], 1000)`, which returns `Ok(55)`.
 See [the frontend contract](frontend.md) for input limits and semantics.
+
+## Concrete verification
+
+```sh
+remelt verify examples/triangular.ll --opt -- triangular 100
+```
+
+For this one invocation, the reference interpreter computes the expected
+result before optimization. Remelt then evaluates the selected representation,
+compiles its generated Rust with optimizations and unsafe code forbidden, and
+checks the executable against that result. Success prints `5050`. Arguments
+and fuel follow `run`. A reference trap fails the command before compilation.
+Use trusted inputs and a trusted compiler. On Linux this command requires mold.
+It does not invoke a native LLVM oracle or prove correctness for other inputs.

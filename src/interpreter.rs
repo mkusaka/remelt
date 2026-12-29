@@ -42,6 +42,12 @@ fn eval(module: &Module, id: usize, args: &[u64], m: &mut Machine, depth: usize)
             let r = |v: &Val| read(&regs, *v);
             match inst {
                 Nop => (),
+                Freeze(d, v) => regs[*d] = r(v),
+                Guard(v) => {
+                    if r(v) != 0 {
+                        return Err("poison consumed");
+                    }
+                }
                 Unreachable => return Err("reached unreachable"),
                 Fma(d, w, a, b, c) => regs[*d] = fma(*w, r(a), r(b), r(c))?,
                 Unary(d, op, w, v) => regs[*d] = unary(op, *w, r(v))?,
@@ -92,6 +98,7 @@ fn read(regs: &[u64], v: Val) -> u64 {
     match v {
         Val::Reg(i) => regs[i],
         Val::Imm(x) => x,
+        Val::Poison => unreachable!("frontend must lower poison"),
     }
 }
 

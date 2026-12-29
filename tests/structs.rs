@@ -1,0 +1,141 @@
+#![forbid(unsafe_code)]
+
+use remelt::{Inst, Val, codegen, interpreter, opt, parser};
+
+const LAYOUT: &str = "target datalayout = \"e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128\"";
+const FIELDS: &str = "{ i8, i32, i16, double, ptr, i1, i64, float, i8 }";
+
+#[test]
+fn scalar_offsets_and_tail_padding() {
+    // Distinct widths expose both internal gaps and tail padding. Check the
+    // offset of each field independently of the memory implementation.
+    let mut ir = format!("{LAYOUT}\ndefine void @layout() {{\n%p = alloca {FIELDS}, align 8\n");
+    let offsets = [0, 4, 8, 16, 24, 32, 40, 48, 52];
+    for i in 0..offsets.len() {
+        ir.push_str(&format!(
+            "%f{i} = getelementptr inbounds {FIELDS}, ptr %p, i64 0, i32 {i}\n"
+        ));
+    }
+    ir.push_str(&format!(
+        "%end = getelementptr {FIELDS}, ptr %p, i32 1\nret void\n}}"
+    ));
+    let module = parser::parse(&ir).unwrap();
+    let block = &module.functions[0].blocks[0];
+    assert!(matches!(block[0], Inst::Alloca(0, 56)));
+    for (idx, expected) in offsets.iter().enumerate() {
+        assert!(matches!(block[idx+1], Inst::Gep(_,Val::Reg(0),1,64,Val::Imm(n)) if n==*expected));
+    }
+    assert!(matches!(
+        block[10],
+        Inst::Gep(_, Val::Reg(0), 56, 32, Val::Imm(1))
+    ));
+}
+
+#[test]
+fn field_address_matches_an_independent_byte_offset() {
+    let ir = format!(
+        "{LAYOUT}
+define i32 @read() {{
+    %p = alloca {{ i8, i32, i8 }}
+    %field = getelementptr {{ i8, i32, i8 }}, ptr %p, i32 0, i32 1
+    store i32 12345, ptr %field
+    %byte = getelementptr i8, ptr %p, i64 4
+    %v = load i32, ptr %byte
+    ret i32 %v
+}}"
+    );
+    let mut m = parser::parse(&ir).unwrap();
+    assert_eq!(interpreter::run(&m, "read", &[], 20), Ok(12345));
+    opt::promote(&mut m);
+    opt::fold(&mut m);
+    assert_eq!(interpreter::run(&m, "read", &[], 20), Ok(12345));
+    assert!(codegen::generate(&m).is_ok());
+}
+
+#[test]
+fn reject_nonconstant_fields_and_nonstandard_layouts() {
+    for indices in [
+        "i32 0, i32 %n",
+        "i32 1, i32 0",
+        "i32 0, i64 1",
+        "i32 0, i32 2",
+        "i32 0, i32 -1",
+        "i32 0, i32 1, i32 0",
+    ] {
+        let ir = format!(
+            "define ptr @f(ptr %p, i32 %n) {{\n%a = getelementptr {{ i8, i32 }}, ptr %p, {indices}\nret ptr %a\n}}"
+        );
+        assert!(parser::parse(&ir).is_err(), "{indices}");
+    }
+    for fields in [
+        "{}",
+        "<{i8,i64}>",
+        "{i8, {i32}}",
+        "{i8, [2 x i16]}",
+        "{i24, i32}",
+        "%named",
+    ] {
+        let ir = format!("define void @f() {{\n%a = alloca {fields}\nret void\n}}");
+        assert!(parser::parse(&ir).is_err(), "{fields}");
+    }
+    for layout in [
+        "e-i64:32",
+        "e-i32:64-i64:64",
+        "e-p:64:32-i64:64",
+        "e-p:64:64:64:32-i64:64",
+        "e-a:128-i64:64",
+        "e-A1-i64:64",
+        "e-i32:32",
+    ] {
+        let ir = format!(
+            "target datalayout = \"{layout}\"\ndefine void @f() {{\n%a = alloca {FIELDS}\nret void\n}}"
+        );
+        assert!(parser::parse(&ir).is_err(), "{layout}");
+    }
+}
+
+#[test]
+fn named_types_have_separate_local_and_module_namespaces() {
+    let text = "
+%pair = type { i8, i32 }
+define i8 @probe() {
+  %pair = alloca %pair
+  %p = getelementptr %pair, ptr %pair, i64 0, i32 1
+  store i32 71, ptr %p
+  %q = getelementptr %alias, ptr %pair, i64 0, i32 2
+  %v = load i8, ptr %q
+  ret i8 %v
+}
+%alias = type { i16, i16, i8 }";
+    let m = parser::parse(text).unwrap();
+    assert_eq!(interpreter::run(&m, "probe", &[], 100), Ok(71));
+    let literal = text
+        .replace("%pair = type { i8, i32 }", "")
+        .replace("%alias = type { i16, i16, i8 }", "")
+        .replace("alloca %pair", "alloca { i8, i32 }")
+        .replace("getelementptr %pair", "getelementptr { i8, i32 }")
+        .replace("getelementptr %alias", "getelementptr { i16, i16, i8 }");
+    assert_eq!(
+        codegen::generate(&m),
+        codegen::generate(&parser::parse(&literal).unwrap())
+    );
+}
+
+#[test]
+fn named_type_errors_report_definition_or_use_line() {
+    for (definition, expected) in [
+        ("%A = type opaque", "line 1: named struct"),
+        ("%A = type <{i32}>", "line 1: named struct"),
+        ("%A = type { %A }", "line 1: named struct"),
+        (
+            "%A = type {i8}\n%A = type {i8}",
+            "line 2: duplicate named struct",
+        ),
+        ("%B = type {i8}", "line 3: unknown named struct"),
+        ("%A = type {i32} extra", "line 1: named struct"),
+    ] {
+        let ir = format!("{definition}\ndefine void @f() {{\n%p = alloca %A\nret void\n}}");
+        let err = parser::parse(&ir).unwrap_err();
+        assert!(err.starts_with(expected), "{err}");
+    }
+}

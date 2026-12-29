@@ -163,3 +163,38 @@ fn bad_emission_flags_fail_before_creating_output() {
         assert!(!path.exists());
     }
 }
+
+#[test]
+fn verify_checks_a_concrete_execution() {
+    let out = Command::new(BIN)
+        .args([
+            "verify",
+            "examples/triangular.ll",
+            "--opt",
+            "--",
+            "triangular",
+            "100",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, b"5050\n");
+    let err = Command::new(BIN)
+        .args([
+            "verify",
+            "examples/triangular.ll",
+            "--fuel",
+            "0",
+            "--",
+            "triangular",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(!err.status.success());
+    assert_eq!(err.stderr, b"remelt: out of fuel\n");
+}

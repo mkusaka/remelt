@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+#[path = "driver/verify.rs"]
+mod verify;
 use remelt::{codegen, interpreter, opt, parser};
 use std::{
     env,
@@ -8,10 +10,10 @@ use std::{
     process::{Command, ExitCode, Stdio},
 };
 
-const HELP:&str="remelt [check|run|emit] INPUT.ll|INPUT.bc [--link MODULE]... [--emit rust|crate] [-o OUTPUT] [--opt] [--fuel N] [-- FUNCTION [U64 ...]]
+const HELP:&str="remelt [check|run|verify|emit] INPUT.ll|INPUT.bc [--link MODULE]... [--emit rust|crate] [-o OUTPUT] [--opt] [--fuel N] [-- FUNCTION [U64 ...]]
 Default command: emit. Generated source is written to stdout unless -o is supplied.
 Crate output requires -o followed by a new directory name.
-Bitcode requires llvm-dis in PATH. Linking requires llvm-link. Use trusted inputs.";
+Bitcode requires llvm-dis in PATH. Linking requires llvm-link. Use trusted inputs.\nVerify invokes rustc and runs the emitted program.";
 const LIMIT: u64 = 8 * 1024 * 1024;
 fn bounded(r: impl Read) -> Result<String, String> {
     let mut s = String::new();
@@ -114,7 +116,7 @@ fn cli() -> Result<(), String> {
         return Ok(());
     }
     let (mode, path) = match first.as_str() {
-        "run" | "check" | "emit" => (first.as_str(), args.next().ok_or(HELP)?),
+        "run" | "verify" | "check" | "emit" => (first.as_str(), args.next().ok_or(HELP)?),
         _ => ("emit", first.clone()),
     };
     let mut paths = vec![path];
@@ -134,14 +136,14 @@ fn cli() -> Result<(), String> {
             }
             "--link" => paths.push(args.next().ok_or(HELP)?),
             "--opt" => optimize = true,
-            "--fuel" if mode == "run" => {
+            "--fuel" if matches!(mode, "run" | "verify") => {
                 fuel = args
                     .next()
                     .ok_or(HELP)?
                     .parse()
                     .map_err(|_| "invalid fuel")?
             }
-            "--" if mode == "run" => break,
+            "--" if matches!(mode, "run" | "verify") => break,
             _ => return Err(HELP.into()),
         }
     }
@@ -150,13 +152,13 @@ fn cli() -> Result<(), String> {
         return Err("--emit crate requires -o DIR".into());
     }
     let mut module = parser::parse(&linked(&paths)?)?;
-    if optimize {
+    if optimize && mode != "verify" {
         opt::promote(&mut module);
         opt::fold(&mut module);
     }
     match mode {
         "check" => println!("{} functions", module.functions.len()),
-        "run" => {
+        "run" | "verify" => {
             let name = args.next().unwrap_or_else(|| "main".into());
             let values = args
                 .map(|arg| {
@@ -164,7 +166,15 @@ fn cli() -> Result<(), String> {
                         .map_err(|_| "expected unsigned argument bits")
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            println!("{}", interpreter::run(&module, &name, &values, fuel)?);
+            let expected = interpreter::run(&module, &name, &values, fuel)?;
+            if mode == "verify" {
+                if optimize {
+                    opt::promote(&mut module);
+                    opt::fold(&mut module);
+                }
+                verify::check(&module, &name, &values, fuel, expected)?;
+            }
+            println!("{expected}");
         }
         _ => {
             let source = codegen::generate(&module)?;

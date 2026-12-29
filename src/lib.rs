@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 pub mod codegen;
 pub mod parser;
+mod poison;
 #[derive(Debug, Clone)]
 pub struct Module {
     pub functions: Vec<Function>,
@@ -17,10 +18,13 @@ pub struct Function {
 pub enum Val {
     Reg(usize),
     Imm(u64),
+    Poison,
 }
 #[derive(Debug, Clone)]
 pub enum Inst {
     Nop,
+    Guard(Val),
+    Freeze(usize, Val),
     Unreachable,
     Fma(usize, u32, Val, Val, Val),
     Unary(usize, String, u32, Val),

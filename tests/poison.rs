@@ -1,0 +1,235 @@
+#![forbid(unsafe_code)]
+//! Contract for explicit poison on PHI edges. The current lowering guards
+//! ordinary consumers eagerly and allows freeze to choose a zero payload.
+use remelt::{codegen, interpreter, opt, parser};
+use std::{env, fmt::Write, fs, path::PathBuf, process::Command};
+
+const IR: &str = r#"
+define i8 @dead() {
+entry:
+  br label %join
+join:
+  %p = phi i8 [ poison, %entry ]
+  ret i8 42
+}
+
+define i8 @choose(i1 %take) {
+entry:
+  br label %join
+join:
+  %p = phi i8 [ poison, %entry ]
+  %v = select i1 %take, i8 %p, i8 7
+  ret i8 %v
+}
+
+define i8 @choose_other(i1 %take) {
+entry:
+  br label %join
+join:
+  %p = phi i8 [ poison, %entry ]
+  %v = select i1 %take, i8 11, i8 %p
+  ret i8 %v
+}
+
+define i8 @downstream(i1 %bad, i1 %forward) {
+entry:
+  br i1 %bad, label %left, label %right
+left:
+  br label %merge
+right:
+  br label %merge
+merge:
+  %a = phi i8 [ poison, %left ], [ 0, %right ]
+  br i1 %forward, label %exit, label %other
+other:
+  br label %exit
+exit:
+  %b = phi i8 [ %a, %merge ], [ 19, %other ]
+  ret i8 %b
+}
+
+define i8 @swap(i8 %count) {
+entry:
+  br label %loop
+loop:
+  %a = phi i8 [ poison, %entry ], [ %b, %step ]
+  %b = phi i8 [ 53, %entry ], [ %a, %step ]
+  %i = phi i8 [ 0, %entry ], [ %next, %step ]
+  %done = icmp eq i8 %i, %count
+  br i1 %done, label %exit, label %step
+step:
+  %next = add i8 %i, 1
+  br label %loop
+exit:
+  ret i8 %a
+}
+
+define i8 @frozen(i1 %bad) {
+entry:
+  br i1 %bad, label %left, label %right
+left:
+  br label %merge
+right:
+  br label %merge
+merge:
+  %p = phi i8 [ poison, %left ], [ 17, %right ]
+  %x = freeze i8 %p
+  %y = add i8 %x, %x
+  ret i8 %y
+}
+
+define i8 @condition() {
+entry:
+  br label %join
+join:
+  %p = phi i1 [ poison, %entry ]
+  %v = select i1 %p, i8 1, i8 1
+  ret i8 %v
+}
+
+define i8 @branch() {
+entry:
+  br label %join
+join:
+  %p = phi i1 [ poison, %entry ]
+  br i1 %p, label %yes, label %no
+yes:
+  ret i8 1
+no:
+  ret i8 0
+}
+
+define i8 @arithmetic() {
+entry:
+  br label %join
+join:
+  %p = phi i8 [ poison, %entry ]
+  %sum = add i8 %p, 1
+  ret i8 %sum
+}
+
+define i8 @argument() {
+entry:
+  br label %join
+join:
+  %p = phi i8 [ poison, %entry ]
+  %r = call i8 @swap(i8 %p)
+  ret i8 %r
+}
+
+define i8 @store_guard(ptr %out) {
+entry:
+  store i8 99, ptr %out
+  br label %join
+join:
+  %p = phi i8 [ poison, %entry ]
+  store i8 %p, ptr %out
+  ret i8 0
+}
+"#;
+
+struct Temp(PathBuf);
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn interpreted_and_compiled_poison_guards() {
+    let dir = env::temp_dir().join(format!("remelt-poison-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let tmp = Temp(dir);
+    let mut module = parser::parse(IR).unwrap();
+    let trap = Err("poison consumed");
+    let cases: &[(&str, &[u64], Result<u64, &str>)] = &[
+        ("dead", &[], Ok(42)),
+        ("choose", &[0], Ok(7)),
+        ("choose", &[1], trap),
+        ("choose_other", &[0], trap),
+        ("choose_other", &[1], Ok(11)),
+        ("downstream", &[0, 0], Ok(19)),
+        ("downstream", &[1, 0], Ok(19)),
+        ("downstream", &[0, 1], Ok(0)),
+        ("downstream", &[1, 1], trap),
+        ("swap", &[0], trap),
+        ("swap", &[1], Ok(53)),
+        ("swap", &[2], trap),
+        ("swap", &[3], Ok(53)),
+        ("swap", &[14], trap),
+        ("swap", &[15], Ok(53)),
+        ("frozen", &[0], Ok(34)),
+        ("frozen", &[1], Ok(0)),
+        ("condition", &[], trap),
+        ("branch", &[], trap),
+        ("arithmetic", &[], trap),
+        ("argument", &[], trap),
+    ];
+    for optimized in [false, true] {
+        if optimized {
+            opt::promote(&mut module);
+            opt::fold(&mut module);
+        }
+        let mut source = codegen::generate(&module).unwrap();
+        source.push_str("\nfn main(){\n");
+        for &(name, args, expected) in cases {
+            assert_eq!(
+                interpreter::run(&module, name, args, 1000),
+                expected.map_err(String::from),
+                "{name} {args:?}"
+            );
+            writeln!(source,"assert_eq!(run({name:?}, &{args:?}, 1000), Result::<u64,&str>::{expected:?}.map_err(String::from));").unwrap();
+        }
+        let mut bytes = [41u8];
+        assert_eq!(
+            interpreter::run_with_buffer(&module, "store_guard", &mut bytes, &[], 1000),
+            trap.map_err(String::from)
+        );
+        assert_eq!(bytes, [41]);
+        source.push_str(r#"
+            let mut bytes=[41u8];
+            assert_eq!(run_with_buffer("store_guard",&mut bytes,&[],1000),Err("poison consumed".into()));
+            assert_eq!(bytes,[41]);
+        }
+        "#);
+        let file = tmp.0.join("poison.rs");
+        let exe = tmp
+            .0
+            .join(format!("check-{optimized}{}", env::consts::EXE_SUFFIX));
+        fs::write(&file, source).unwrap();
+        let mut compiler = Command::new("rustc");
+        if cfg!(target_os = "linux") {
+            compiler.args(["-C", "link-arg=-fuse-ld=mold"]);
+        }
+        if optimized {
+            compiler.arg("-O");
+        }
+        assert!(
+            compiler
+                .args(["--edition=2024", "-Dwarnings"])
+                .arg(file)
+                .arg("-o")
+                .arg(&exe)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(Command::new(exe).status().unwrap().success());
+    }
+}
+
+#[test]
+fn shadow_registers_respect_the_lowering_budget() {
+    let mut ir = String::from(
+        "define i8 @f(i1 %c) {\nentry:\nbr label %next\nnext:\n%p = phi i8 [ poison, %entry ]\n",
+    );
+    for i in 0..8192 {
+        writeln!(ir, "%v{i} = select i1 %c, i8 %p, i8 0").unwrap();
+    }
+    ir.push_str("ret i8 1\n}");
+    assert!(
+        parser::parse(&ir)
+            .unwrap_err()
+            .contains("too many registers after poison lowering")
+    );
+}

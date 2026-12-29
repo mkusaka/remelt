@@ -54,10 +54,48 @@ execution model needs. It is not a general replacement for the LLVM verifier.
   The intended scope is defined executions satisfying those promises. Poison
   propagation, ABI interoperability and arbitrary pointer representations are
   outside this contract.
-- Explicit poison and undef values outside scalar `freeze`, volatile and atomic accesses, inline
+- Explicit undef values outside scalar `freeze`, volatile and atomic accesses, inline
   assembly, global storage, indirect calls, blocks without a path from entry and vector
   operations are among the unsupported inputs. Rejecting a module before
   emission keeps unsupported operations visible.
+
+## Literal and named struct layout
+
+An unpacked literal or named struct in `alloca` or `getelementptr` may contain
+1 to 256 scalar fields. The supported target model uses little-endian
+storage, 64-bit default pointers and natural field alignment. Each supported
+scalar aligns to its storage size (one byte for i1). The total size includes
+padding to the largest field alignment. With no DataLayout line, Remelt
+assumes this model, including eight-byte i64 alignment. When a layout is
+supplied, struct i64 fields require an explicit `i64:64` ABI alignment.
+Conflicting alignment and default pointer directives are rejected for these
+structs. This is a narrow check rather than a full LLVM DataLayout parser.
+
+Field selection requires a zero base index and a constant in-range i32
+field number. The frontend lowers the selection to a byte offset. A single
+index without field selection strides by the padded aggregate size. Packed,
+nested and empty structs, array fields and direct aggregate loads, stores or
+returns are outside the subset.
+
+Up to 1,024 named definitions such as `%struct.Entry = type { i8, i32, i16 }`
+can appear at module scope. The decoder resolves names against the final
+layout before processing function bodies. The type namespace is independent
+of SSA values. Unresolved names, duplicates, opaque structs and by-value
+recursion produce errors. Pointer fields use opaque `ptr`.
+
+A Clang 19 probe passed a local C struct with unsigned char, unsigned int
+and unsigned short fields to a non-inlined function that returned
+`value + tag * count`. The wrapper assigned the fields from an unsigned
+32-bit input `n` using `n`, `n * 43u` and `n >> 8`, respectively. For each
+`n = i * 2654435761u` with `i` from 0 through 4,095, generated Rust with
+`--opt` matched Clang's native `-O2` result. All six input optimization levels
+(`-O0`, `-O1`, `-O2`, `-O3`, `-Os`, `-Oz`) emitted the named definition
+above, giving 24,576 comparisons on x86-64 Linux.
+
+For the nine-field example in `tests/structs.rs`, LLVM 19 `opt -passes=instcombine`
+folded null-base field GEPs followed by pointer-to-integer conversions to byte
+offsets 0, 4, 8, 16, 24, 32, 40, 48 and 52. The end offset was 56. The test
+checks these values without requiring pointer-to-integer support in Remelt.
 
 ## Limits
 
@@ -79,5 +117,23 @@ compiler. The test requires rustc and, on Linux, mold.
 A separate Clang 19 probe combining array summation, a square function, a direct
 call and recursive Fibonacci parsed at `-O0`, `-O1` and `-Os` with vectorization
 disabled. At `-O2` and `-O3`, loop unrolling introduced a phi with an explicit
-poison input. Rejecting that case avoids silently interpreting poison as zero.
+poison input. This motivated the limited PHI tracking described below.
 This is a parser observation, not a correctness claim for the probe.
+
+
+## Explicit PHI poison
+
+The initial frontend rejected a poison arm even when its value was never
+observed. Clang 19 emits such arms for unrolled loops in zlib. The lowering
+now follows the PHI dependency graph, including cycles. For each affected
+destination it creates a parallel one-bit PHI. An inactive payload is stored
+as zero, with its poison flag set. PHI copies transfer both fields using
+the predecessor state. A concrete value on a later edge clears that flag.
+An unchosen select arm does not trigger a check.
+
+A scalar freeze of a poison value chooses zero. An ordinary instruction
+consuming a flagged value traps before evaluating the instruction. This
+is deliberately conservative. LLVM may propagate poison beyond an arithmetic
+operation without observing it. Remelt cannot yet reproduce that case or
+track every source of poison. Extra PHIs and checks count towards register
+and instruction budgets. See the [zlib experiment](library-gaps.md).

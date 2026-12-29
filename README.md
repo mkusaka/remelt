@@ -5,7 +5,7 @@ Melt LLVM IR. Forge Rust.
 Remelt translates an integer and floating-point subset of LLVM assembly into a standalone Rust
 library. The compiler, interpreter, runtime and emitted crate forbid unsafe
 Rust. The emitted crate uses the standard library and needs no LLVM at runtime.
-This is a development build. See the [input contract](docs/frontend.md)
+This is a [development build](docs/status.md). See the [input contract](docs/frontend.md)
 before selecting a workload. It has no general C ABI or sandbox guarantee.
 
 ## Try it
@@ -51,6 +51,8 @@ cargo run --locked -- run twice.ll -- twice 21
 
 ## Interface
 
+Use `remelt verify INPUT --opt -- FUNCTION ARG` for one concrete differential check. This command runs rustc and executes the result. Use trusted inputs.
+
 - `remelt check INPUT` parses and validates the supported subset.
 - `remelt run INPUT [--fuel N] [--opt] -- FUNCTION [ARGS...]` evaluates unsigned
   decimal bit patterns. The default budget is one million instructions.
@@ -64,6 +66,9 @@ cargo run --locked -- run twice.ll -- twice 21
 ## Design and evidence
 
 - [CLI and standalone crate generation](docs/cli.md)
+- [Upstream regression measurements](docs/final-regression.md)
+- [Proof manifest](docs/proofs.json)
+- [LLVM drift monitoring](docs/drift.md)
 - [Translation and compilation cost](docs/performance.md)
 - [Release gates and decisions](docs/roadmap.md)
 - [Frontend and compatibility limits](docs/frontend.md)
