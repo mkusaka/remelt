@@ -210,3 +210,56 @@ fn version_uses_package_metadata() {
         );
     }
 }
+
+#[test]
+fn check_output_matches_bytes_without_creating_or_replacing_files() {
+    let dir = env::temp_dir().join(format!("remelt-compare-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("existing output.rs");
+    let emit = || {
+        let mut command = Command::new(BIN);
+        command.args(["emit", "examples/triangular.ll", "--opt"]);
+        command
+    };
+    let compare = || emit().arg("--check-output").arg(&path).output().unwrap();
+    assert!(!compare().status.success());
+    assert!(!path.exists());
+    assert!(
+        emit()
+            .arg("-o")
+            .arg(&path)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let result = compare();
+    assert!(result.status.success());
+    assert!(result.stdout.is_empty() && result.stderr.is_empty());
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
+    let mut stale = fs::read(&path).unwrap();
+    *stale.last_mut().unwrap() = 0xff;
+    for _ in 0..2 {
+        fs::write(&path, &stale).unwrap();
+        let err = compare();
+        assert!(!err.status.success());
+        assert!(err.stdout.is_empty());
+        assert_eq!(err.stderr, b"remelt: generated Rust differs from output\n");
+        assert_eq!(fs::read(&path).unwrap(), stale);
+        stale.push(0);
+    }
+    let extra = dir.join("unexpected");
+    for flag in ["-o", "--check-output", "--emit"] {
+        let mut cmd = emit();
+        cmd.arg("--check-output").arg(&extra).arg(flag);
+        if flag == "--emit" {
+            cmd.arg("crate");
+        } else {
+            cmd.arg(&path);
+        }
+        assert!(!cmd.output().unwrap().status.success());
+        assert!(!extra.exists());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

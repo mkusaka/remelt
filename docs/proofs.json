@@ -32,29 +32,44 @@
       "kind": "bounded_model_check",
       "source": "scripts/prove-generated.sh",
       "implementation": "Rust emitted for the three embedded IR fixtures",
-      "snapshot": "8f5f6bf6b85bc3375a9a161e89c6d01f9e761cfa",
+      "snapshot": "Local direct-loop revision identified by Git blob IDs below",
+      "harness_blob_at_run": "a420d4c3fdb83b9f30e3e5836a27114fd8c83375",
+      "codegen_blob_at_run": "44e902a4afd3d959eaf5cbdb9bfc25276d589b73",
+      "dag_blob_at_run": "e35f6072674d2223e9aa7904b3e07fd8478d301e",
       "assumptions": [
         "The exact branch and loop structures are fixed by the fixtures.",
-        "The DAG and swap harnesses invoke private dag0 and execute respectively. Promotion invokes public run. All use valid argument shapes. These checks do not cover every public entry point."
+        "The DAG harness invokes private dag0. Swap checks private execute and public entry_0 in a mixed module. Promotion invokes public run. All use valid argument shapes. These checks do not cover every public entry point."
       ],
       "last_run": { "status": "passed", "harnesses": 3, "failures": 0 },
       "properties": [
         { "name": "selected_edge_has_exact_cost", "scope": "Both branch choices, two arbitrary u64 inputs and any initial u64 budget. Check the selected PHI, exhaustion and fuel remaining on paths costing three or four instructions.", "unwind": null },
-        { "name": "simultaneous_swap", "scope": "Two arbitrary u64 inputs and either observed register after one loop back edge. Fixed budget of 11.", "unwind": 12 },
+        { "name": "simultaneous_swap", "scope": "Two arbitrary u64 inputs and either observed register after one loop back edge. Dispatcher and direct loop agree with the specification at budget 11. The direct loop traps at 10.", "unwind": 12 },
         { "name": "promoted_byte_matches_specification", "scope": "Optimized private byte slot and constant product, arbitrary u64 argument and budget. Check low byte plus 140 modulo 256 and the eight-unit success threshold.", "unwind": 12 }
+      ]
+    },
+    {
+      "tool": "Kani 0.69.0",
+      "kind": "bounded_model_check",
+      "source": "src/proofs.rs",
+      "implementation": "src/runtime.rs cast and cmp",
+      "assumptions": ["Standalone token test on the 64-bit guest model. Does not establish native address equivalence or liveness."],
+      "last_run": { "status": "passed", "harnesses": 1, "failures": 0 },
+      "properties": [
+        { "name": "pointer_tokens_round_trip_and_order", "scope": "Any two 64-bit tokens. Check round trip, equality and same-allocation unsigned ordering or rejection.", "unwind": 16 }
       ]
     },
     {
       "tool": "Verus 0.2026.12.27.fb52791",
       "kind": "bit_vector_proof",
       "source": "proofs/pack.py",
-      "snapshot": "b2a893afe4b018afa8c6295dfaadd5fd370cedf7",
-      "implementation": "src/runtime.rs pack expression",
+      "implementation": "src/runtime.rs pack expression and mathematical range lemmas",
       "assumptions": [
         "The extractor identifies one pack expression with a u64 address and u32 offset."
       ],
-      "last_run": { "status": "passed", "verified_obligations": 3, "failures": 0 },
+      "last_run": { "status": "passed", "verified_obligations": 7, "failures": 0 },
       "properties": [
+        { "name": "unsigned_mask_bound", "scope": "AND with a constant is bounded by that constant." },
+        { "name": "unsigned_order", "scope": "Unsigned and equality predicates when the right constant is above the left bound. Assumes the bound is valid." },
         { "name": "pack_preserves_both_fields", "scope": "The high 32 bits retain the allocation identifier and the low 32 bits equal the supplied offset." }
       ]
     }

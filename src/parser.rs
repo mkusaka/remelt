@@ -1143,9 +1143,19 @@ impl Decoder<'_, '_> {
                 c.expect("i1")?;
                 let cond = self.value(&mut c, Ty::Int(1))?;
                 c.expect(",")?;
-                let (t, x) = self.typed(&mut c)?;
+                let t = c.ty()?;
+                let x = if c.take("poison") {
+                    Val::Poison
+                } else {
+                    self.value(&mut c, t)?
+                };
                 c.expect(",")?;
-                let (other, y) = self.typed(&mut c)?;
+                let other = c.ty()?;
+                let y = if c.take("poison") {
+                    Val::Poison
+                } else {
+                    self.value(&mut c, other)?
+                };
                 if t != other {
                     return Err("select types differ".into());
                 }

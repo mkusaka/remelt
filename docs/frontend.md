@@ -210,12 +210,20 @@ as zero, with its poison flag set. PHI copies transfer both fields using
 the predecessor state. A concrete value on a later edge clears that flag.
 An unchosen select arm does not trigger a check.
 
-A scalar freeze of a poison value chooses zero. An ordinary instruction
-consuming a flagged value traps before evaluating the instruction. This
-is deliberately conservative. LLVM may propagate poison beyond an arithmetic
-operation without observing it. Remelt cannot yet reproduce that case or
-track every source of poison. Extra PHIs and checks count towards register
-and instruction budgets. See the [zlib experiment](library-gaps.md).
+A scalar freeze of a poison value chooses zero. The one-bit shadow follows
+PHIs, scalar selects, modular arithmetic, bitwise operations, min/max,
+unsigned saturating operations, scalar non-pointer comparisons and selected
+casts. A poisoned condition poisons the select result. The other arm has
+no effect. A variable shift with an oversized count sets the shadow and
+substitutes a safe count for evaluation. This permits the speculative
+shift in optimized Lua to be discarded by a later select.
+
+Branches, stores, calls, returns and operations without deferred handling
+guard flagged operands before use. This remains conservative for poison
+whose effects could be discarded later. Immediate invalid shifts can still
+trap eagerly. Arithmetic flags and general undef semantics remain outside
+the supported subset. Shadow instructions count towards register and fuel
+budgets. See the [zlib experiment](library-gaps.md).
 
 ## Guest addresses
 

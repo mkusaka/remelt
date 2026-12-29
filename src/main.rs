@@ -13,8 +13,9 @@ use std::{
     process::{Command, ExitCode, Stdio},
 };
 
-const HELP:&str="remelt [check|run|verify|emit] INPUT.ll|INPUT.bc [--link MODULE]... [--emit rust|crate] [-o OUTPUT] [--opt] [--fuel N] [-- FUNCTION [U64 ...]]
-Default command: emit. Generated source is written to stdout unless -o is supplied.
+const HELP:&str="remelt [check|run|verify|emit] INPUT.ll|INPUT.bc [--link MODULE]... [--emit rust|crate] [-o OUTPUT | --check-output FILE] [--opt] [--fuel N] [-- FUNCTION [U64 ...]]
+Default command: emit. Generated Rust goes to stdout by default. Use -o to create a new file.
+Use --check-output FILE to compare generated Rust without writing.
 Crate output requires -o followed by a new directory name.
 Bitcode requires llvm-dis in PATH. Linking requires llvm-link. Use trusted inputs.\nVerify invokes rustc and runs the emitted program.";
 const LIMIT: u64 = 8 * 1024 * 1024;
@@ -81,6 +82,34 @@ fn write_new(path: &Path, text: &str) -> Result<(), String> {
         .map_err(|_| "cannot write output".into())
 }
 
+fn check_output(path: &Path, source: &str) -> Result<(), String> {
+    let info = fs::symlink_metadata(path).map_err(|_| "cannot inspect output")?;
+    if !info.is_file() {
+        return Err("expected regular output file".into());
+    }
+    const STALE: &str = "generated Rust differs from output";
+    if info.len() != source.len() as u64 {
+        return Err(STALE.into());
+    }
+    let mut file = File::open(path).map_err(|_| "cannot open output")?;
+    let mut buffer = [0u8; 8192];
+    for chunk in source.as_bytes().chunks(buffer.len()) {
+        let bytes = &mut buffer[..chunk.len()];
+        file.read_exact(bytes).map_err(|_| "cannot read output")?;
+        if bytes != chunk {
+            return Err(STALE.into());
+        }
+    }
+    if file
+        .read(&mut buffer[..1])
+        .map_err(|_| "cannot read output")?
+        != 0
+    {
+        return Err(STALE.into());
+    }
+    Ok(())
+}
+
 fn emit_crate(dir: &Path, source: &str) -> Result<(), String> {
     fs::create_dir(dir).map_err(|_| "cannot create crate (choose a new directory)")?;
     let src = dir.join("src");
@@ -111,12 +140,17 @@ fn cli() -> Result<(), String> {
     };
     let mut paths = vec![path];
     let mut output = None;
+    let mut compare = false;
     let mut crate_output = None;
     let mut optimize = false;
     let mut fuel = 1_000_000;
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "-o" if mode == "emit" && output.is_none() => output = Some(args.next().ok_or(HELP)?),
+            "--check-output" if mode == "emit" && output.is_none() => {
+                output = Some(args.next().ok_or(HELP)?);
+                compare = true;
+            }
             "--emit" if mode == "emit" && crate_output.is_none() => {
                 crate_output = Some(match args.next().as_deref() {
                     Some("rust") => false,
@@ -138,12 +172,13 @@ fn cli() -> Result<(), String> {
         }
     }
     let emit_package = crate_output.unwrap_or_default();
-    if emit_package && output.is_none() {
+    if emit_package && (output.is_none() || compare) {
         return Err("--emit crate requires -o DIR".into());
     }
     let mut module = parser::parse(&linked(&paths)?)?;
     if optimize && mode != "verify" {
         opt::promote(&mut module);
+        opt::narrow_unsigned(&mut module);
         opt::fold(&mut module);
     }
     match mode {
@@ -160,6 +195,7 @@ fn cli() -> Result<(), String> {
             if mode == "verify" {
                 if optimize {
                     opt::promote(&mut module);
+                    opt::narrow_unsigned(&mut module);
                     opt::fold(&mut module);
                 }
                 verify::check(&module, &name, &values, fuel, expected)?;
@@ -169,7 +205,9 @@ fn cli() -> Result<(), String> {
         _ => {
             let source = codegen::generate(&module)?;
             if let Some(out) = output {
-                if emit_package {
+                if compare {
+                    check_output(Path::new(&out), &source)?;
+                } else if emit_package {
                     emit_crate(Path::new(&out), &source)?;
                 } else {
                     write_new(Path::new(&out), &source)?;

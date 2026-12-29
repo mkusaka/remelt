@@ -187,9 +187,47 @@ pub fn generate(module: &Module) -> Result<String, String> {
         }
         s.push_str("entry\n},\n");
     }
-    s.push_str(LOOP);
+    // Bound the size of each rustc MIR body for large Clang units.
+    const GROUP: usize = 32;
+    let split = module
+        .functions
+        .iter()
+        .map(|f| f.blocks.len())
+        .sum::<usize>()
+        > 256;
+    if split {
+        s.push_str(
+            r#"_=>return Err("unknown function"),};
+        loop {
+            let step = match (fr.pc.0,fr.pc.1/32) {
+"#,
+        );
+        for (id, f) in module.functions.iter().enumerate() {
+            for group in 0..f.blocks.len().div_ceil(GROUP) {
+                writeln!(
+                    s,
+                    "({id},{group})=>step_{id}_{group}(m,&mut callers,&mut phis,fr)?,"
+                )
+                .unwrap();
+            }
+        }
+        s.push_str(
+            r#"_=>return Err("invalid function or block"),};
+            match step {
+                std::ops::ControlFlow::Break(result)=>return Ok(result),
+                std::ops::ControlFlow::Continue(next)=>fr=next,
+            }
+        }}
+"#,
+        );
+    } else {
+        s.push_str(LOOP);
+    }
     for (id, f) in module.functions.iter().enumerate() {
         for (block, insts) in f.blocks.iter().enumerate() {
+            if split && block % GROUP == 0 {
+                writeln!(s,"#[inline(never)] fn step_{id}_{}(m:&mut Machine,callers:&mut Vec<Frame>,phis:&mut Vec<(usize,u64)>,mut fr:Frame)->Trap<std::ops::ControlFlow<u64,Frame>>{{let r=&mut fr.regs;match fr.pc {{",block/GROUP).unwrap();
+            }
             writeln!(s, "({id},{block},0) => {{\nm.charge({})?;", insts.len()).unwrap();
             // Read every incoming edge from the old register state before committing any value.
             let phis = insts
@@ -266,7 +304,11 @@ pub fn generate(module: &Module) -> Result<String, String> {
                         let result = expr(val.unwrap_or(Val::Imm(0)));
                         writeln!(s, "let result = {result} & mask({});", f.ret).unwrap();
                         s.push_str("m.restore(fr.mark);\n");
-                        s.push_str("let Some(parent) = callers.pop() else {return Ok(result);};\n");
+                        if split {
+                            s.push_str("let Some(parent) = callers.pop() else {return Ok(std::ops::ControlFlow::Break(result));};\n");
+                        } else {
+                            s.push_str("let Some(parent) = callers.pop() else {return Ok(result);};\n");
+                        }
                         writeln!(
                             s,
                             "fr = parent; if let Some(d) = fr.destination {{fr.regs[d] = result;}}"
@@ -279,9 +321,18 @@ pub fn generate(module: &Module) -> Result<String, String> {
                 }
             }
             s.push_str("},\n");
+            if split && ((block + 1) % GROUP == 0 || block + 1 == f.blocks.len()) {
+                s.push_str(
+                    r#"_=>return Err("invalid block"),}
+                    Ok(std::ops::ControlFlow::Continue(fr))}
+"#,
+                );
+            }
         }
     }
-    s.push_str(END);
+    if !split {
+        s.push_str(END);
+    }
     if s.len() > SOURCE_LIMIT {
         return Err("generated source size limit".into());
     }

@@ -88,3 +88,38 @@ pub fn promote(module: &mut Module) -> usize {
     }
     count
 }
+
+// One pass over SSA definitions. Unknown PHIs and loop-carried values keep
+// the full interval. Keep producers and branch edges even for constant results
+// so preceding traps, PHI labels and block charges cannot be discarded.
+pub fn narrow_unsigned(module: &mut Module) -> usize {
+    use crate::Val::Reg;
+    let mut changed = 0;
+    for f in &mut module.functions {
+        let mut high = vec![u64::MAX; f.regs];
+        for (dst, width) in f.args.iter().enumerate() {
+            high[dst] = mask(*width);
+        }
+        for inst in f.blocks.iter_mut().flatten() {
+            match *inst {
+                Bin(dst, ref op, w, _, Imm(k)) | Bin(dst, ref op, w, Imm(k), _) if op == "and" => {
+                    high[dst] = k & mask(w);
+                }
+                Cast(dst, ref op, w, _, out) if op == "zext" || op == "trunc" => {
+                    high[dst] = mask(w.min(out));
+                }
+                Cmp(dst, ref op, _, Reg(r), Imm(k)) if high[r] < k => {
+                    let bit = match op.as_str() {
+                        "ult" | "ule" | "ne" => 1,
+                        "uge" | "ugt" | "eq" => 0,
+                        _ => continue,
+                    };
+                    *inst = Select(dst, Imm(1), Imm(bit), Imm(bit));
+                    changed += 1;
+                }
+                _ => (),
+            }
+        }
+    }
+    changed
+}

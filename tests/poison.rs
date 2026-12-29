@@ -5,6 +5,29 @@ use remelt::{codegen, interpreter, opt, parser};
 use std::{env, fmt::Write, fs, path::PathBuf, process::Command};
 
 const IR: &str = r#"
+define i8 @propagate(i1 %bad, i1 %keep) {
+  %x = select i1 %bad, i8 poison, i8 7
+  %sum = add i8 %x, 9
+  %y = select i1 %keep, i8 %sum, i8 42
+  %stable = freeze i8 %y
+  ret i8 %stable
+}
+
+define i8 @safe_shift(i8 %n) {
+  %big = icmp uge i8 %n, 8
+  %v = shl i8 1, %n
+  %r = select i1 %big, i8 0, i8 %v
+  ret i8 %r
+}
+
+define i8 @inherited(i1 %bad) {
+  %x = select i1 %bad, i8 poison, i8 4
+  %y = select i1 %bad, i8 poison, i8 1
+  %v = lshr i8 %x, %y
+  %r = freeze i8 %v
+  ret i8 %r
+}
+
 define i8 @dead() {
 entry:
   br label %join
@@ -143,6 +166,14 @@ fn interpreted_and_compiled_poison_guards() {
     let mut module = parser::parse(IR).unwrap();
     let trap = Err("poison consumed");
     let cases: &[(&str, &[u64], Result<u64, &str>)] = &[
+        ("propagate", &[0, 1], Ok(16)),
+        ("propagate", &[1, 1], Ok(0)),
+        ("propagate", &[1, 0], Ok(42)),
+        ("safe_shift", &[7], Ok(128)),
+        ("safe_shift", &[8], Ok(0)),
+        ("safe_shift", &[255], Ok(0)),
+        ("inherited", &[1], Ok(0)),
+        ("inherited", &[0], Ok(2)),
         ("dead", &[], Ok(42)),
         ("choose", &[0], Ok(7)),
         ("choose", &[1], trap),

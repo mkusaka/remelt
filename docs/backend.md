@@ -179,3 +179,49 @@ was 1,278 bytes after adding the fixed entry, compared with 1,152 bytes
 in the [earlier size experiment](recheck.md). This comparison uses a
 constant sufficient budget and one specific function. It does not establish
 zero overhead for variable budgets, guest memory or dynamic dispatch.
+
+## Direct loop diagnostic
+
+The loop test in `tests/generated.rs` checks the triangular example and a
+parallel PHI swap for 0 through 128 back edges. The exact budgets are
+6 + 7n and 8 + 6n. One unit less must fail. The test also checks that a
+loop without an exit traps when its budget runs out.
+
+A local x86-64 Linux diagnostic compiled the triangular example plus an
+unused single-block `unreachable` function to keep both paths available.
+Using Ohm 1.100.0-18, mold and rustc -O, three alternating batches of
+10,000 calls measured 70–449 ns per call to `entry_0` and 2,226–8,053 ns
+per call to `execute` with a fresh machine. Each call used black-boxed
+input 128 and budget 902. Both paths summed to 82,560,000 per batch.
+The shared host was under load. These ranges are diagnostic only.
+
+## Unsigned range simplification
+
+The optional optimizer stores one conservative upper bound per SSA register.
+Arguments derive bounds from bit width. Truncation and zero extension bound
+the result by the narrower width. A constant AND operand bounds the result
+by its unsigned masked value. A missing fact, including a loop PHI, gets
+the full 64-bit range. The pass simplifies only comparisons with a right
+constant strictly above the known upper bound. It leaves signed comparisons,
+the defining instructions and control flow alone. Each replacement costs
+one instruction, preserving fuel and any earlier traps.
+
+Verus checks the mask inequality and the six unsigned/equality outcomes in
+`proofs/pack.py`. These lemmas assume the operand bound and valid typed SSA.
+They do not prove the parser or pass implementation. The optimization suite
+compares execution for all byte inputs, budgets immediately below and at the
+block cost, equality at the threshold and a signed negative control.
+
+## Limiting dispatcher size
+
+The original full LZ4 emission placed all basic blocks in one function.
+Compiling that source exited with status 137 on the shared development
+host. A reduced reachability experiment passed, but discarded uncalled
+functions. For modules above 256 blocks, emit separate Rust helpers for
+groups of at most 32 blocks within each function. Each helper takes the
+active guest frame by value and returns either the next frame or the
+top-level result. Calls still use the explicit caller stack. A group
+boundary does not add a fuel charge. PHIs read the predecessor frame
+before committing assignments. The regression includes two adjacent
+calls before a group boundary, a PHI immediately after it and budgets
+of exactly 264 and 263 units.

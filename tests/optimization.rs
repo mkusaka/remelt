@@ -34,3 +34,46 @@ fn preserve_traps_and_escaping_slots() {
         assert_eq!(opt::promote(&mut m) + opt::fold(&mut m), 0);
     }
 }
+
+#[test]
+fn range_folding_respects_thresholds_and_signedness() {
+    for (op, threshold, expected) in [
+        ("ult", 16, 1),
+        ("ule", 16, 1),
+        ("ugt", 16, 1),
+        ("uge", 16, 1),
+        ("eq", 16, 1),
+        ("ne", 16, 1),
+        ("ult", 15, 0),
+        ("slt", 255, 0),
+    ] {
+        let source = format!(
+            "define i1 @f(i8 %x) {{
+            %m = and i8 %x, 15
+            %c = icmp {op} i8 %m, {threshold}
+            ret i1 %c
+        }}"
+        );
+        let m = parse(&source).unwrap();
+        let mut n = m.clone();
+        assert_eq!(opt::narrow_unsigned(&mut n), expected);
+        for x in 0..=255 {
+            for fuel in [2, 3] {
+                assert_eq!(run(&m, "f", &[x], fuel), run(&n, "f", &[x], fuel));
+            }
+        }
+    }
+}
+
+#[test]
+fn range_producers_include_extensions_and_truncations() {
+    let source = "define i1 @f(i64 %x) {
+      %n = trunc i64 %x to i8
+      %e = zext i8 %n to i32
+      %c = icmp ult i32 %e, 256
+      ret i1 %c
+    }";
+    let mut m = parse(source).unwrap();
+    assert_eq!(opt::narrow_unsigned(&mut m), 1);
+    assert_eq!(run(&m, "f", &[u64::MAX], 4), Ok(1));
+}

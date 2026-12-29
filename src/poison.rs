@@ -1,33 +1,74 @@
-//! Track explicit PHI poison through the PHI graph. Lower one extra i1 PHI
-//! for each reachable destination, including cycles. Ordinary consuming
-//! instructions trap eagerly. A select checks only the chosen operand.
+//! Propagate explicit poison through PHIs, selects and total scalar operations.
+//! Side effects and operations with potentially trapping payloads require guards.
 use crate::{
     Inst::{self, *},
     Val::{self, *},
 };
 
 pub(crate) fn lower(blocks: &mut [Vec<Inst>], mut regs: usize) -> Result<usize, String> {
-    if !blocks
-        .iter()
-        .flatten()
-        .any(|inst| matches!(inst, Phi(_,arms) if arms.iter().any(|(_,v)| *v==Poison)))
-    {
-        return Ok(regs);
-    }
     let mut queue = vec![];
     let mut links = vec![Vec::new(); regs];
-    for i in blocks.iter().flatten() {
-        if let Phi(d, arms) = i {
-            for (_, v) in arms {
-                match v {
-                    Poison => queue.push(*d),
-                    Reg(r) => links[*r].push(*d),
-                    _ => (),
+    for inst in blocks.iter().flatten() {
+        let mut link = |dst: usize, value: Val| match value {
+            Poison => queue.push(dst),
+            Reg(r) => links[r].push(dst),
+            _ => (),
+        };
+        match inst {
+            Phi(d, arms) => {
+                for &(_, v) in arms {
+                    link(*d, v)
                 }
             }
+            Select(d, c, x, y) => {
+                for v in [c, x, y] {
+                    link(*d, *v)
+                }
+            }
+            Bin(d, op, _, _, Reg(_)) if matches!(op.as_str(), "shl" | "lshr" | "ashr") => {
+                queue.push(*d)
+            }
+            Bin(d, op, _, a, b)
+                if matches!(
+                    op.as_str(),
+                    "shl"
+                        | "ashr"
+                        | "lshr"
+                        | "add"
+                        | "sub"
+                        | "mul"
+                        | "and"
+                        | "or"
+                        | "xor"
+                        | "umin"
+                        | "umax"
+                        | "smin"
+                        | "smax"
+                        | "uadd.sat"
+                        | "usub.sat"
+                ) =>
+            {
+                link(*d, *a);
+                link(*d, *b);
+            }
+            Cmp(d, op, _, a, b) if !op.starts_with('p') => {
+                link(*d, *a);
+                link(*d, *b);
+            }
+            Cast(d, op, _, a, _)
+                if matches!(
+                    op.as_str(),
+                    "trunc" | "zext" | "sext" | "bitcast" | "ptrtoint" | "inttoptr"
+                ) =>
+            {
+                link(*d, *a)
+            }
+            _ => (),
         }
     }
-
+    if queue.is_empty() {
+        return Ok(regs);
+    }
     let mut flags = vec![Imm(0); regs];
     while let Some(d) = queue.pop() {
         if flags[d] == Imm(0) {
@@ -62,14 +103,61 @@ pub(crate) fn lower(blocks: &mut [Vec<Inst>], mut regs: usize) -> Result<usize, 
                         body.push(Phi(shadow, incoming));
                     }
                 }
-                Select(_, c, a, b) => {
-                    guard(*c);
-                    let (left, right) = (flag(*a), flag(*b));
-                    if (left, right) != (Imm(0), Imm(0)) {
-                        body.push(Select(regs, *c, left, right));
-                        body.push(Guard(Reg(regs)));
+                Select(d, c, a, b) => {
+                    if let Reg(shadow) = flags[*d] {
+                        let cond = flag(*c);
+                        let selected = if cond == Imm(0) {
+                            shadow
+                        } else {
+                            regs += 1;
+                            regs - 1
+                        };
+                        body.push(Select(selected, *c, flag(*a), flag(*b)));
+                        if cond != Imm(0) {
+                            body.push(Bin(shadow, "or".into(), 1, cond, Reg(selected)));
+                        }
+                        for v in [a, b] {
+                            if *v == Poison {
+                                *v = Imm(0);
+                            }
+                        }
+                    }
+                }
+                Bin(d, op, w, a, b)
+                    if matches!(op.as_str(), "shl" | "lshr" | "ashr") && matches!(*b, Reg(_)) =>
+                {
+                    let Reg(shadow) = flags[*d] else {
+                        return Err("missing shift validity flag".into());
+                    };
+                    let inherited = [flag(*a), flag(*b)];
+                    let mut validity = Vec::new();
+                    for incoming in inherited.into_iter().filter(|v| *v != Imm(0)) {
+                        validity.push((regs, incoming));
                         regs += 1;
                     }
+                    let mut invalid = validity.first().map_or(shadow, |v| v.0);
+                    body.push(Cmp(invalid, "uge".into(), *w, *b, Imm(u64::from(*w))));
+                    for (i, (_, incoming)) in validity.iter().enumerate() {
+                        let next = validity.get(i + 1).map_or(shadow, |v| v.0);
+                        body.push(Bin(next, "or".into(), 1, Reg(invalid), *incoming));
+                        invalid = next;
+                    }
+                    body.push(Select(regs, Reg(shadow), Imm(0), *b));
+                    *b = Reg(regs);
+                    regs += 1;
+                }
+                Bin(d, _, _, a, b) | Cmp(d, _, _, a, b) if flags[*d] != Imm(0) => {
+                    if let Reg(shadow) = flags[*d] {
+                        body.push(Bin(shadow, "or".into(), 1, flag(*a), flag(*b)));
+                    }
+                }
+                Cast(d, _, _, a, _) if flags[*d] != Imm(0) => {
+                    if let Reg(shadow) = flags[*d] {
+                        body.push(Select(shadow, Imm(1), flag(*a), Imm(0)));
+                    }
+                }
+                Freeze(d, a) if flag(*a) != Imm(0) => {
+                    inst = Select(*d, flag(*a), Imm(0), *a);
                 }
                 Fma(_, _, a, b, c) | Fill(a, b, c) | Copy(a, b, c, _) => {
                     guard(*a);
@@ -97,7 +185,6 @@ pub(crate) fn lower(blocks: &mut [Vec<Inst>], mut regs: usize) -> Result<usize, 
                         guard(*a)
                     }
                 }
-                // A frozen poisoned PHI uses its zero payload as a stable value.
                 Freeze(..) | Nop | Alloca(..) | Unreachable | Br(_) | Ret(None) | Guard(_) => (),
             }
             body.push(inst);

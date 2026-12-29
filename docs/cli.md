@@ -21,7 +21,7 @@ remelt emit examples/triangular.ll --emit crate -o generated
   uses Rust 2024, has no dependencies and disables publishing. A write error
   can leave a partial directory. Inspect it before retrying with a new name.
 
-Use `--opt` to enable private slot promotion and constant folding. To resolve
+Use `--opt` to enable private slot promotion, unsigned narrowing and constant folding. To resolve
 direct calls across files, repeat `--link MODULE` in input order, for example
 `remelt check caller.ll --link callee.bc`. Linking invokes `llvm-link`. A single
 `.bc` input uses `llvm-dis`. Use trusted LLVM tools and trusted inputs for
@@ -37,6 +37,26 @@ For small scalar functions, see [fixed-arity entries](backend.md#fixed-arity-rus
 to avoid dynamic name lookup. The [external consumer test](../tests/entries.rs)
 compiles emitted libraries and links an independent Rust executable.
 See [the frontend contract](frontend.md) for input limits and semantics.
+
+## Incremental output checks
+
+```sh
+remelt emit examples/triangular.ll --opt -o generated.rs
+remelt emit examples/triangular.ll --opt --check-output generated.rs
+```
+
+Use the second command in a build or CI check with the same input, link
+order and optimization flags. It regenerates Rust in memory and compares
+the bytes in chunks. A match exits successfully with no output and leaves
+the modification time unchanged, allowing a downstream build to skip
+recompilation. Parsing and translation still run on every invocation.
+
+A mismatch exits with status 1 and reports `generated Rust differs from output`.
+Missing or unreadable files also fail with a diagnostic. The command never
+creates or replaces the target. Use a regular file in a trusted directory.
+The final path component cannot be a symbolic link. The option is exclusive
+with `-o` and `--emit crate`. To check only the Rust source in a generated
+crate, point it at `generated/src/lib.rs`.
 
 ## Concrete verification
 

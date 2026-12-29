@@ -23,8 +23,9 @@ join:
   ret i64 %out
 }
 ; Retain the general dispatcher alongside the direct loop.
-define void @trap() {
-  unreachable
+define ptr @memory() {
+  %p = alloca i8
+  ret ptr %p
 }
 IR
 "$compiler" emit edge.ll -o dag.rs
@@ -66,8 +67,9 @@ exit:
   ret i64 %out
 }
 ; Retain the general dispatcher alongside the direct loop.
-define void @trap() {
-  unreachable
+define ptr @memory() {
+  %p = alloca i8
+  ret ptr %p
 }
 IR
 "$compiler" emit swap.ll -o swap.rs

@@ -121,10 +121,10 @@ additional context to be valid standalone LLVM programs.
   and flags, including `nsw`, `nuw`, `exact` and `inbounds`, are consumed
   without checking their preconditions. A scalar `freeze` preserves a concrete operand
   and selects zero for literal `poison` and `undef`. PHI inputs also accept explicit
-  poison and track it through other PHIs. Reaching the `unreachable`
+  poison. The [shadow model](frontend.md#explicit-phi-poison) tracks it through selected scalar operations. Reaching the `unreachable`
   terminator raises a runtime error. General deferred poison semantics
   remain outside the contract. For example an oversized
-  shift can trap immediately even if its result would never be selected.
+  constant shift can trap immediately even if its result would never be selected.
   Such executions are outside the equivalence claim.
 - Instruction diagnostics normally identify a line. Graph and module errors
   can lack one. Runtime errors such as exhaustion and uninitialized reads are

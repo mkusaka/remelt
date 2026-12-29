@@ -491,3 +491,38 @@ fn main() {
     );
     build_and_run(&code, "loops");
 }
+
+#[test]
+fn large_dispatch_crosses_groups_and_returns_to_continuations() {
+    use std::fmt::Write;
+    let mut ir = String::from("define i32 @outer(i32 %x) {\nentry:\n br label %b0\n");
+    for i in 0..256 {
+        writeln!(ir, "b{i}:").unwrap();
+        if i == 31 {
+            ir.push_str(" %a = call i32 @plus(i32 %x)\n %v = call i32 @plus(i32 %a)\n");
+        }
+        if i == 32 {
+            ir.push_str(" %p = phi i32 [ %v, %b31 ]\n");
+        }
+        if i < 255 {
+            writeln!(ir, " br label %b{}", i + 1).unwrap();
+        } else {
+            ir.push_str(" ret i32 %p\n");
+        }
+    }
+    ir.push_str("}\ndefine i32 @plus(i32 %x) {\n %r = add i32 %x, 1\n ret i32 %r\n}\n");
+    let module = remelt::parser::parse(&ir).unwrap();
+    let mut code = generate(&module).unwrap();
+    assert!(code.contains("fn step_0_8("));
+    assert_eq!(
+        remelt::interpreter::run(&module, "outer", &[40], 264),
+        Ok(42)
+    );
+    code.push_str(
+        r#"fn main(){
+        assert_eq!(run("outer",&[40],264),Ok(42));
+        assert_eq!(run("outer",&[40],263),Err("out of fuel".into()));
+    }"#,
+    );
+    build_and_run(&code, "chunked");
+}
