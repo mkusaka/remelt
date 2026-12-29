@@ -190,3 +190,23 @@ The anchored filters include locations, operators and function names.
 When source positions change, review the new listing before updating
 either expression. Local replay of selected mutants does not establish
 the full mutation score.
+
+## Local runtime mutation results
+
+On 2026-12-29, cargo-mutants 27.1.0 ran against the runtime at
+[305cf13](https://github.com/mkusaka/remelt/commit/305cf135c8345e2528434cf35673d7f92f450c33)
+with Ohm, mold and the library tests. The run used two workers, a
+90-second timeout and the two equivalent edits described above, excluded
+at their original locations (140:35 and 206:38). Of 460 candidates,
+289 were caught, two survived, 169 did not build and none timed out.
+The score over viable candidates was 289/291 (99.31%).
+
+Both survivors changed the allocation ID limit from `GLOBAL_BASE - 1`
+to `GLOBAL_BASE + 1` or `GLOBAL_BASE / 1`. At
+[b2a893a](https://github.com/mkusaka/remelt/commit/b2a893afe4b018afa8c6295dfaadd5fd370cedf7),
+the boundary test in `src/runtime.rs` caught both edits in `Machine::new_id`.
+A separate one-worker run on that revision caught all 32 selected changes
+to ID generation, allocation, release, restore, lookup and heap operations.
+The selection matched `Machine::(new_id|allocate|heap_|release|restore|locate)`
+and omitted synthetic `with Trap::` return replacements. This narrower
+check does not supply a full mutation score for the heap revision.

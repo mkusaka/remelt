@@ -52,3 +52,18 @@ test. The development snapshot's SHA-256 was
 `a065c94f27e9f8e2d26f8b24cd066633e1243b07d23df376cda387c056878642`.
 This diagnostic sample changes when source or build inputs change. Always
 rerun the check on the intended release commit.
+
+## Packaged candidate check
+
+After introducing fixed-arity calls, two clean builds of the
+[8f5f6bf source](https://github.com/mkusaka/remelt/commit/8f5f6bf6b85bc3375a9a161e89c6d01f9e761cfa)
+matched on the same local toolchain. The version probe returned
+`remelt 0.1.0` and the extracted example passed.
+
+| Product | Local SHA-256 |
+| --- | --- |
+| CLI | `db1d103de487579c2e4626eb1ca93732c35f2360c69fd1eecf60c541803bdabb` |
+| Compressed archive | `4f6eb20d8ecf9c58ea7401820cb97f0ca58557dbc3fc3fe031696282c47f0a37` |
+
+No binary was published. These digests record the experiment and are not
+signatures or checksums for a distributed release.

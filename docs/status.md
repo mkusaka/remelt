@@ -23,6 +23,16 @@ Run the linked checks on the candidate revision before releasing.
 | M14 | [Platform](portability.md) and [LLVM drift](drift.md) workflows | Confirm hosted cross-platform results and upstream suites |
 | M15 | [Linux two-build check](../scripts/release-check.sh) compares CLI binaries and tar archives and emits SHA-256 checksums | Resolve open gates, define stable API, produce reviewed signed distribution |
 
+## Local validation snapshot
+
+At [743b92f](https://github.com/mkusaka/remelt/commit/743b92f2082ef8494ae5cb9562ff2aadab169617)
+the local Ohm run passed 98 nextest cases with one ignored timing benchmark.
+Both formatting checks, all-target Clippy with warnings denied and release
+compilation passed. The [packaging experiment](release.md) used identical
+CLI sources. The [proof manifest](proofs.json) and [mutation and coverage
+notes](ci.md) identify their own snapshots. GitHub Actions, cross-platform
+tests and a release decision require separate review.
+
 ## Known limitations
 
 - A successful translation requires valid input satisfying the subset contract.

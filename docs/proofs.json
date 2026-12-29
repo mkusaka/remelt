@@ -32,9 +32,10 @@
       "kind": "bounded_model_check",
       "source": "scripts/prove-generated.sh",
       "implementation": "Rust emitted for the three embedded IR fixtures",
+      "snapshot": "8f5f6bf6b85bc3375a9a161e89c6d01f9e761cfa",
       "assumptions": [
         "The exact branch and loop structures are fixed by the fixtures.",
-        "Each harness invokes a generated entry point with the expected argument types."
+        "The DAG and swap harnesses invoke private dag0 and execute respectively. Promotion invokes public run. All use valid argument shapes. These checks do not cover every public entry point."
       ],
       "last_run": { "status": "passed", "harnesses": 3, "failures": 0 },
       "properties": [
