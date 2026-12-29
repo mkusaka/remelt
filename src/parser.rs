@@ -525,10 +525,22 @@ impl Decoder<'_, '_> {
             }
         }
         let op = c.next()?;
-        if dst.is_some() && matches!(op, "ret" | "br" | "store") {
+        if dst.is_some() && matches!(op, "ret" | "br" | "store" | "unreachable") {
             return Err("void instruction has a result".into());
         }
         let ins = match op {
+            "unreachable" => Inst::Unreachable,
+            "freeze" => {
+                let ty = c.ty()?;
+                // LLVM permits any fixed value here. Zero is valid for the
+                // scalar integer, IEEE and default pointer types we accept.
+                let v = if c.take("poison") || c.take("undef") {
+                    Val::Imm(0)
+                } else {
+                    self.value(&mut c, ty)?
+                };
+                Inst::Select(self.define(dst, ty)?, Val::Imm(1), v, v)
+            }
             "add" | "sub" | "mul" | "sdiv" | "udiv" | "srem" | "urem" | "and" | "or" | "xor"
             | "shl" | "ashr" | "lshr" => {
                 while matches!(c.peek(), Some("nuw" | "nsw" | "exact" | "disjoint")) {
@@ -1034,7 +1046,7 @@ impl Decoder<'_, '_> {
                         edges[i].extend([a, b]);
                         true
                     }
-                    Inst::Ret(_) => true,
+                    Inst::Ret(_) | Inst::Unreachable => true,
                     _ => false,
                 };
                 if term != (pos + 1 == lines.len()) {

@@ -293,3 +293,32 @@ declare float @llvm.fma.f32(float, float, float)",
     ));
     build_and_run(&s, "fma");
 }
+
+#[test]
+fn freeze_and_unreachable_follow_the_selected_edge() {
+    let m = remelt::parser::parse(
+        "define i8 @f(i1 %ok) {
+ br i1 %ok, label %a, label %b
+a:
+ %v = freeze i8 undef
+ %x = xor i8 %v, %v
+ ret i8 %x
+b:
+ unreachable
+}",
+    )
+    .unwrap();
+    assert_eq!(
+        remelt::interpreter::run(&m, "f", &[0], 8).unwrap_err(),
+        "reached unreachable"
+    );
+    let mut s = generate(&m).unwrap();
+    s.push_str(
+        r#"
+ fn main(){
+     assert_eq!(run("f",&[0],8).unwrap_err(),"reached unreachable");
+     assert_eq!(run("f",&[1],8),Ok(0));
+ }"#,
+    );
+    build_and_run(&s, "freeze");
+}

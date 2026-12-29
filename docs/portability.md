@@ -1,0 +1,29 @@
+# Native portability checks
+
+The [Portability workflow](../.github/workflows/portability.yml) runs manually
+and on Thursdays at 04:41 UTC. It does not run on pushes or pull requests.
+Each matrix job uses the official Rust 1.100.1 toolchain and bundled Cargo,
+selects its target explicitly and runs the tests natively.
+
+| Hosted runner | Target | Linker |
+| --- | --- | --- |
+| ubuntu-24.04-arm | aarch64-unknown-linux-gnu | mold via the system compiler driver |
+| macos-15 | aarch64-apple-darwin | Apple system linker |
+| windows-2025 | x86_64-pc-windows-msvc | MSVC system linker |
+
+The action revision and Rust release are fixed. Hosted runner images and the
+Ubuntu mold package can change. The workflow prints compiler, Cargo and
+Linux mold versions. Use the log and commit SHA when reproducing a failure.
+The build uses the checked-in lockfile with Cargo networking disabled.
+Checkout and tool installation still need network access.
+
+With Ohm selected locally, run the same suite on the host with
+`cargo test --locked --offline --lib --test contract --test corpus --test optimization`.
+Set `RUSTFLAGS="-C link-arg=-fuse-ld=mold"` on Linux. These checks cover library
+semantics, instruction fixtures, deterministic corpus perturbation and
+optimization invariants. They do not call Clang or LLVM utilities. They do
+not establish foreign ABI compatibility, bitcode support or generated binary
+performance on these platforms.
+
+The initial local Linux x86-64 run passed 29 tests. The three hosted targets
+require independent workflow results before claiming platform support.

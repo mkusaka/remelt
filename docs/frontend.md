@@ -10,7 +10,7 @@ execution model needs. It is not a general replacement for the LLVM verifier.
 - Put each definition header, block label, instruction and closing brace on its
   own line. Use unquoted names and explicit argument identifiers. An unlabeled
   entry block takes the next unnamed slot after the numbered arguments.
-- Use opaque `ptr`, `void` results scalar `i1` through `i64`, `float` and `double`. Storage supports
+- Use opaque `ptr`, `void` results, scalar `i1` through `i64`, `float` and `double`. Storage supports
   pointers, float, double and i1/i8/i16/i32/i64 elements. Single-dimensional stack arrays
   support a zero base index and one variable element index.
 - Pass scalar float and double values as their unsigned bit patterns. Decimal
@@ -54,8 +54,8 @@ execution model needs. It is not a general replacement for the LLVM verifier.
   The intended scope is defined executions satisfying those promises. Poison
   propagation, ABI interoperability and arbitrary pointer representations are
   outside this contract.
-- Explicit poison and undef values, volatile and atomic accesses, inline
-  assembly, global storage, indirect calls, unreachable blocks and vector
+- Explicit poison and undef values outside scalar `freeze`, volatile and atomic accesses, inline
+  assembly, global storage, indirect calls, blocks without a path from entry and vector
   operations are among the unsupported inputs. Rejecting a module before
   emission keeps unsupported operations visible.
 

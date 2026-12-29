@@ -55,6 +55,11 @@ fn accepted(op: &str) -> (&'static str, u64) {
             "%v = bitcast i32 1065353216 to float\n%r = fptoui float %v to i8\nret i8 %r",
             1,
         ),
+        "unreachable" => (
+            "br i1 true, label %ok, label %bad\nok:\nret i8 3\nbad:\nunreachable",
+            3,
+        ),
+        "freeze" => ("%x = freeze i8 poison\n%y = xor i8 %x, %x\nret i8 %y", 0),
         "ret" => ("ret i8 42", 42),
         "br" => ("br label %exit\nexit:\nret i8 9", 9),
         "switch" => (
@@ -100,7 +105,7 @@ fn rejected(op: &str) -> &'static str {
         "indirectbr" => "indirectbr ptr %p, [label %dest]",
         "invoke" => "invoke void @g() to label %next unwind label %error",
         "resume" => "resume {ptr, i32} %e",
-        "unreachable" => "unreachable",
+
         "cleanupret" => "cleanupret from %pad unwind to caller",
         "catchret" => "catchret from %pad to label %next",
         "catchswitch" => "%r = catchswitch within none [label %exit] unwind to caller",
@@ -122,7 +127,7 @@ fn rejected(op: &str) -> &'static str {
         "extractvalue" => "%r = extractvalue {i8,i8} %p, 0",
         "insertvalue" => "%r = insertvalue {i8,i8} %p, i8 1, 0",
         "landingpad" => "%r = landingpad {ptr,i32} cleanup",
-        "freeze" => "%r = freeze i8 1",
+
         _ => panic!("no rejection example for {op}"),
     }
 }
@@ -178,7 +183,7 @@ fn documented_llvm19_inventory() {
         }
     }
     assert_eq!(ids, (1..=67).filter(|id| !matches!(id, 58 | 59)).collect());
-    assert_eq!(supported, 41);
+    assert_eq!(supported, 43);
 }
 
 #[test]

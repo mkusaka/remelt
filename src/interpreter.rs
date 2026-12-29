@@ -42,6 +42,7 @@ fn eval(module: &Module, id: usize, args: &[u64], m: &mut Machine, depth: usize)
             let r = |v: &Val| read(&regs, *v);
             match inst {
                 Nop => (),
+                Unreachable => return Err("reached unreachable"),
                 Fma(d, w, a, b, c) => regs[*d] = fma(*w, r(a), r(b), r(c))?,
                 Unary(d, op, w, v) => regs[*d] = unary(op, *w, r(v))?,
                 Copy(d, s, n, mv) => m.copy(r(d), r(s), r(n), *mv)?,

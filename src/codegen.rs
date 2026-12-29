@@ -163,6 +163,7 @@ pub fn run_with_buffer(name:&str,bytes:&mut [u8],args:&[u64],fuel:u64)->Result<u
                         writeln!(s, "m.copy({}, {}, {}, {mv})?;", expr(d), expr(a), expr(n))
                     }
                     Fill(d, v, n) => writeln!(s, "m.fill({}, {}, {})?;", expr(d), expr(v), expr(n)),
+                    Unreachable => writeln!(s, r#"return Err("reached unreachable");"#),
                     Alloca(d, n) => writeln!(s, "r[{d}] = m.alloc({n})?;"),
                     Load(d, w, p) => writeln!(s, "r[{d}] = m.load({}, {w})?;", expr(p)),
                     Store(w, v, p) => writeln!(s, "m.store({}, {w}, {})?;", expr(p), expr(v)),

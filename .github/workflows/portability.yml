@@ -1,0 +1,54 @@
+name: Portability
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '41 4 * * 4'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: portability-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: Native tests on ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+    env:
+      RUST_VERSION: 1.100.1
+      CARGO_TARGET_DIR: target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install mold on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y mold
+          echo 'RUSTFLAGS=-C link-arg=-fuse-ld=mold' >> "$GITHUB_ENV"
+          mold --version
+      - name: Install official Rust and Cargo
+        run: rustup toolchain install ${{ env.RUST_VERSION }} --profile minimal --target ${{ matrix.target }}
+      - name: Report toolchain
+        run: |
+          rustup run ${{ env.RUST_VERSION }} rustc -vV
+          rustup run ${{ env.RUST_VERSION }} cargo -V
+      - name: Run portable checks
+        run: >-
+          rustup run ${{ env.RUST_VERSION }} cargo test
+          --locked --offline --target ${{ matrix.target }}
+          --lib --test contract --test corpus --test optimization

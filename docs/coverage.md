@@ -4,7 +4,7 @@ This inventory follows the [LLVM 19.1.7 instruction definitions](https://github.
 IDs 58 and 59 are internal pass placeholders, leaving 65 assembly opcodes.
 The table uses assembly spellings. `subset` means at least one covered form
 has an executable example. `reject` means the frontend rejects the opcode
-itself. The totals (41 and 24) measure syntax categories, not program coverage
+itself. The totals (43 and 22) measure syntax categories, not program coverage
 or proof of semantic equivalence.
 
 Run `cargo test --locked --test contract` with the selected frontend. The test
@@ -23,7 +23,7 @@ additional context to be valid standalone LLVM programs.
 | 4 | `indirectbr` | reject | term |
 | 5 | `invoke` | reject | term |
 | 6 | `resume` | reject | term |
-| 7 | `unreachable` | reject | term |
+| 7 | `unreachable` | subset | term |
 | 8 | `cleanupret` | reject | term |
 | 9 | `catchret` | reject | term |
 | 10 | `catchswitch` | reject | term |
@@ -81,7 +81,7 @@ additional context to be valid standalone LLVM programs.
 | 64 | `extractvalue` | reject | other |
 | 65 | `insertvalue` | reject | other |
 | 66 | `landingpad` | reject | other |
-| 67 | `freeze` | reject | other |
+| 67 | `freeze` | subset | other |
 
 ## Where the subset ends
 
@@ -116,8 +116,9 @@ additional context to be valid standalone LLVM programs.
   lowered operations, so a switch need not cost one unit.
 - Execution assumes valid IR and satisfied semantic promises. Some attributes
   and flags, including `nsw`, `nuw`, `exact` and `inbounds`, are consumed
-  without checking their preconditions. Explicit `poison` and `undef` operands
-  are rejected. There is no deferred poison tracking. For example an oversized
+  without checking their preconditions. A scalar `freeze` preserves a concrete operand
+  and selects zero for literal `poison` and `undef`. Other uses of those literals
+  are rejected. Reaching the `unreachable` terminator raises a runtime error. There is no deferred poison tracking. For example an oversized
   shift can trap immediately even if its result would never be selected.
   Such executions are outside the equivalence claim.
 - Instruction diagnostics normally identify a line. Graph and module errors

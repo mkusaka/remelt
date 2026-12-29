@@ -2,7 +2,7 @@
 
 Melt LLVM IR. Forge Rust.
 
-Remelt translates a scalar subset of LLVM assembly into a standalone Rust
+Remelt translates an integer and floating-point subset of LLVM assembly into a standalone Rust
 library. The compiler, interpreter, runtime and emitted crate forbid unsafe
 Rust. The emitted crate uses the standard library and needs no LLVM at runtime.
 This is a development build. See the [input contract](docs/frontend.md)
@@ -67,6 +67,10 @@ cargo run --locked -- run twice.ll -- twice 21
 - [Translation and compilation cost](docs/performance.md)
 - [Release gates and decisions](docs/roadmap.md)
 - [Frontend and compatibility limits](docs/frontend.md)
+- [LLVM 19 opcode inventory](docs/coverage.md)
+- [Floating-point behavior](docs/floats.md)
+- [Portability checks](docs/portability.md)
+- [Reproducible build checks](docs/release.md)
 - [Memory, lowering and a scalar benchmark](docs/backend.md)
 - [Checks and proof scope](docs/ci.md)
 - [musl year conversion and DAG timing](docs/compat.md)

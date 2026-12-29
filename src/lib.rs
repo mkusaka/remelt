@@ -21,6 +21,7 @@ pub enum Val {
 #[derive(Debug, Clone)]
 pub enum Inst {
     Nop,
+    Unreachable,
     Fma(usize, u32, Val, Val, Val),
     Unary(usize, String, u32, Val),
     Copy(Val, Val, Val, bool),
