@@ -1,0 +1,80 @@
+//! Independent high-ID global storage must not disturb frame-local IDs.
+use crate::runtime::{Machine, gep};
+
+const FIRST: u64 = 0x8000_0000_0000_0000;
+const SECOND: u64 = FIRST + (1 << 32);
+
+#[test]
+fn globals_survive_restore_without_changing_buffer_addresses() {
+    let mut m = Machine::new(8);
+    let buf = m.alloc(4).unwrap();
+    m.store(buf, 32, 99).unwrap();
+    let mark = m.mark();
+    m.install_global(&[0x78, 0x56, 0x34, 0x12]).unwrap();
+    let local = m.alloc(8).unwrap();
+    m.install_global(&[0xff, 0x42, 0xcc, 0xdd]).unwrap();
+    assert_eq!(m.load(FIRST, 32), Ok(0x12345678));
+    assert_eq!(m.load(gep(SECOND, 1, 32, 1).unwrap(), 16), Ok(0xcc42));
+    assert_eq!(m.load(SECOND, 5), Ok(31));
+    m.restore(mark);
+    assert_eq!(m.mark(), mark);
+    assert_eq!(m.load(buf, 32), Ok(99));
+    assert_eq!(m.load(SECOND, 8), Ok(255));
+    assert!(m.load(local, 8).is_err());
+    assert_eq!(m.alloc(8), Ok(3 << 32));
+    assert!(m.load(FIRST + 1, 32).is_err());
+    assert!(m.load(SECOND + (1 << 32), 8).is_err());
+    assert!(m.load(u64::MAX, 8).is_err());
+}
+
+#[test]
+fn only_read_access_can_observe_global_bytes() {
+    let mut m = Machine::new(100);
+    m.install_global(&[1, 2, 3, 4]).unwrap();
+    let p = m.alloc(4).unwrap();
+    assert_eq!(m.store(FIRST, 8, 0), Err("read-only global"));
+    assert_eq!(m.fill(FIRST + 1, 0xff, 2), Err("read-only global"));
+    assert!(m.access(FIRST, 4).is_err());
+    for mode in [false, true] {
+        assert_eq!(m.copy(FIRST, p, 4, mode), Err("read-only global"));
+        assert_eq!(m.copy(FIRST, FIRST, 1, mode), Err("read-only global"));
+        m.copy(p, FIRST, 4, mode).unwrap();
+        assert_eq!(m.load(p, 32), Ok(0x04030201));
+        assert!(m.copy(p, FIRST + 1, 4, mode).is_err());
+        assert_eq!(m.load(p, 32), Ok(0x04030201));
+        m.copy(p + 1, FIRST + 2, 2, mode).unwrap();
+        assert_eq!(m.load(p, 32), Ok(0x04040301));
+    }
+    assert_eq!(m.load(FIRST, 32), Ok(0x04030201));
+}
+
+#[test]
+fn empty_bulk_operations_skip_checks_and_install_is_atomic_on_fuel_failure() {
+    let mut m = Machine::new(1);
+    assert_eq!(m.install_global(&[1, 2]), Err("out of fuel"));
+    m.install_global(&[42]).unwrap();
+    m.install_global(&[]).unwrap();
+    assert_eq!(m.load(FIRST, 8), Ok(42));
+    assert!(m.load(SECOND, 8).is_err());
+    m.copy(FIRST, 0, 0, false).unwrap();
+    m.copy(FIRST, u64::MAX, 0, true).unwrap();
+    m.fill(FIRST, 42, 0).unwrap();
+    assert_eq!(m.charge(1), Err("out of fuel"));
+}
+
+#[test]
+fn globals_and_stack_share_allocation_and_byte_budgets() {
+    let mut m = Machine::new(2);
+    m.install_global(&[1]).unwrap();
+    m.alloc((1 << 24) - 1).unwrap();
+    assert_eq!(m.install_global(&[2]), Err("memory limit"));
+    assert_eq!(m.alloc(1), Err("memory limit"));
+    m.restore(0);
+    m.install_global(&[2]).unwrap();
+    assert_eq!(m.load(SECOND, 8), Ok(2));
+    for _ in 2..65536 {
+        m.alloc(0).unwrap();
+    }
+    assert_eq!(m.install_global(&[]), Err("memory limit"));
+    assert_eq!(m.alloc(0), Err("memory limit"));
+}

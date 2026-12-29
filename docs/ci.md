@@ -11,7 +11,7 @@ tools and the separate fuzz workspace use third-party packages.
 | --- | --- | --- |
 | CI | Main, pull requests and manual runs | Stable Rust formatting, Clippy, nextest, doctests, release build and deterministic runtime mutations |
 | Extended verification | Main on runtime, harness, fuzz or extended workflow changes, Mondays at 03:17 UTC, and manual runs | Four independently reported jobs |
-| Upstream compatibility | Scheduled and manual runs only | Two musl differential scripts and a compiler-rt parity check using Clang 19 and mold |
+| Upstream compatibility | Scheduled and manual runs only | Two musl scripts, compiler-rt parity and zlib Adler-32 with Clang 19 and mold |
 | Kani | Extended | Mask, signed interpretation, byte extension, wrapping arithmetic, shifts, unary operations, fuel accounting and four-byte pointer offsets in the actual runtime |
 | Verus | Extended | The extracted address packing expression preserves both the allocation ID and the offset |
 | libFuzzer | Extended | Five minutes of UTF-8 parser and code generator inputs, seeded with a loop and a memory round trip |
@@ -148,3 +148,35 @@ done
     src/{buffer,codegen,dag,interpreter,main,opt,parser,runtime}.rs
 )
 ```
+
+## Runtime mutation review
+
+The [initial run](https://github.com/mkusaka/remelt/actions/runs/52472504753)
+reported 13 survivors. A local replay on the updated runtime with Ohm
+detected 12 of those 13 edits. The updated tests exercise the exact byte
+and allocation limits, nested frame restoration, fresh frame marks and all
+byte pairs for signed and unsigned min/max.
+
+The [next run](https://github.com/mkusaka/remelt/actions/runs/52472794977)
+also identified two distinct less-than mutations in the copy path.
+The overlapping-range check (now line 135) remains enabled. The test suite
+compares every source, destination and length in an eight-byte buffer
+against snapshot semantics, including adjacent ranges.
+
+The extended workflow runs mutations only against the library test suite
+with two parallel workers. The `--cargo-arg=--lib` flag applies to the
+build and test steps. This keeps compiler and CLI integration tests
+out of the per-mutant loop. Normal CI still runs those integration tests.
+The workflow excludes only these exact cargo-mutants 27.1.0 names.
+
+- `src/runtime.rs:140:35: replace < with <= in Machine::copy` compares
+  allocation indices after the equal-index case has branched away.
+  For distinct indices both conditions select the same slice split.
+- `src/runtime.rs:206:38: replace | with ^ in pack` combines an address
+  masked to its high half and a zero-extended 32-bit offset. With no
+  overlapping bits, OR and XOR always give the same value.
+
+The anchored filters include locations, operators and function names.
+When source positions change, review the new listing before updating
+either expression. Local replay of selected mutants does not establish
+the full mutation score.

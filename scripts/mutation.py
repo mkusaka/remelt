@@ -18,16 +18,19 @@ mutations = [
     ("signed(a, w) >= signed(b, w)", "signed(a, w) > signed(b, w)"),
     ("value.count_ones()", "value.count_zeros()"),
     ("value.reverse_bits()", "value.swap_bytes()"),
-    ("u64::from_le_bytes(buf)", "u64::from_be_bytes(buf)"),
+    ("\n        Ok(u64::from_le_bytes(buf)", "\n        Ok(u64::from_be_bytes(buf)"),
+    ("return Ok(u64::from_le_bytes(buf)", "return Ok(u64::from_be_bytes(buf)"),
+    ("self.charge(bytes.len() as u64)?", "self.charge(0)?"),
     ("self.fuel.checked_sub(n)", "self.fuel.checked_add(n)"),
-    ("self.next_id.checked_add(1)", "self.next_id.checked_add(0)"),
+    ("self.next_id += 1;", "self.next_id += 0;"),
     ("self.stack.drain(mark..)", "self.stack.drain(self.stack.len()..)"),
 ]
 
 with tempfile.TemporaryDirectory() as tmp:
     work = Path(tmp)
-    (work / "properties.rs").write_bytes((root / "src/properties.rs").read_bytes())
-    (work / "suite.rs").write_text("#![forbid(unsafe_code)]\nmod runtime; mod properties;\n")
+    for name in ["properties.rs", "global_tests.rs"]:
+        (work / name).write_bytes((root / "src" / name).read_bytes())
+    (work / "suite.rs").write_text("#![forbid(unsafe_code)]\nmod runtime; mod properties; mod global_tests;\n")
     def run(text):
         (work / "runtime.rs").write_text(text)
         subprocess.run(["rustc", "--edition=2024", "--test", "suite.rs", "-Awarnings",

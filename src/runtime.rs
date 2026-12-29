@@ -1,12 +1,16 @@
 // Included verbatim in generated Rust. Guest addresses never reach the host as pointers.
 const MEMORY_LIMIT: usize = 16 * 1024 * 1024;
 const ALLOCATION_LIMIT: usize = 65536;
+// Lower allocation IDs belong to dynamic storage. Globals are immutable,
+// dense in declaration order and independent of stack marks and host buffers.
+const GLOBAL_BASE: u32 = 0x8000_0000;
 pub(crate) type Trap<T> = Result<T, &'static str>;
 
 pub(crate) struct Machine {
     fuel: u64,
     next_id: u32,
     stack: Vec<Allocation>,
+    globals: Vec<Box<[u8]>>,
     live: usize,
 }
 
@@ -21,6 +25,7 @@ impl Machine {
             fuel,
             next_id: 0,
             stack: Vec::new(),
+            globals: Vec::new(),
             live: 0,
         }
     }
@@ -30,12 +35,40 @@ impl Machine {
         Ok(())
     }
 
-    pub(crate) fn alloc(&mut self, size: u64) -> Trap<u64> {
-        let n = usize::try_from(size).map_err(|_| "allocation size")?;
-        if n > MEMORY_LIMIT - self.live || self.stack.len() >= ALLOCATION_LIMIT {
+    fn check_allocation(&self, n: usize) -> Trap<()> {
+        if n > MEMORY_LIMIT - self.live || self.stack.len() + self.globals.len() >= ALLOCATION_LIMIT
+        {
             return Err("memory limit");
         }
-        self.next_id = self.next_id.checked_add(1).ok_or("allocation id limit")?;
+        Ok(())
+    }
+
+    pub(crate) fn install_global(&mut self, bytes: &[u8]) -> Trap<()> {
+        self.check_allocation(bytes.len())?;
+        self.charge(bytes.len() as u64)?;
+        self.globals.push(Box::from(bytes));
+        self.live += bytes.len();
+        Ok(())
+    }
+
+    fn global_slice(globals: &[Box<[u8]>], ptr: u64, n: usize) -> Trap<&[u8]> {
+        let id = (ptr >> 32) as u32;
+        let index = id.checked_sub(GLOBAL_BASE).ok_or("invalid allocation")?;
+        let bytes = globals.get(index as usize).ok_or("invalid allocation")?;
+        let offset = ptr as u32 as usize;
+        bytes
+            .get(offset..)
+            .and_then(|tail| tail.get(..n))
+            .ok_or("out of bounds")
+    }
+
+    pub(crate) fn alloc(&mut self, size: u64) -> Trap<u64> {
+        let n = usize::try_from(size).map_err(|_| "allocation size")?;
+        self.check_allocation(n)?;
+        if self.next_id >= GLOBAL_BASE - 1 {
+            return Err("allocation id limit");
+        }
+        self.next_id += 1;
         self.live += n;
         self.stack.push(Allocation {
             id: self.next_id,
@@ -52,6 +85,9 @@ impl Machine {
 
     fn locate(&self, ptr: u64, n: usize) -> Trap<(usize, std::ops::Range<usize>)> {
         let id = (ptr >> 32) as u32;
+        if id >= GLOBAL_BASE {
+            return Err("read-only global");
+        }
         let offset = ptr as u32 as usize;
         let index = self
             .stack
@@ -86,6 +122,13 @@ impl Machine {
         self.charge(count)?;
         let n = usize::try_from(count).map_err(|_| "out of bounds")?;
         let (d, dst) = self.locate(dest, n)?;
+        if (src >> 32) as u32 >= GLOBAL_BASE {
+            let bytes = Self::global_slice(&self.globals, src, n)?;
+            for (slot, &byte) in self.stack[d].bytes[dst].iter_mut().zip(bytes) {
+                *slot = Some(byte);
+            }
+            return Ok(());
+        }
         let (s, source) = self.locate(src, n)?;
         if d == s {
             // LLVM memcpy allows equal pointers. Only memmove allows partial overlap.
@@ -114,6 +157,14 @@ impl Machine {
 
     pub(crate) fn load(&mut self, ptr: u64, width: u32) -> Trap<u64> {
         let mut buf = [0; 8];
+        if (ptr >> 32) as u32 >= GLOBAL_BASE {
+            let n = width.div_ceil(8) as usize;
+            let source = Self::global_slice(&self.globals, ptr, n)?;
+            buf.get_mut(..n)
+                .ok_or("invalid load width")?
+                .copy_from_slice(source);
+            return Ok(u64::from_le_bytes(buf) & mask(width));
+        }
         for (out, byte) in buf
             .iter_mut()
             .zip(self.access(ptr, width.div_ceil(8) as usize)?)

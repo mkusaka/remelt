@@ -461,6 +461,135 @@ fn float_constant(text: &str, width: u32) -> Parsed<Val> {
     Ok(Val::Imm(u64::from(narrow.to_bits())))
 }
 
+fn int_literal(s: &str, w: u32) -> Parsed<u64> {
+    if s == "false" && w == 1 {
+        return Ok(0);
+    }
+    if s == "true" && w == 1 {
+        return Ok(1);
+    }
+    let v = s
+        .parse::<i128>()
+        .map_err(|_| "invalid integer or unsupported constant")?;
+    if v < -(1i128 << (w - 1)) || v >= 1i128 << w {
+        return Err("constant outside integer range".into());
+    }
+    Ok(v as u64 & (u64::MAX >> (64 - w)))
+}
+
+// A quoted LLVM byte string uses two hex digits per escape, or a doubled
+// backslash. Commas, semicolons and metadata-looking text inside it are data.
+fn byte_string(c: &mut Cursor<'_>, out: &mut Vec<u8>, expected: usize) -> Parsed<()> {
+    let raw =
+        c.0.trim_start()
+            .strip_prefix("c\"")
+            .ok_or("expected byte string")?;
+    let (text, tail) = raw.split_once('"').ok_or("unterminated byte string")?;
+    let mut chars = text.bytes();
+    while let Some(b) = chars.next() {
+        if out.len() == expected {
+            return Err("byte string too long".into());
+        }
+        if b != b'\\' {
+            out.push(b);
+            continue;
+        }
+        let first = chars.next().ok_or("incomplete byte escape")?;
+        if first == b'\\' {
+            out.push(first);
+            continue;
+        }
+        let second = chars.next().ok_or("incomplete byte escape")?;
+        let hex = |n: u8| char::from(n).to_digit(16).ok_or("invalid byte escape");
+        out.push(((hex(first)? << 4) | hex(second)?) as u8);
+    }
+    if out.len() != expected {
+        return Err("byte string too short".into());
+    }
+    c.0 = tail;
+    Ok(())
+}
+
+fn constant_array(line: &str, budget: usize) -> Parsed<(&str, Vec<u8>)> {
+    let mut c = Cursor(line);
+    let name = c.name('@')?;
+    c.expect("=")?;
+    if !c.take("private") && !c.take("internal") {
+        return Err("expected private or internal linkage".into());
+    }
+    if !c.take("unnamed_addr") {
+        c.take("local_unnamed_addr");
+    }
+    c.expect("constant")?;
+    if !c.take("[") {
+        return Err("expected integer array initializer".into());
+    }
+    let count = c
+        .next()?
+        .parse::<usize>()
+        .map_err(|_| "invalid constant array length")?;
+    c.expect("x")?;
+    let ty = c.ty()?;
+    let width = ty.integer()?;
+    if !matches!(width, 8 | 16 | 32 | 64) {
+        return Err("unsupported constant element width".into());
+    }
+    let bytes = ty.bytes()?;
+    let size = count
+        .checked_mul(bytes)
+        .filter(|n| *n <= budget)
+        .ok_or("global byte budget exceeded")?;
+    c.expect("]")?;
+    let mut data = Vec::with_capacity(size);
+    if c.take("zeroinitializer") {
+        data.resize(size, 0);
+    } else if width == 8 && c.0.trim_start().starts_with("c\"") {
+        byte_string(&mut c, &mut data, size)?;
+    } else {
+        c.expect("[")?;
+        for i in 0..count {
+            if i > 0 {
+                c.expect(",")?;
+            }
+            if c.ty()? != ty {
+                return Err("global element type mismatch".into());
+            }
+            let bits = int_literal(c.next()?, width)?;
+            data.extend_from_slice(&bits.to_le_bytes()[..bytes]);
+        }
+        c.expect("]")?;
+    }
+    let mut aligned = false;
+    while c.take(",") {
+        if c.take("align") {
+            if aligned {
+                return Err("duplicate global alignment".into());
+            }
+            aligned = true;
+            c.alignment()?;
+        } else {
+            c.name('!')?;
+            c.name('!')?
+                .parse::<u32>()
+                .map_err(|_| "expected numbered metadata reference")?;
+        }
+    }
+    c.end()?;
+    Ok((name, data))
+}
+
+fn strip_comment(line: &str) -> &str {
+    let mut quoted = false;
+    for (i, b) in line.bytes().enumerate() {
+        match b {
+            b'"' => quoted = !quoted,
+            b';' if !quoted => return &line[..i],
+            _ => (),
+        }
+    }
+    line
+}
+
 struct Use {
     reg: usize,
     ty: Ty,
@@ -470,6 +599,7 @@ struct Use {
 }
 
 struct Decoder<'a, 'b> {
+    globals: &'b BTreeMap<&'a str, usize>,
     types: &'b BTreeMap<&'a str, Storage>,
     layout: StructLayout,
     body: &'b Body<'a>,
@@ -510,20 +640,16 @@ impl Decoder<'_, '_> {
             });
             return Ok(Val::Reg(reg));
         }
+        if ty == Ty::Ptr && c.0.trim_start().starts_with('@') {
+            let name = c.name('@')?;
+            let id = *self.globals.get(name).ok_or("unknown global")?;
+            return Ok(Val::Imm((0x8000_0000u64 + id as u64) << 32));
+        }
         let s = c.next()?;
         match (ty, s) {
-            (Ty::Ptr, "null") | (Ty::Int(1), "false") => Ok(Val::Imm(0)),
-            (Ty::Int(1), "true") => Ok(Val::Imm(1)),
+            (Ty::Ptr, "null") => Ok(Val::Imm(0)),
             (Ty::Float(width), _) => float_constant(s, width),
-            (Ty::Int(w), _) => {
-                let v = s
-                    .parse::<i128>()
-                    .map_err(|_| "invalid integer or unsupported constant")?;
-                if v < -(1i128 << (w - 1)) || v >= 1i128 << w {
-                    return Err("constant outside integer range".into());
-                }
-                Ok(Val::Imm(v as u64 & (u64::MAX >> (64 - w))))
-            }
+            (Ty::Int(w), _) => int_literal(s, w).map(Val::Imm),
             _ => Err("unsupported constant".into()),
         }
     }
@@ -1244,12 +1370,15 @@ pub fn parse(input: &str) -> Parsed<Module> {
     let mut instructions = 0;
     let mut struct_layout = None;
     let mut type_lines = Vec::new();
+    let mut globals = Vec::new();
+    let mut global_ids = BTreeMap::new();
+    let mut budget = 1024 * 1024;
     for (idx, raw) in input.lines().enumerate() {
         let n = idx + 1;
         if raw.len() > 65536 {
             return Err(format!("line {n}: line too long"));
         }
-        let line = raw.split(';').next().unwrap_or_default().trim();
+        let line = strip_comment(raw).trim();
         if line.is_empty() {
             continue;
         }
@@ -1266,6 +1395,17 @@ pub fn parse(input: &str) -> Parsed<Module> {
             }
             let s = line.split(", !").next().unwrap_or_default().trim_end();
             lines.push((n, s));
+        } else if line.starts_with('@') {
+            if globals.len() >= 1024 {
+                return Err(format!("line {n}: too many globals"));
+            }
+            let (name, data) =
+                constant_array(line, budget).map_err(|e| format!("line {n}: global: {e}"))?;
+            if global_ids.insert(name, globals.len()).is_some() {
+                return Err(format!("line {n}: duplicate global"));
+            }
+            budget -= data.len();
+            globals.push(data);
         } else if line.starts_with('%') {
             if type_lines.len() >= 1024 {
                 return Err(format!("line {n}: too many named structs"));
@@ -1335,6 +1475,9 @@ pub fn parse(input: &str) -> Parsed<Module> {
     }
     let mut signatures = BTreeMap::new();
     for (i, body) in bodies.iter().enumerate() {
+        if global_ids.contains_key(body.sig.name) {
+            return Err("global name conflicts with function".into());
+        }
         if signatures.insert(body.sig.name, (i, &body.sig)).is_some() {
             return Err("duplicate function".into());
         }
@@ -1347,6 +1490,7 @@ pub fn parse(input: &str) -> Parsed<Module> {
         }
         functions.push(
             Decoder {
+                globals: &global_ids,
                 layout,
                 types: &types,
                 body,
@@ -1360,12 +1504,115 @@ pub fn parse(input: &str) -> Parsed<Module> {
             .decode()?,
         );
     }
-    Ok(Module { functions })
+    Ok(Module { globals, functions })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserve_global_bytes_and_distinguish_trailing_metadata() {
+        let m = parse(
+            r#"
+@a = private unnamed_addr constant [7 x i8] c";, !\22\\\00", align 1, !dbg !42 ; comment
+@b = internal local_unnamed_addr constant [2 x i16] [i16 -2, i16 291], align 2
+@c = private constant [2 x i64] zeroinitializer
+define ptr @get() {
+  ret ptr @b
+}
+"#,
+        )
+        .unwrap();
+        assert_eq!(m.globals[0], b";, !\"\\\0");
+        assert_eq!(m.globals[1], [0xfe, 0xff, 0x23, 1]);
+        assert_eq!(m.globals[2], [0; 16]);
+        assert!(matches!(
+            m.functions[0].blocks[0][0],
+            Inst::Ret(Some(Val::Imm(0x8000_0001_0000_0000)))
+        ));
+    }
+
+    #[test]
+    fn reject_malformed_or_mutable_globals() {
+        for declaration in [
+            "global [1 x i8] [i8 1]",
+            "internal global [1 x i8] [i8 1]",
+            "external constant [1 x i8]",
+            "private constant i32 1",
+            "private constant [2 x i8] [i8 3]",
+            "private constant [1 x i8] [i8 3, i8 4]",
+            "private constant [1 x i8] [i16 3]",
+            "private constant [1 x i8] [i8 256]",
+            "private constant [1 x i8] [i8 -129]",
+            "private constant [1 x i7] [i7 1]",
+            "private constant [1 x ptr] [ptr null]",
+            "private constant [1 x [1 x i8]] zeroinitializer",
+            "private constant [1 x i32] zeroinitializer, align 3",
+            "private constant [1 x i32] zeroinitializer, align 1, align 4",
+            "private constant [1 x i8] zeroinitializer, !dbg !oops",
+            "private constant [1 x i8] zeroinitializer, !dbg !3 extra",
+            r#"private constant [1 x i8] c";"#,
+            r#"private constant [1 x i8] c"\0""#,
+            r#"private constant [1 x i8] c"\0G""#,
+            r#"private constant [1 x i8] c"aa""#,
+            r#"private constant [1 x i8] c"""#,
+            r#"private constant [1 x i8] c";" garbage"#,
+            r#"private constant [1 x i16] c"AA""#,
+        ] {
+            let ir = format!("@g = {declaration}\ndefine void @f() {{\nret void\n}}");
+            assert!(
+                parse(&ir).unwrap_err().starts_with("line 1: global:"),
+                "{declaration}"
+            );
+        }
+    }
+
+    #[test]
+    fn global_symbols_and_decoded_size_are_bounded() {
+        let one = "@x = private constant [1 x i8] zeroinitializer\n";
+        let max = "@big = private constant [131072 x i64] zeroinitializer\n";
+        let body = "define void @f() {\nret void\n}";
+        assert!(parse(&format!("{max}{body}")).is_ok());
+        assert!(
+            parse(&format!("{one}{max}{body}"))
+                .unwrap_err()
+                .contains("budget")
+        );
+        assert!(
+            parse(&format!("{one}{one}{body}"))
+                .unwrap_err()
+                .contains("duplicate global")
+        );
+        assert!(
+            parse(&format!("{}{body}", one.replace("@x", "@f")))
+                .unwrap_err()
+                .contains("conflicts")
+        );
+        assert!(
+            parse("define ptr @f() {\nret ptr @missing\n}")
+                .unwrap_err()
+                .contains("unknown global")
+        );
+        let mut declarations = String::new();
+        for i in 0..1024 {
+            declarations.push_str(&one.replace("@x", &format!("@g{i}")));
+        }
+        assert!(parse(&format!("{declarations}{body}")).is_ok());
+        assert!(
+            parse(&format!("{declarations}{one}{body}"))
+                .unwrap_err()
+                .contains("too many globals")
+        );
+        assert!(
+            parse(&format!(
+                "@g = private constant [{} x i64] zeroinitializer\n{body}",
+                usize::MAX
+            ))
+            .unwrap_err()
+            .contains("budget")
+        );
+    }
 
     #[test]
     fn implicit_entry_and_forward_reference() {

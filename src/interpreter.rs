@@ -13,6 +13,11 @@ fn eval(module: &Module, id: usize, args: &[u64], m: &mut Machine, depth: usize)
     if depth >= 64 {
         return Err("call depth");
     }
+    if depth == 0 {
+        for bytes in &module.globals {
+            m.install_global(bytes)?
+        }
+    }
     let f = &module.functions[id];
     if args.len() != f.args.len() {
         return Err("argument count");

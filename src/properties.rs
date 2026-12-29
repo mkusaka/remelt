@@ -173,3 +173,103 @@ fn unary_intrinsics_match_byte_and_word_operations() {
         );
     }
 }
+
+#[test]
+fn nested_frames_release_exactly_their_own_memory_budget() {
+    // Exercise the published limits independently of the runtime constants.
+    const BYTES: u64 = 16_777_216;
+    let mut m = Machine::new(0);
+    assert_eq!(m.mark(), 0);
+    let base = m.alloc(BYTES - 8).unwrap();
+    m.store(base + BYTES - 9, 8, 123).unwrap();
+    let parent = m.mark();
+    assert_eq!(parent, 1);
+    assert!(m.alloc(9).is_err());
+    assert_eq!(m.mark(), parent);
+    let child = m.alloc(3).unwrap();
+    let nested = m.mark();
+    assert_eq!(nested, 2);
+    let tail = m.alloc(5).unwrap();
+    assert!(m.alloc(1).is_err());
+    m.restore(nested);
+    assert!(m.load(tail, 8).is_err());
+    assert!(m.alloc(6).is_err());
+    m.alloc(5).unwrap();
+    m.restore(parent);
+    assert!(m.load(child, 8).is_err());
+    assert_eq!(m.load(base + BYTES - 9, 8), Ok(123));
+    assert!(m.alloc(9).is_err());
+    m.alloc(8).unwrap();
+    assert!(m.alloc(1).is_err());
+}
+
+#[test]
+fn empty_allocations_still_use_slots_until_restore() {
+    let mut m = Machine::new(0);
+    for _ in 0..65_536 {
+        m.alloc(0).unwrap();
+    }
+    assert_eq!(m.mark(), 65_536);
+    assert!(m.alloc(0).is_err());
+    m.restore(65_535);
+    m.alloc(1).unwrap();
+    assert!(m.alloc(0).is_err());
+    m.restore(0);
+    assert_eq!(m.mark(), 0);
+}
+
+#[test]
+fn invalid_bulk_ranges_leave_initialized_bytes_intact() {
+    let mut m = Machine::new(32);
+    let p = m.alloc(4).unwrap();
+    let q = m.alloc(4).unwrap();
+    m.store(p, 32, 0xaabbccdd).unwrap();
+    m.store(q, 32, 0x12345678).unwrap();
+    assert!(m.copy(q, p + 1, 4, false).is_err());
+    assert!(m.copy(q + 1, p, 4, true).is_err());
+    assert!(m.fill(q + 1, 0, 4).is_err());
+    assert!(m.copy(p, 0, 1, false).is_err());
+    assert_eq!(m.load(p, 32), Ok(0xaabbccdd));
+    assert_eq!(m.load(q, 32), Ok(0x12345678));
+    assert!(m.access(p + 1, usize::MAX).is_err());
+    assert_eq!(m.access(p + 4, 0).unwrap().len(), 0);
+    assert!(m.access(p + 5, 0).is_err());
+}
+
+#[test]
+fn unsupported_numeric_forms_trap() {
+    use crate::runtime::{fma, unary};
+    assert!(bin("unknown", 32, 0, 1).is_err());
+    assert!(cmp("unknown", 32, 0, 1).is_err());
+    assert!(cmp("funknown", 32, 0, 1).is_err());
+    assert!(cmp("foeq", 16, 0, 1).is_err());
+    assert!(cast("uitofp", 1, 1, 16).is_err());
+    assert!(cast("fptosi", 16, 0, 1).is_err());
+    assert!(cast("fptoui", 32, 0, 65).is_err());
+    assert!(cast("bitcast", 16, 1, 16).is_err());
+    assert!(cast("fptrunc", 32, 1, 32).is_err());
+    assert!(cast("fpext", 32, 1, 32).is_err());
+    assert!(unary("ctpop", 0, 1).is_err());
+    assert!(unary("abs", 65, 1).is_err());
+    assert!(unary("fneg", 8, 1).is_err());
+    assert!(fma(16, 1, 2, 3).is_err());
+}
+
+#[test]
+fn integer_to_float_casts_use_the_declared_input_width() {
+    for (raw, signed, unsigned) in [
+        (0x0180, -128.0_f64, 128.0_f64),
+        (0xff7f, 127.0, 127.0),
+        (0x03ff, -1.0, 255.0),
+    ] {
+        for (op, expected) in [("sitofp", signed), ("uitofp", unsigned)] {
+            assert_eq!(cast(op, 8, raw, 64), Ok(expected.to_bits()));
+            assert_eq!(
+                cast(op, 8, raw, 32),
+                Ok(u64::from((expected as f32).to_bits()))
+            );
+        }
+    }
+    assert!(cast("uitofp", 0, 3, 32).is_err());
+    assert!(cast("sitofp", 65, 3, 64).is_err());
+}

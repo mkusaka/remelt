@@ -7,6 +7,7 @@ use std::{env, fs};
 #[test]
 fn standalone_safe_rust_handles_calls_and_parallel_phi() {
     let m = Module {
+        globals: vec![],
         functions: vec![
             Function {
                 name: "swap".into(),
@@ -191,6 +192,7 @@ fn main() {
 #[test]
 fn bulk_memory_preserves_byte_state_and_charges_fuel() {
     let module = Module {
+        globals: vec![],
         functions: vec![Function {
             name: "bulk".into(),
             args: vec![8],
@@ -321,4 +323,64 @@ b:
  }"#,
     );
     build_and_run(&s, "freeze");
+}
+
+#[test]
+fn constant_tables_are_readable_but_not_writable() {
+    let input = r#"
+@text = private unnamed_addr constant [5 x i8] c"A;\22\5C\00", align 1
+@table = internal unnamed_addr constant [3 x i32] [i32 11, i32 -1, i32 42], align 4
+define i8 @byte(i64 %i) {
+ %p = getelementptr inbounds [5 x i8], ptr @text, i64 0, i64 %i
+ %b = load i8, ptr %p
+ ret i8 %b
+}
+define i32 @read(i64 %i) {
+ %p = getelementptr inbounds [3 x i32], ptr @table, i64 0, i64 %i
+ %v = load i32, ptr %p
+ ret i32 %v
+}
+define void @write() {
+ store i32 7, ptr @table
+ ret void
+}
+define i32 @caller() {
+ %v = call i32 @read(i64 2)
+ ret i32 %v
+}
+define void @copy(ptr %dst) {
+ call void @llvm.memcpy.p0.p0.i64(ptr %dst, ptr @text, i64 5, i1 false)
+ ret void
+}
+"#;
+    let m = remelt::parser::parse(input).unwrap();
+    let run = |name: &str, args: &[u64], fuel| remelt::interpreter::run(&m, name, args, fuel);
+    for (i, b) in [65, 59, 34, 92, 0].into_iter().enumerate() {
+        assert_eq!(run("byte", &[i as u64], 20), Ok(b));
+    }
+    assert_eq!(run("read", &[1], 20), Ok(4294967295));
+    assert_eq!(run("caller", &[], 22), Ok(42));
+    assert!(run("caller", &[], 21).is_err());
+    assert!(run("write", &[], 25).is_err());
+    assert!(run("read", &[3], 25).is_err());
+    let mut bytes = [0; 5];
+    remelt::interpreter::run_with_buffer(&m, "copy", &mut bytes, &[], 34).unwrap();
+    assert_eq!(bytes, [65, 59, 34, 92, 0]);
+    let mut s = generate(&m).unwrap();
+    s.push_str(
+        r#"
+fn main(){
+    assert_eq!(run("caller",&[],22),Ok(42));
+    assert!(run("caller",&[],21).is_err());
+    assert_eq!(run("read",&[0],20),Ok(11));
+    assert_eq!(run("read",&[1],20),Ok(4294967295));
+    assert!(run("write",&[],25).is_err());
+    assert!(run("read",&[3],25).is_err());
+    let mut bytes=[0;5];
+    run_with_buffer("copy",&mut bytes,&[],34).unwrap();
+    assert_eq!(bytes,[65,59,34,92,0]);
+}
+"#,
+    );
+    build_and_run(&s, "tables");
 }

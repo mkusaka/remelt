@@ -4,6 +4,7 @@ pub mod parser;
 mod poison;
 #[derive(Debug, Clone)]
 pub struct Module {
+    pub globals: Vec<Vec<u8>>,
     pub functions: Vec<Function>,
 }
 #[derive(Debug, Clone)]
@@ -53,3 +54,6 @@ mod proofs;
 #[cfg(test)]
 mod properties;
 mod runtime;
+
+#[cfg(test)]
+mod global_tests;

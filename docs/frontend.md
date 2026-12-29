@@ -55,9 +55,35 @@ execution model needs. It is not a general replacement for the LLVM verifier.
   propagation, ABI interoperability and arbitrary pointer representations are
   outside this contract.
 - Explicit undef values outside scalar `freeze`, volatile and atomic accesses, inline
-  assembly, global storage, indirect calls, blocks without a path from entry and vector
+  assembly, mutable global storage, indirect calls, blocks without a path from entry and vector
   operations are among the unsupported inputs. Rejecting a module before
   emission keeps unsupported operations visible.
+
+## Read-only globals
+
+The module can contain 1,024 private or internal constant arrays totaling
+at most 1 MiB of decoded bytes. The budget includes `zeroinitializer` arrays.
+Supported elements are i8, i16, i32 and i64, with little-endian storage.
+Each initializer must match the declared length and element type exactly.
+
+```llvm
+@weights = internal constant [2 x i32] [i32 7, i32 -1], align 4
+@label = private unnamed_addr constant [4 x i8] c"A;B\00", align 1
+```
+
+LLVM byte strings decode two hexadecimal digits after a backslash or a
+doubled backslash. No terminator is added. A semicolon or metadata-like
+sequence inside the string is data. Trailing alignment and numbered metadata
+attachments are parsed separately. Address operands such as `ptr @weights`
+refer to guest storage by declaration order. No recursive constant expressions,
+relocations, mutable objects, scalar globals or aggregate initializers beyond
+these arrays are accepted.
+
+For LZ4 1.10.0 the Clang 19 size-optimized and -O2 modules passed the three
+array declarations but reached the 512-block function budget while collecting
+`LZ4_compress_fast_continue`. At -O0 the earlier blocker was a non-array
+constant initialized with `%union.anon { i32 1 }`. Later type resolution and
+execution remain unverified for these modules.
 
 ## Literal and named struct layout
 

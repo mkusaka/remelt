@@ -46,6 +46,7 @@ pub fn run_with_buffer(name:&str,bytes:&mut [u8],args:&[u64],fuel:u64)->Result<u
 }
 
 fn execute(name: &str, args: &[u64], m: &mut Machine) -> Trap<u64> {
+    install(m)?;
     let mut callers = Vec::<Frame>::new();
     let mut phis = Vec::<(usize,u64)>::new();
     let mut fr = match name {
@@ -72,7 +73,8 @@ pub fn generate(module: &Module) -> Result<String, String> {
         "#![forbid(unsafe_code)]\n#![allow(dead_code, unused_mut, unused_variables, unused_assignments)]\n",
     );
     s.push_str(include_str!("runtime.rs"));
-    if !module.functions.is_empty()
+    if module.globals.is_empty()
+        && !module.functions.is_empty()
         && module.functions.len() <= 128
         && module.functions.iter().all(|f| {
             f.regs <= 128
@@ -97,7 +99,22 @@ pub fn generate(module: &Module) -> Result<String, String> {
         return scalar_module(s, module);
     }
     s.push_str(include_str!("buffer.rs"));
-    if dag::emit(&mut s, module)? {
+    s.push_str("fn install(m: &mut Machine) -> Trap<()> {\n");
+    for bytes in &module.globals {
+        // Escape every byte, including source paths, quotes and control bytes.
+        s.push_str("m.install_global(b\"");
+        for byte in bytes {
+            write!(s, "\\x{byte:02x}").unwrap();
+        }
+        s.push_str("\")?;\n");
+        if s.len() > SOURCE_LIMIT {
+            return Err("generated source size limit".into());
+        }
+    }
+    s.push_str("Ok(())}\n");
+    if !module.globals.is_empty() {
+        s.push_str("fn direct(_: &str,_: &[u64],_: &mut u64) -> Option<Trap<u64>> {None}\n");
+    } else if dag::emit(&mut s, module)? {
         s.push_str(
             r#"
 pub fn run(name:&str,args:&[u64],mut fuel:u64)->Result<u64,String>{

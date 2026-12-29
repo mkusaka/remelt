@@ -16,6 +16,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: extended-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   verify:
     name: ${{ matrix.check }}
@@ -66,8 +70,12 @@ jobs:
       - name: Test sensitivity to runtime changes
         if: matrix.check == 'mutation'
         run: |
-          cargo install --locked cargo-mutants
-          cargo mutants --file src/runtime.rs --timeout 90
+          cargo install --locked --version 27.1.0 cargo-mutants
+          # See docs/ci.md. Only the two reviewed, equivalent changes are excluded.
+          cargo mutants --file src/runtime.rs --jobs 2 --timeout 90 \
+            --exclude-re '^src/runtime\.rs:140:35: replace < with <= in Machine::copy$' \
+            --exclude-re '^src/runtime\.rs:206:38: replace \| with \^ in pack$' \
+            --cargo-arg=--lib
 
   compatibility:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -92,3 +100,5 @@ jobs:
         run: bash scripts/compat-extra.sh
       - name: Compare compiler-rt parity with bit counts
         run: bash scripts/compat-compiler-rt.sh
+      - name: Compare zlib Adler-32 with native C and Rust
+        run: bash scripts/compat-zlib.sh
