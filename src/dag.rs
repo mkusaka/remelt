@@ -80,6 +80,12 @@ pub(super) fn emit(out: &mut String, module: &Module) -> Result<bool, String> {
     out.push_str("_=>None,}}\n");
     let complete = !items.is_empty() && items.len() == module.functions.len();
     for (id, f, plan) in items {
+        super::entry_header(out, id, f);
+        writeln!(
+            out,
+            "let mut remaining = fuel; dag{id}(args, &mut remaining) }}"
+        )
+        .unwrap();
         writeln!(out,"fn dag{id}(args:&[u64],fuel:&mut u64)->Trap<u64>{{if args.len()!={}{{return Err(\"argument count\")}} let mut r=[0u64;{}];let mut pc=0usize;",f.args.len(),f.regs).unwrap();
         for (i, w) in f.args.iter().enumerate() {
             writeln!(out, "r[{i}]=args[{i}]&mask({w});").unwrap();

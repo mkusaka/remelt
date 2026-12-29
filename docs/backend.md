@@ -27,15 +27,15 @@ A small scalar-only module without globals uses a direct match on its entry poin
 array of registers. Successful execution needs no heap allocation, frame stack or
 block dispatcher. The current threshold is at most 128 functions with at most
 128 registers each. Every function must have a single block containing only
-unary or binary operations, comparisons, integer conversions, selects, no-ops
-and a return.
+scalar operations, including arithmetic, comparisons, conversions, fused
+multiply-add, selects, no-ops and a return.
 Private scalar slots promoted to register copies can enter this path. No-ops
 consume fuel even when they emit no Rust expression.
-Mixing in any other function selects the general backend for the whole module.
+Other modules go through the acyclic and general selection described below.
 These thresholds bound the size of local arrays. Their performance on large
 functions has not been established.
 
-Inside a mixed module the general backend specializes scalar entry points
+Inside a mixed module without globals the general backend specializes scalar entry points
 with 2 to 64 acyclic blocks, at most 128 registers and no calls or memory
 operations. A topological pass orders blocks independently of source layout.
 Each edge stages all incoming PHI values before assigning them. A block guard
@@ -44,6 +44,13 @@ fall back to the general dispatcher. When every function qualifies, the emitter 
 dispatcher and shares one implementation between regular calls and buffer
 calls. In mixed modules, the buffer API and internal calls retain the general
 path. See the [measurement](compat.md).
+
+When a whole module uses straight-line scalar functions or a complete acyclic
+plan, the emitter leaves out the memory machine, heap allocator, pointer
+arithmetic and dispatcher. It shares the exact masking and sign-extension
+helpers with the interpreter. A call to a checked arithmetic helper pulls in
+the arithmetic family together so floating-point and integer conversions
+keep their dependencies. The [size recheck](recheck.md) measures this change.
 
 All strategies charge a block's instruction count on entry, including PHIs and
 the terminator. A continuation does not charge again. Bulk copies and fills also
@@ -114,7 +121,13 @@ Pass the length explicitly if the guest expects it. The caller must select
 a function with a pointer in the first position. A fresh allocation stores a
 copy of the input. A successful call copies the initialized result back after
 charging one fuel unit per byte in each direction. An error leaves the caller
-buffer unchanged. The scalar-only backend has no buffer entry point.
+buffer unchanged.
+
+The complete acyclic backend keeps the same buffer interface. It handles
+only scalar code and cannot access buffer contents. It supplies the same
+first-allocation token, enforces the argument and memory limits and charges
+both byte costs in the original order. It skips copying the unchanged bytes.
+The straight-line scalar-only backend has no buffer entry point.
 
 ## Optimization decisions
 
@@ -125,3 +138,37 @@ and no observable addresses. Each slot read becomes a value selection. Removed
 instructions become no-ops to preserve the block budget. The source generator
 can then select its allocation-free scalar path. Input modules with general
 aliasing keep checked guest memory.
+
+## Fixed-arity Rust calls
+
+A module lowered entirely by the straight-line backend exposes an inline
+`entry_N` for every function. The DAG backend exposes the same API for
+functions eligible for its direct path. Modules with globals and dispatcher-only
+functions use the dynamic API. In mixed modules a straight-line function
+can stay on the dispatcher. N is the zero-based function position in the
+translated module. `NAME_N` identifies the corresponding LLVM symbol.
+Check names when regenerating because linking or compiler upgrades can
+change function order. These are Rust interfaces with bit-pattern arguments.
+
+For a single i32 affine function returning 5x + 11, a consuming crate can use
+
+```rust
+pub fn affine(x: u32) -> u32 {
+    affine::entry_0(&[u64::from(x)], 3).unwrap() as u32
+}
+```
+
+The fixed array makes arity a type constraint. The static entry returns
+`Result<u64, &'static str>`, including fuel exhaustion and arithmetic errors.
+The dynamic API retains explicit name and argument checks.
+
+Run `bash scripts/direct-cost.sh` on x86-64 Linux to compile a separate
+consumer crate and compare its assembly instructions with handwritten
+wrapping Rust. Both probe functions disable their own inlining so the
+compiler emits each body. Inlining of their callees is still allowed.
+The local Ohm 1.100.0-18 optimized build emitted the same three instructions
+in both cases, LEA, ADD and RET. No calls remained. The generated source
+was 1,278 bytes after adding the fixed entry, compared with 1,152 bytes
+in the [earlier size experiment](recheck.md). This comparison uses a
+constant sufficient budget and one specific function. It does not establish
+zero overhead for variable budgets, guest memory or dynamic dispatch.

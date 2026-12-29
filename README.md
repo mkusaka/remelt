@@ -78,6 +78,7 @@ Use `remelt verify INPUT --opt -- FUNCTION ARG` for one concrete differential ch
 - [Portability checks](docs/portability.md)
 - [Reproducible build checks](docs/release.md)
 - [Memory, lowering and a scalar benchmark](docs/backend.md)
+- [Direct entry point assembly comparison](scripts/direct-cost.sh)
 - [Checks and proof scope](docs/ci.md)
 - [musl year conversion and DAG timing](docs/compat.md)
 - [musl memcmp](docs/compat-extra.md)

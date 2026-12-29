@@ -98,7 +98,7 @@ additional context to be valid standalone LLVM programs.
   No guarantee is made about the payload of an arithmetic NaN.
 - The intended execution model is little-endian with 64-bit default pointers.
   Explicit big-endian or 32-bit default pointer layouts fail validation.
-  Missing layouts use the model above. The target triple is informational.
+  Missing layouts use the model above. The target triple also gates LP64 allocator calls.
   There is no general target ABI or complete DataLayout implementation.
 - Stack slots support scalars, fixed one-dimensional arrays and a restricted
   set of flat literals and nested named structures. See [layout limits](frontend.md). Only

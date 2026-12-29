@@ -67,17 +67,61 @@ const END: &str = r#"
 }
 "#;
 
+// A complete scalar DAG cannot read or mutate a guest buffer. Preserve the
+// first allocation token, budget accounting and error ordering of with_buffer
+// without materializing any guest memory.
+const PURE_DAG_API: &str = r#"
+pub fn run(name:&str,args:&[u64],mut fuel:u64)->Result<u64,String>{
+    direct(name,args,&mut fuel).unwrap_or(Err("unknown function")).map_err(String::from)
+}
+
+pub fn run_with_buffer(name:&str,bytes:&mut [u8],args:&[u64],fuel:u64)->Result<u64,String>{
+    if args.len() >= 65536 { return Err("argument count".into()); }
+    let size = bytes.len() as u64;
+    let mut remaining = fuel.checked_sub(size).ok_or("out of fuel")?;
+    if bytes.len() > MEMORY_LIMIT { return Err("memory limit".into()); }
+    let mut all = Vec::with_capacity(args.len() + 1);
+    all.push(1u64 << 32);
+    all.extend_from_slice(args);
+    let value = direct(name,&all,&mut remaining).unwrap_or(Err("unknown function"))?;
+    remaining.checked_sub(size).ok_or("out of fuel")?;
+    Ok(value)
+}
+"#;
+
+// Share exact definitions with the interpreter. Only register-only backends
+// reach this point. They never need GEP, allocation, or the machine itself.
+fn finish_pure(mut s: String, runtime: &str) -> Result<String, String> {
+    let section = |start: &str| runtime.find(start).ok_or("missing runtime section");
+    let machine = section("pub(crate) struct Machine")?;
+    let mask = section("pub(crate) fn mask(")?;
+    let gep = section("pub(crate) fn gep(")?;
+    let bin = section("pub(crate) fn bin(")?;
+    s.push_str(&runtime[..machine]);
+    s.push_str(&runtime[mask..gep]);
+    // Direct arithmetic lowering often needs only mask and signed. Keep the
+    // complete checked arithmetic family when any fallback call was emitted.
+    if ["bin(", "cmp(", "cast(", "unary(", "fma("]
+        .iter()
+        .any(|name| s.contains(name))
+    {
+        s.push_str(&runtime[bin..]);
+    }
+    if s.len() > SOURCE_LIMIT {
+        return Err("generated source size limit".into());
+    }
+    Ok(s)
+}
+
 /// Generate a self-contained Rust library from a validated module.
 pub fn generate(module: &Module) -> Result<String, String> {
     let mut s = String::from(
         "#![forbid(unsafe_code)]\n#![allow(dead_code, unused_mut, unused_variables, unused_assignments)]\n",
     );
-    s.push_str(
-        include_str!("runtime.rs")
-            .split("#[cfg(test)]")
-            .next()
-            .expect("runtime prefix"),
-    );
+    let runtime = include_str!("runtime.rs")
+        .split("#[cfg(test)]")
+        .next()
+        .expect("runtime prefix");
     if module.globals.is_empty()
         && !module.functions.is_empty()
         && module.functions.len() <= 128
@@ -101,8 +145,13 @@ pub fn generate(module: &Module) -> Result<String, String> {
                 })
         })
     {
-        return scalar_module(s, module);
+        return finish_pure(scalar_module(s, module)?, runtime);
     }
+    if module.globals.is_empty() && dag::emit(&mut s, module)? {
+        s.push_str(PURE_DAG_API);
+        return finish_pure(s, runtime);
+    }
+    s.push_str(runtime);
     s.push_str(include_str!("buffer.rs"));
     s.push_str("fn install(m: &mut Machine) -> Trap<()> {\n");
     for bytes in &module.globals {
@@ -119,23 +168,6 @@ pub fn generate(module: &Module) -> Result<String, String> {
     s.push_str("Ok(())}\n");
     if !module.globals.is_empty() {
         s.push_str("fn direct(_: &str,_: &[u64],_: &mut u64) -> Option<Trap<u64>> {None}\n");
-    } else if dag::emit(&mut s, module)? {
-        s.push_str(
-            r#"
-pub fn run(name:&str,args:&[u64],mut fuel:u64)->Result<u64,String>{
-    direct(name,args,&mut fuel).unwrap_or(Err("unknown function")).map_err(String::from)
-}
-
-pub fn run_with_buffer(name:&str,bytes:&mut [u8],args:&[u64],fuel:u64)->Result<u64,String>{
-    with_buffer(bytes,args,fuel,|m,all|direct(name,all,&mut m.fuel)
-        .unwrap_or(Err("unknown function"))).map_err(String::from)
-}
-"#,
-        );
-        if s.len() > SOURCE_LIMIT {
-            return Err("generated source size limit".into());
-        }
-        return Ok(s);
     }
     s.push_str(PRELUDE);
     for (id, f) in module.functions.iter().enumerate() {
@@ -354,6 +386,18 @@ fn scalar(s: &mut String, inst: &Inst) -> std::fmt::Result {
     }
 }
 
+// Stable within a generated module only. Never interpolate LLVM names
+// as Rust identifiers. The array length makes arity a compile-time check.
+fn entry_header(out: &mut String, id: usize, f: &crate::Function) {
+    writeln!(out, "pub const NAME_{id}: &str = {:?};", f.name).unwrap();
+    writeln!(
+        out,
+        "#[inline] pub fn entry_{id}(args:&[u64;{}], fuel:u64)->Result<u64,&'static str>{{",
+        f.args.len()
+    )
+    .unwrap();
+}
+
 // Small straight-line modules need no heap frame, call stack or block dispatch.
 fn scalar_module(mut s: String, module: &Module) -> Result<String, String> {
     s.push_str(
@@ -362,17 +406,15 @@ pub fn run(name:&str,args:&[u64],fuel:u64) -> Result<u64,String> {
     match name {
 "#,
     );
-    for f in &module.functions {
-        writeln!(s, "{:?} => {{", f.name).unwrap();
+    for (id, f) in module.functions.iter().enumerate() {
+        writeln!(s, r#"{:?} => entry_{id}(args.try_into().map_err(|_| "argument count")?,fuel).map_err(String::from),"#, f.name).unwrap();
+    }
+    s.push_str("_=>Err(\"unknown function\".into()),\n}\n}\n");
+    for (id, f) in module.functions.iter().enumerate() {
+        entry_header(&mut s, id, f);
         writeln!(
             s,
-            "if args.len() != {} {{ return Err(\"argument count\".into()); }}",
-            f.args.len()
-        )
-        .unwrap();
-        writeln!(
-            s,
-            "if fuel < {} {{ return Err(\"out of fuel\".into()); }}",
+            "if fuel < {} {{ return Err(\"out of fuel\"); }}",
             f.blocks[0].len()
         )
         .unwrap();
@@ -395,8 +437,37 @@ pub fn run(name:&str,args:&[u64],fuel:u64) -> Result<u64,String> {
                 return Err("generated source size limit".into());
             }
         }
-        s.push_str("},\n");
+        s.push_str("}\n");
     }
-    s.push_str("_=>Err(\"unknown function\".into()),\n}\n}\n");
     Ok(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::generate;
+    use crate::parser::parse;
+
+    #[test]
+    fn register_only_backends_omit_guest_memory_but_keep_checked_arithmetic() {
+        for (body, checked) in [
+            ("%r = add i32 %x, 3\nret i32 %r", false),
+            ("%r = udiv i32 42, %x\nret i32 %r", true),
+            ("br label %finish\nfinish:\nret i32 %x", false),
+            (
+                "br label %finish\nfinish:\n%r = srem i32 21, %x\nret i32 %r",
+                true,
+            ),
+        ] {
+            let m = parse(&format!("define i32 @f(i32 %x) {{\n{body}\n}}")).unwrap();
+            let code = generate(&m).unwrap();
+            assert!(!code.contains("struct Machine"));
+            assert!(!code.contains("fn heap_alloc"));
+            assert!(!code.contains("fn gep("));
+            assert_eq!(code.contains("fn bin("), checked);
+            assert_eq!(
+                code.contains("fn run_with_buffer("),
+                body.contains("br label")
+            );
+        }
+    }
 }

@@ -7,21 +7,21 @@ Run the linked checks on the candidate revision before releasing.
 | Gate | Available evidence | Remaining work |
 | --- | --- | --- |
 | M0 | Ohm builds, mold, Clippy, nextest, SHA-pinned actions | Confirm the hosted run on the release revision |
-| M1 | LLVM assembly decoder and external bitcode adapter | Native bitcode reader and a tested version matrix |
+| M1 | Assembly decoder, external bitcode adapter, [12 local tests on LLVM 19](llvm-versions.md) | Verify LLVM 18 and 20 on hosted runners |
 | M2 | SSA validation, block interpreter, scalar freeze and PHI poison tracking | General deferred poison and undef semantics |
-| M3 | Byte initialization, allocation IDs, lifetime and range checks | Complete target layouts, alias and provenance rules |
-| M4 | Standalone source and cargo package, native comparison | Expand semantic checks with each supported feature |
-| M5 | [Executable opcode inventory](coverage.md) | Unsupported categories and additional operand forms |
-| M6 | Linking, slice I/O, read-only arrays, [heap](heap.md), intrinsics and abs shims | Mutable globals, indirect calls and host interfaces |
-| M7 | [Scalar and buffer checks](final-regression.md), [zlib Adler](library-gaps.md) and [musl atoi](atoi.md) | Full upstream library test suites |
+| M3 | Initialization and range checks, allocation IDs, [Clang layout oracle](../tests/layout_properties.rs) | Complete target layouts, alias and provenance rules |
+| M4 | [Standalone source and dependency-free crate](cli.md), native comparison | Expand semantic checks with each supported feature |
+| M5 | [LLVM 19 opcode tests](coverage.md) cover 43 subsets and 22 rejections | Unsupported categories and additional operand forms |
+| M6 | Linking, slice I/O, read-only globals, [heap](heap.md), intrinsics and abs shims | Mutable globals, indirect calls and host interfaces |
+| M7 | [Scalar and buffer checks](final-regression.md), [zlib Adler](library-gaps.md), [musl atoi](atoi.md) and [two extracted LZ4 functions](lz4.md) | Full upstream library test suites |
 | M8 | [Property, fuzz, mutation and coverage evidence](ci.md) | Branch and full mutation scores, longer fuzz campaigns |
 | M9 | [Scoped Kani and Verus checks](proofs.json) | General rewrite and translation proofs |
 | M10 | [Explicit trust boundary and budgets](../SECURITY.md) | Independent isolation review, full process budgets and sandbox mode |
 | M11 | Constant folding, conservative private stack slot promotion | Proven alias, range and escape analyses |
-| M12 | Direct arithmetic and DAG lowering with edge PHIs | Loop structuring, SIMD and representative performance gates |
-| M13 | [Measured translation and compiler costs](performance.md) | Incremental build and larger corpus measurements |
-| M14 | Native platform and LLVM drift workflows | Confirm hosted cross-platform results and upstream suites |
-| M15 | [Two-build comparison](release.md) | Resolve open gates, define stable API, produce reviewed signed distribution |
+| M12 | [Fixed-arity entry points](../tests/generated.rs) for scalar and acyclic fast paths | Loop structuring, SIMD and representative performance gates |
+| M13 | [Translation and compiler costs](performance.md), [performance recheck](recheck.md) | Incremental build and larger corpus measurements |
+| M14 | [Platform](portability.md) and [LLVM drift](drift.md) workflows | Confirm hosted cross-platform results and upstream suites |
+| M15 | [Linux two-build check](../scripts/release-check.sh) compares CLI binaries and tar archives and emits SHA-256 checksums | Resolve open gates, define stable API, produce reviewed signed distribution |
 
 ## Known limitations
 

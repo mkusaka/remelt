@@ -109,8 +109,12 @@ define i64 @signed(i8 %x) {
 fn main() {
     for n in 0..=65535 {
         assert_eq!(run("affine", &[n], 3), Ok(n*5 + 11));
+        assert_eq!(entry_0(&[n], 3), Ok(n*5 + 11));
     }
     assert_eq!(run("affine", &[u64::MAX], 3), Ok(6));
+    assert_eq!(NAME_0, "affine");
+    assert_eq!(NAME_1, "promoted");
+    assert_eq!(entry_1(&[42], 3), Err("out of fuel"));
     assert_eq!(run("promoted", &[42], 4), Ok(42));
     assert_eq!(run("promoted", &[42], 3).unwrap_err(), "out of fuel");
     assert_eq!(run("signed", &[255], 4), Ok(u64::MAX));
@@ -265,6 +269,8 @@ large:
    assert_eq!(run_with_buffer("choose", &mut [0; 2], &[], 9), Err("out of fuel".into()));
    for x in 0..=255 {
      assert_eq!(run("choose",&[x],6),Ok(if x<10{x+1}else{x-1}));
+     assert_eq!(entry_0(&[x],6),Ok(if x<10{x+1}else{x-1}));
+     assert_eq!(entry_0(&[x],5),Err("out of fuel"));
      assert_eq!(run("choose",&[x],5),Err("out of fuel".into()));
    }
  }"#,
