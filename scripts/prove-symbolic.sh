@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Z3 is supplied by the pinned Verus archive in CI.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+solver=$(command -v "${Z3:-z3}")
+export Z3="$solver"
+cargo build --offline --locked --bin remelt
+remelt=$(realpath "${CARGO_TARGET_DIR:-target}/debug/remelt")
+python3 -B proofs/controls.py "$solver"
+python3 -B proofs/float.py "$remelt" "$solver"
+python3 -B proofs/conversions.py "$solver"
+python3 -B proofs/roundtrip.py "$remelt"
+bash scripts/prove-atomic.sh
+python3 -B proofs/scalar.py "$remelt" "$solver"

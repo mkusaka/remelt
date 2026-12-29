@@ -1,0 +1,55 @@
+# Finite traces and local rewrites
+
+Run `verus proofs/translation.rs` from the repository root. Verus
+`0.2026.12.27.fb52791` reported **10 verified, 0 errors** for
+[the model](../proofs/translation.rs), including termination checks.
+
+The premise-free `pipeline_witness` uses three different state encodings,
+charges of two and three, and both terminal outcomes. Four fuel units
+exhaust the budget, while five reach the selected return or trap.
+
+## Charged dispatcher
+
+The [interpreter](../src/interpreter.rs) and [general emitter](../src/codegen.rs)
+charge the full length of a block before running its PHIs and instructions.
+A model step starts at a charged entry and ends at the next charged entry,
+return or trap. It includes any intervening uncharged call continuations.
+States are abstract IDs. For example, an interpreter call stack and a vector
+of emitted frames can have distinct IDs. Each event records a positive
+charge and an abstract observation chosen by the simulation.
+
+- `finite_trace` proves by induction on fuel that related starts have equal
+  event sequences, remaining fuel and terminal outcomes. The premise is
+  equal charges and observations at related states, with related successors,
+  equal return values or equal trap IDs. The proof allows loops.
+- `pipeline` composes two such simulations through an intermediate machine.
+- `charge_boundary` proves that an unaffordable first step emits no event
+  and preserves fuel. `threshold` proves a stronger statement for any run
+  reaching a return or non-fuel trap. Its consumed fuel is the exact minimum
+  for that outcome. Every smaller budget exhausts and every larger budget
+  preserves the events and result with the exact surplus left over.
+- `pc_group` proves a valid block index selects an existing 32-block group
+  containing that index, including the partial last group. The inner match
+  still needs the original function, block and continuation IDs.
+
+## Optimizer
+
+The local model follows [unsigned narrowing and folding](../src/opt.rs).
+Given a sound upper bound strictly below the comparison constant, the
+six unsigned or equality predicates reduce to their known bits. A
+successful constant evaluation becomes a select with equal arms. Errors
+remain in place. `local_sequence` proves by induction that the composed
+rewrite preserves instruction count and the final value or first trap
+for any sequence of these resolved expressions, including no-ops.
+
+## Assumptions
+
+The sequence model tracks one value with operands already resolved. It
+assumes correct register substitution, bound inference and deterministic
+constant evaluation. It does not establish the simulation premise for
+the actual Rust code. The caller must relate initial states, prove local
+steps and choose observations covering any relevant memory effects.
+Steps must terminate between charges. Fuel affects only charge checks.
+Extra charges such as guest allocation and buffer copies require a finer
+step model or a separate proof. This result does not establish equal fuel
+for private-slot elimination, verify code generation or cover host failures.

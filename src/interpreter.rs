@@ -10,9 +10,6 @@ pub fn run(module: &Module, name: &str, args: &[u64], fuel: u64) -> Result<u64, 
     eval(module, id, args, &mut Machine::new(fuel), 0).map_err(String::from)
 }
 fn eval(module: &Module, id: usize, args: &[u64], m: &mut Machine, depth: usize) -> Trap<u64> {
-    if depth >= 64 {
-        return Err("call depth");
-    }
     if depth == 0 {
         for bytes in &module.globals {
             m.install_global(bytes)?
@@ -78,6 +75,8 @@ fn eval(module: &Module, id: usize, args: &[u64], m: &mut Machine, depth: usize)
                 Load(d, w, p) => regs[*d] = m.load(r(p), *w)?,
                 Store(w, v, p) => m.store(r(p), *w, r(v))?,
                 Gep(d, p, s, w, i) => regs[*d] = gep(r(p), *s, *w, r(i))?,
+                // Like generated frames, check capacity before resolving a callback.
+                Call(..) | Indirect(..) if depth >= 63 => return Err("call depth"),
                 Indirect(d, ptr, targets, vs) => {
                     let fid = targets
                         .iter()

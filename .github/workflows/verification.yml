@@ -6,6 +6,8 @@ on:
     paths:
       - scripts/release-evidence.py
       - src/**
+      - scripts/check-proofs.py
+      - docs/proofs.json
       - scripts/prove-*.sh
       - scripts/compat*.sh
       - proofs/**
@@ -44,29 +46,34 @@ jobs:
           sudo apt-get install -y mold clang llvm
           rustup toolchain install stable --profile minimal
           rustup default stable
-      - name: Verify packed address fields
+      - name: Check reviewed proof inventory
+        run: python3 scripts/check-proofs.py
+      - name: Verify Verus models and solver obligations
         if: matrix.check == 'verus'
         env:
           VERSION: 0.2026.12.27.fb52791
           SHA256: 5ba9497f2f90cf652b3aced4b5cb259cac6345b69f47c4c704c6a8702e78ac75
         run: |
           rustup toolchain install 1.100.1 --profile minimal
-          python3 proofs/pack.py > "$RUNNER_TEMP/pack.rs"
           cd "$RUNNER_TEMP"
           curl -fsSL "https://github.com/verus-lang/verus/releases/download/release/$VERSION/verus-$VERSION-x86-linux.zip" -o verus.zip
           echo "$SHA256  verus.zip" | sha256sum -c -
           unzip -q verus.zip
-          ./verus-x86-linux/verus pack.rs
-          ./verus-x86-linux/verus "$GITHUB_WORKSPACE/proofs/slots.rs"
+          cd "$GITHUB_WORKSPACE"
+          VERUS="$RUNNER_TEMP/verus-x86-linux/verus" bash scripts/prove-models.sh
+          Z3="$RUNNER_TEMP/verus-x86-linux/z3" bash scripts/prove-symbolic.sh
       - name: Verify runtime properties
         if: matrix.check == 'kani'
         run: |
-          cargo install --locked kani-verifier
+          cargo install --locked --version 0.69.0 kani-verifier
           cargo kani setup
           cargo kani --lib
           bash scripts/prove-generated.sh
           bash scripts/prove-shift.sh
           bash scripts/prove-promotion.sh
+          bash scripts/prove-vector.sh
+          bash scripts/prove-commit.sh
+          bash scripts/prove-buffer.sh
       - name: Exercise parser and code generator
         if: matrix.check == 'fuzz'
         run: |

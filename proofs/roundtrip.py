@@ -1,0 +1,83 @@
+"""Validate optimized consumer LLVM bodies by exact instruction identity."""
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+def generate(compiler,work,w,flags):
+    ty, t = ("float","f32") if w == 32 else ("double","f64")
+    mod = []
+    bridges = []
+    ops=["fadd","fsub","fmul","fdiv","frem","fneg","fma"]
+    expected = {}
+    for i, op in enumerate(ops):
+        count = 3 if op=="fma" else 1 if op=="fneg" else 2
+        names = "abc"[:count]
+        params = ", ".join(f"{ty} %{a}" for a in names)
+        expr = (f"call {ty} @llvm.fma.{t}({params})" if op=="fma"
+                else f"{op} {ty} " + ", ".join(f"%{a}" for a in names))
+        expected[op] = (ty, ty, names, expr)
+        mod.append(f"define {ty} @op{i}({params}) {{\n %r = {expr}\n ret {ty} %r\n}}\n")
+        args = ", ".join(f"{a}: {t}" for a in names)
+        bits = ", ".join(f"{a}.to_bits() as u64" for a in names)
+        bridges.append(f"#[inline(never)] pub fn probe_{op}({args})->{t} {{\n"
+                       f" {t}::from_bits(entry_{i}(&[{bits}],2).unwrap() as u{w})\n}}\n")
+    other = 96 - w
+    for kind in ("uitofp", "sitofp", "fpext" if w == 64 else "fptrunc"):
+        integer = kind in ("uitofp","sitofp")
+        for size in ((8,16,32,64) if integer else (other,)):
+            index = len(mod)
+            arg = f"i{size}" if integer else ("float" if other==32 else "double")
+            rust_ty = ("u" if kind=="uitofp" else "i") + str(size) if integer else f"f{size}"
+            bits = f"a as u{size}" if integer else "a.to_bits()"
+            name = f"{kind}{size}"
+            expr = f"{kind} {arg} %a to {ty}"
+            expected[name] = (ty,arg,"a",expr)
+            mod.append(f"define {ty} @op{index}({arg} %a) {{\n %r = {expr}\n ret {ty} %r\n}}\n")
+            bridges.append(f"#[inline(never)] pub fn probe_{name}(a: {rust_ty})->{t} {{\n"
+                           f" {t}::from_bits(entry_{index}(&[{bits} as u64],2).unwrap() as u{w})\n}}\n")
+    mod.append(f"declare {ty} @llvm.fma.{t}({ty},{ty},{ty})\n")
+    path = work/"input.ll"
+    path.write_text("".join(mod))
+    subprocess.run(["llvm-as",path,"-o","/dev/null"],check=True)
+    source = subprocess.check_output([compiler,"emit",path,*flags],text=True)
+    rust = work/"probes.rs"
+    rust.write_text(source+"\n".join(bridges))
+    out = work/"output.ll"
+    subprocess.run(["rustc", "--crate-type=lib", "--edition=2024", "-O", "-Cllvm-args=-inline-threshold=5000", "--emit=llvm-ir",
+                    "-o", out, rust],check=True,timeout=120)
+    return out.read_text(), expected
+
+
+def check(ir, expected):
+    for name, (ty, arg, names, expression) in expected.items():
+        tag = f"; probes::probe_{name}\n"
+        if ir.count(tag) != 1:
+            raise ValueError(f"missing or duplicated probe {name}")
+        function = ir.split(tag)[1].split("\n}",1)[0]
+        lines = [line.strip() for line in function.splitlines() if not line.startswith(";")]
+        if len(lines)!=4 or not lines[1].endswith(":"):
+            raise ValueError(f"unexpected control flow for {name}: {lines}")
+        header, _, inst, ret = lines
+        args = header.split("(",1)[1].split(")",1)[0].split(", ")
+        if (not re.match(rf"define (?:noundef )?{ty} @",header)
+            or len(args)!=len(names) or any(
+                not re.fullmatch(rf"{arg} (?:(?:noundef|zeroext|signext) )*%{x}", param)
+                for x,param in zip(names,args))):
+            raise ValueError(f"unexpected signature: {header}")
+        result, actual = inst.split(" = ",1)
+        if actual.removeprefix("tail ") != expression or ret != f"ret {ty} {result}":
+            raise ValueError(f"{name}: expected {expression}, got {inst}, {ret}")
+
+
+def main(compiler):
+    with tempfile.TemporaryDirectory() as work:
+        for w in (32,64):
+            for flags in ([],["--opt"]):
+                ir, expected = generate(compiler, Path(work), w, flags)
+                check(ir,expected)
+                print(w, flags, len(expected), "identical LLVM bodies")
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

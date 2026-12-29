@@ -696,3 +696,38 @@ int main(void) {
     ));
     build_and_run(&code, "nativecallback");
 }
+
+#[test]
+fn depth_exhaustion_precedes_invalid_indirect_target() {
+    let m = remelt::parser::parse(
+        r#"
+define i32 @descend(i32 %n) {
+  %done = icmp eq i32 %n, 0
+  %fn = select i1 %done, ptr null, ptr @descend
+  %next = sub i32 %n, 1
+  %v = call i32 %fn(i32 %next)
+  ret i32 %v
+}
+"#,
+    )
+    .unwrap();
+    for (n, error) in [
+        (62, "invalid indirect target"),
+        (63, "call depth"),
+        (64, "call depth"),
+    ] {
+        assert_eq!(
+            remelt::interpreter::run(&m, "descend", &[n], 320),
+            Err(error.into())
+        );
+    }
+    let mut code = generate(&m).unwrap();
+    code.push_str(
+        r#"fn main(){
+        assert_eq!(run("descend",&[62],320),Err("invalid indirect target".into()));
+        assert_eq!(run("descend",&[63],320),Err("call depth".into()));
+        assert_eq!(run("descend",&[64],320),Err("call depth".into()));
+    }"#,
+    );
+    build_and_run(&code, "callback-depth");
+}

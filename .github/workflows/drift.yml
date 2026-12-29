@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - scripts/release-evidence.py
+      - docs/proofs.json
       - .github/workflows/drift.yml
       - scripts/check-llvm.py
   workflow_dispatch:

@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - scripts/release-evidence.py
+      - docs/proofs.json
       - .github/workflows/portability.yml
   workflow_dispatch:
   schedule:

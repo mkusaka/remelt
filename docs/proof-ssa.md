@@ -1,0 +1,55 @@
+# SSA and control-flow proof boundary
+
+Run `verus proofs/ssa.rs` from the repository root. Verus
+`0.2026.12.27.fb52791` reported **10 verified, 0 errors** for
+[the model](../proofs/ssa.rs), including termination obligations. These are
+proofs over mathematical sequences, register files and normalized payloads.
+The production Rust code is outside the Verus translation unit.
+
+## Edge substitution
+
+[The interpreter](../src/interpreter.rs) and [the general Rust emitter](../src/codegen.rs)
+read all leading PHIs using the previous block, stage destination/value
+pairs, then drain the pairs into the register file. In `staged_suffix`,
+induction over the remaining queue keeps the pre-edge file fixed while
+allowing any partial register state. This proves `parallel_phi` for every
+register. A destination receives its right-hand side evaluated before any
+writes. An unrelated register retains its value. This includes cyclic copies
+and shadow PHIs. A right-hand side is a pure function of destination and
+old file after predecessor selection. Valid register indices, one definition
+per destination and a matching incoming edge are premises.
+
+[Switch lowering](../src/parser.rs) emits a sequence of equality tests.
+`switch_destination` proves by induction that the chain reaches the table
+target on a hit and the default otherwise, including an empty case list.
+Keys and selector are assumed normalized to the same integer width, with
+distinct keys and fresh intermediate blocks. The statement concerns the
+destination, independent of fuel or step counts.
+
+For `rewritten_phi`, map each new predecessor back to its original switch.
+If each new arm supplies the original value for that edge, staged execution
+implements the original simultaneous assignment. The parser checks equal
+operands for repeated predecessors and remaps occurrences using its
+`owners` lists. Correct construction of those lists and preservation of all
+arms during sorting and deduplication are assumptions. This does not verify
+the dominator algorithm or the parser's validation checks.
+
+## Poison shadows
+
+[Poison lowering](../src/poison.rs) represents a value by a payload and a
+Boolean shadow. The abstraction forgets the payload when poisoned.
+
+- `select_refines` proves a poisoned condition poisons the result, while
+  a defined i1 condition propagates only the chosen arm's poison.
+- `total_binary` proves shadow OR implements strict propagation for any
+  total payload operation. Partial operations require separate guards.
+- `freeze_refines` proves that choosing zero for poison always yields a
+  defined result, preserves defined inputs and is idempotent.
+- `guarded_count` proves the sanitized shift count is below the width for
+  widths 1 through 64. It preserves a valid count with defined operands
+  and characterizes precisely when the result shadow is clear.
+
+These local results assume correct shadow allocation and initialization,
+propagation to all affected instructions, canonical i1 values, and correct
+payload operations. They do not establish worklist completeness, guard
+placement at observable uses, or all LLVM sources of poison.

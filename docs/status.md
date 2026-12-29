@@ -16,7 +16,7 @@ See the [e85560d review](candidate-e85560d.md) for scoped results.
 | M6 | Local callbacks, linking, slice I/O, private and internal globals, [heap](heap.md), intrinsics and abs shims | External state, varargs and host interfaces |
 | M7 | [jsmn suite](jsmn.md), [scalar and buffer checks](final-regression.md), [zlib Adler](library-gaps.md), [musl atoi](atoi.md) and [LZ4 round trips](lz4-roundtrip.md) and [stack VM](compat-stack-vm.md), [Lua VM shifts](compat-vm.md) | See [six optimization levels](optimization-levels.md). No whole-library guarantee |
 | M8 | [Property, fuzz, mutation and coverage evidence](ci.md) | [Local line and branch measurement](candidate-coverage.md) has incomplete match-arm coverage |
-| M9 | [Scoped Kani and Verus checks](proofs.json) | General rewrite and translation proofs |
+| M9 | [Kani, Verus, Z3 and translation checks](formal-verification.md) | Conditional trace refinement. Universal compiler correspondence remains open |
 | M10 | [Explicit trust boundary, Docker interpreter runner and budgets](../SECURITY.md) | Trusted programs only. Isolation review and full compiler process budgets remain open |
 | M11 | Unsigned range simplification, constant folding, [two-slot promotion](promotion-proof.md) | The [Verus model](promotion-proof.md) assumes nonescaping slots. General aliases remain excluded |
 | M12 | [Fixed-arity entry points](../tests/generated.rs) for scalar, acyclic and bounded-size loop fast paths | [Measured call overhead](entry-inlining.md). No native SIMD guarantee |

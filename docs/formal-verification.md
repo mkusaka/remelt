@@ -1,0 +1,160 @@
+# Verification contract
+
+Start with the [machine-readable inventory](proofs.json). The properties
+have different quantifiers. A proof of a model relies on its preconditions.
+A bounded proof checks the actual Rust program within its harness and unwind
+bounds. A translation check compares particular emissions. None of the
+counts below measures the percentage of the compiler proved correct.
+
+## How to reproduce
+
+Run from the repository root with mold, llvm-as, Python 3, the selected
+Rust frontend, Kani 0.69.0 and Verus 0.2026.12.27.fb52791. The pinned
+Verus archive supplies Z3 4.16.0. Use Ohm locally and official Cargo in
+[CI](../.github/workflows/verification.yml). Set VERUS, KANI and Z3 to
+the matching executables if they are outside PATH.
+
+```bash
+python3 scripts/check-proofs.py
+bash scripts/prove-models.sh
+bash scripts/prove-symbolic.sh
+bash scripts/prove-arithmetic.sh
+bash scripts/prove-generated.sh
+bash scripts/prove-shift.sh
+bash scripts/prove-promotion.sh
+bash scripts/prove-vector.sh
+bash scripts/prove-buffer.sh
+bash scripts/prove-commit.sh
+```
+
+The inventory checks SHA-256 review anchors for Rust sources, proof code
+and replay scripts, as well as Kani harness names and unwind bounds. When
+a source changes, review the mapping between it and the obligations, rerun
+the affected checks, then update the corresponding digest and scope.
+A matching digest alone proves no property. Solver errors, missing answers,
+timeouts and unknown results fail the symbolic checks. Negative controls
+require counterexamples to incorrect arithmetic, a wrong ordered predicate
+and an inclusive upper bound. They also reject unexpected Rust templates,
+fast-math flags and wrong return registers.
+
+## Actual Rust and generated code
+
+[Kani runtime checks](proof-runtime.md) cover masks, signed values, widths,
+integer comparisons, shifts, division guards, byte division, modular
+arithmetic, saturation, bitcasts, sign changes, unary operations, pointer
+tokens, GEP offsets and fuel. The runtime suite is compiled in this crate
+with `cargo kani --lib` on CI and can be run on the same sources with the
+standalone replay script. [Generated checks](ci.md) cover branches, PHI
+swaps, private slots, [shifts](shift-proof.md), [two-slot promotion](promotion-proof.md)
+and a two-lane saturating subtraction. The [buffer commit check](../scripts/prove-commit.sh) extracts the actual
+post-access code and tests four symbolic output bytes with all initialization
+patterns, all budgets and return values. [Two extracted methods](../proofs/runtime.py)
+are checked in Verus for all fuel charges and allocation ID watermarks.
+[Allocation admission](../proofs/limits.py) extracts the production guard
+and both limits. It uses vectors of unit values because the guard reads
+only their lengths. Given valid starting totals, Verus proves for every
+request size that the guard succeeds exactly when the new totals fit
+16 MiB and 65,536 objects. It also proves that the addition fits in
+`usize` on success. The proof does not establish that the allocator can
+provide memory. [Call guards](../proofs/dispatch.py) link the token
+and depth rules to the production expressions.
+
+### Integer templates
+
+[The scalar checker](../proofs/scalar.py) enumerates widths i1 through i64.
+
+| Group | Templates |
+| --- | ---: |
+| Modular add, subtract, multiply and bitwise AND, OR, XOR | 384 |
+| All integer comparison predicates | 640 |
+| Scalar integer select | 64 |
+| All legal width pairs for trunc, zext and sext | 6,048 |
+| Every valid constant count for shl, lshr and ashr | 6,240 |
+
+Each of the 13,376 functions is accepted by llvm-as. In both default and
+optimized emission the checker matches its complete entry text, including
+argument masks, register count, two-unit fuel threshold, result mask and
+dispatch route. It requires 26,752 matches. For each template a handwritten
+SMT translation models the Rust 64-bit operations, masking and signed
+shifts. A separate native-width bit-vector expression models the
+corresponding LLVM operation. Both use the same opcode and width enumeration. The disjunction of differences in each of
+168 groups must be unsatisfiable for arbitrary incoming u64 words. The
+guard rejects both insufficient budgets before execution. This checks
+the named entry shapes with the documented semantics of Rust helpers.
+It does not quantify over arbitrary Rust syntax, arbitrary operand graphs,
+noncanonical LLVM text, arithmetic flags or multi-operation composition.
+This enumeration covers 14 primary opcode names. It excludes variable
+shifts, division, remainder, pointer casts, vectors, aggregates and calls.
+Some have narrower runtime or model checks below.
+
+### Floating point
+
+- [Predicate checks](../proofs/float.py) extract the 16 predicate expressions
+  from the runtime and both emissions. IEEE comparisons after widening
+  binary32 to binary64 or retaining binary64 must agree with classification
+  using sign and magnitude bits for both input precisions. Zeros of either
+  sign compare equal. NaNs select the unordered truth-table bit.
+- [Conversion checks](../proofs/conversions.py) compare truncation followed
+  by the half-open range check with the smallest representable bit-pattern
+  cutoffs for both signs, both precisions and 64 integer widths. All 256
+  acceptance domains include infinities, NaNs and signed zero. This checks
+  the guard. The Verus residue lemma shows that a representable integral
+  value decodes correctly after reduction modulo the destination width,
+  assuming the language conversion implements that reduction.
+- [LLVM identity checks](../proofs/roundtrip.py) compile the actual generated
+  Rust through rustc for each emission mode. The wrapper passes exact fuel
+  and enables aggressive inlining to expose the operation. Its entire
+  optimized body must be one expected instruction and its return. The 64
+  checks cover fadd, fsub, fmul, fdiv, frem, fneg, llvm.fma, precision changes
+  and signed/unsigned 8, 16, 32 and 64-bit integer conversions to each
+  precision. The check rejects reordered operands, extra instructions and
+  fast-math flags. FMA must still be one fused operation. This is translation
+  validation by instruction identity. It trusts LLVM, the Rust compiler
+  and their intrinsic implementations. It does not compare NaN payloads
+  or prove a hardware implementation of rounding.
+
+### Private atomic operations
+
+[The symbolic executor](../proofs/atomic.rs) runs the actual decoder and
+optimizer on 680 cases and rejects any unexpected instruction. For each
+of four widths, Z3 checks the old value, final memory and both projections
+of compare-exchange as applicable. All supported default-scope orders
+are covered for the eleven RMW kinds, strong compare-exchange, load,
+store and fence. The state is a single initialized writable cell at a
+valid address. The proofs assume no guest sharing, enough fuel and the
+[documented memory contract](atomics.md). They provide no synchronization
+guarantee for multiple guests.
+
+## Mathematical models
+
+- [SSA and poison](proof-ssa.md) cover staged PHIs, switch-label mapping,
+  select, freeze and shift guards. [Dominance](proof-dominance.md) states
+  the graph and indexing hypotheses.
+- [Calls](proof-calls.md) model guest token separation and continuation
+  state. A boundary regression exposed different errors for an invalid
+  target at full depth. The interpreter now checks depth first, like the
+  emitted code. The regression checks depths 62, 63 and 64 in both engines.
+- [Memory](proof-memory.md) models allocation identity, retirement,
+  initialization, disjointness, copies, resize, byte loops, checked
+  arithmetic and commit. [Layout](proof-layout.md) treats offsets and
+  alignment. Models do not establish every implementation precondition.
+- [Overflow flags](proof-overflow.md) cover signed and unsigned add,
+  subtract and multiply. [Division](../proofs/division.rs) characterizes
+  integer quotient and remainder by decomposition, magnitude and sign,
+  shows exactly when the signed quotient overflows, and justifies the
+  positive-divisor specialization within the signed i64 range. This
+  argument uses mathematical integers and assumes Rust truncation semantics.
+- [Promotion](promotion-proof.md), [range lemmas](../proofs/pack.py) and
+  [finite trace simulation](proof-translation.md) cover local rules and
+  composition when the stated step relation holds. The simulation theorem
+  does not establish that every decoded LLVM function satisfies the relation.
+
+## Trust boundary
+
+The obligations do not imply end-to-end equivalence of arbitrary LLVM
+programs. Parsing and ABI validity, the connection between separate
+mathematical models and all concrete implementations, external tools and
+host resource isolation need independent justification. The [security
+contract](../SECURITY.md) remains in force. No machine proof is claimed
+for operating-system isolation or guest concurrency. The current design
+has no shared guest scheduler to model with Loom.

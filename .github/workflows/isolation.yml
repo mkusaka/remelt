@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - scripts/release-evidence.py
+      - docs/proofs.json
       - scripts/isolated-run.sh
       - scripts/container-run.sh
       - .github/workflows/isolation.yml
