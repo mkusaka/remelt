@@ -72,7 +72,12 @@ pub fn generate(module: &Module) -> Result<String, String> {
     let mut s = String::from(
         "#![forbid(unsafe_code)]\n#![allow(dead_code, unused_mut, unused_variables, unused_assignments)]\n",
     );
-    s.push_str(include_str!("runtime.rs"));
+    s.push_str(
+        include_str!("runtime.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("runtime prefix"),
+    );
     if module.globals.is_empty()
         && !module.functions.is_empty()
         && module.functions.len() <= 128
@@ -186,6 +191,10 @@ pub fn run_with_buffer(name:&str,bytes:&mut [u8],args:&[u64],fuel:u64)->Result<u
                     Guard(v) => {
                         writeln!(s, r#"if {}!=0{{return Err("poison consumed")}}"#, expr(v))
                     }
+                    Malloc(d,n)=>writeln!(s,"r[{d}] = m.heap_alloc({},false)?;",expr(n)),
+                    Calloc(d,n,size)=>writeln!(s,r#"r[{d}] = m.heap_alloc({}.checked_mul({}).ok_or("allocation overflow")?,true)?;"#,expr(n),expr(size)),
+                    Realloc(d,p,n)=>writeln!(s,"r[{d}] = m.heap_resize({},{})?;",expr(p),expr(n)),
+                    Free(p)=>writeln!(s,"m.heap_free({})?;",expr(p)),
                     Alloca(d, n) => writeln!(s, "r[{d}] = m.alloc({n})?;"),
                     Load(d, w, p) => writeln!(s, "r[{d}] = m.load({}, {w})?;", expr(p)),
                     Store(w, v, p) => writeln!(s, "m.store({}, {w}, {})?;", expr(p), expr(v)),

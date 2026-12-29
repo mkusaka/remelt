@@ -40,7 +40,7 @@ execution model needs. It is not a general replacement for the LLVM verifier.
   reachable from entry. This simple algorithm handles cycles without recursively
   traversing untrusted graphs. The block limit bounds the cost of the cache.
 - Calls require a definition in the same module, a supported intrinsic or a
-  matching external C integer absolute-value shim. Local definitions take
+  matching external C absolute-value or allocation shim. Local definitions take
   precedence over `abs` (i32), `labs` (i32 or i64) and `llabs` (i64). The shims
   trap on signed minimum. No system symbols are dynamically resolved.
   Scalar `llvm.abs`, `llvm.ctpop`, `llvm.ctlz`, `llvm.cttz`, `llvm.bswap` and
@@ -58,6 +58,30 @@ execution model needs. It is not a general replacement for the LLVM verifier.
   assembly, mutable global storage, indirect calls, blocks without a path from entry and vector
   operations are among the unsupported inputs. Rejecting a module before
   emission keeps unsupported operations visible.
+
+## Allocation calls
+
+External C allocation calls require the following LP64 signatures.
+
+| Symbol | Result | Operands |
+| --- | --- | --- |
+| `malloc` | `ptr` | `i64` |
+| `calloc` | `ptr` | `i64, i64` |
+| `realloc` | `ptr` | `ptr, i64` |
+| `free` | `void` | `ptr` |
+
+The frontend checks argument count, call-site types, SSA operands, result
+type and destination. Allocation results need a register. A local definition
+takes precedence even when it occurs later in the module. Common Clang
+attributes including `noalias`, `allocptr`, `noundef`, `nonnull` and
+`dereferenceable_or_null` can accompany these calls. The decoder does not
+infer allocation sizes from attributes or verify attribute promises.
+
+A missing triple uses Remelt's LP64 model. With an explicit triple the
+allocator path recognizes selected 64-bit Unix targets, including x86-64
+and AArch64 Linux and macOS. It rejects Windows LLP64 and 32-bit size
+arguments. This check is specific to these shims and is not an ABI classifier.
+Only direct, default C calling convention calls use the guest allocator.
 
 ## Read-only globals
 

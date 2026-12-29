@@ -31,20 +31,40 @@ done
 | adler32.c | -O0 | 5 | Accepted |
 | adler32.c | -O2 | 4 | Accepted |
 | adler32.c | -Os | 5 | Accepted |
-| lz4.c | -O0 | 69 | Line 14, unsupported module item |
-| lz4.c | -O2 | 53 | Line 9, unsupported module item |
-| lz4.c | -Os | 54 | Line 9, unsupported module item |
+| lz4.c | -O0 | 69 | Line 15, global expected integer array initializer |
+| lz4.c | -O2 | 53 | Line 11054, invalid, duplicate or excessive blocks |
+| lz4.c | -Os | 54 | Line 10331, invalid, duplicate or excessive blocks |
 
 The first zlib -O2 run rejected a PHI containing `poison` on line 67.
 After adding shadow flags to track explicit poison through PHI edges, the
 same module passed. Ordinary consumers trap eagerly, so arbitrary propagation
 of LLVM poison is still outside the supported subset.
 
-The initial LZ4 run rejected a named aggregate definition on line 6. The
-revised frontend progressed to the module's private constant version string
-in all three configurations. Additional global storage and address semantics
-are required. The diagnostics record only the first stop. Further unsupported
-features may remain.
+The initial LZ4 run rejected a named aggregate definition on line 6.
+The next run stopped at the private constant version string on line 14
+at -O0 and line 9 at -O2 and -Os. With read-only global arrays enabled,
+all three modules progressed beyond that string.
+
+- At -O0 the next global initializes a named union with an integer member.
+  The global parser accepts a limited set of array initializers.
+- At -O2 and -Os, the first rejection occurred on the 513th block of
+  `LZ4_compress_fast_continue`. Counting the implicit entry block, that
+  function contains 549 blocks at -O2 and 515 at -Os. Both exceed the
+  measured frontend limit of 512 blocks per function.
+
+These diagnostics identify only the first stop. Other unsupported constructs
+may remain. No limits were relaxed or upstream sources changed for this run.
+
+## Read-only global probe
+
+A separate LLVM module used two private four-byte arrays holding ABCD and WXYZ.
+The interpreter and both generated modes read the second byte of the second
+array as 88. Generated code also rejected a store into that array, copied the
+first array into a caller buffer and called the reader from that same frame.
+The reader used exactly 11 fuel units, eight for installation and three for
+GEP, load and return. Ten units correctly produced a fuel error. The combined
+buffer and nested-call check passed with 26 units. Both generated modes were
+compiled with warnings denied and unsafe code forbidden.
 
 ## Reproducing the zlib differential check
 

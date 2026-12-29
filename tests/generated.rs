@@ -384,3 +384,53 @@ fn main(){
     );
     build_and_run(&s, "tables");
 }
+
+#[test]
+fn heap_lifetimes_cross_frames_but_end_at_free() {
+    let input = r#"
+declare ptr @malloc(i64)
+declare ptr @calloc(i64, i64)
+declare ptr @realloc(ptr, i64)
+declare void @free(ptr)
+define ptr @make(i8 %x) {
+ %p = call ptr @calloc(i64 2, i64 4)
+ store i8 %x, ptr %p
+ ret ptr %p
+}
+define i32 @read(i8 %x) {
+ %p = call ptr @make(i8 %x)
+ %q = call ptr @realloc(ptr %p, i64 12)
+ %result = load i32, ptr %q
+ call void @free(ptr %q)
+ ret i32 %result
+}
+define i8 @expired() {
+ %p = call ptr @malloc(i64 1)
+ store i8 13, ptr %p
+ call void @free(ptr %p)
+ %bad = load i8, ptr %p
+ ret i8 %bad
+}
+define void @overflow() {
+ %p = call ptr @calloc(i64 -1, i64 2)
+ call void @free(ptr %p)
+ ret void
+}
+"#;
+    let m = remelt::parser::parse(input).unwrap();
+    let run = |name: &str, args: &[u64]| remelt::interpreter::run(&m, name, args, 256);
+    assert_eq!(run("read", &[255]), Ok(255));
+    assert!(run("expired", &[]).is_err());
+    assert_eq!(run("overflow", &[]).unwrap_err(), "allocation overflow");
+    let mut source = generate(&m).unwrap();
+    source.push_str(
+        r#"
+fn main(){
+ for n in 0..=255{assert_eq!(run("read",&[n],256),Ok(n));}
+ assert!(run("expired",&[],256).is_err());
+ assert_eq!(run("overflow",&[],256).unwrap_err(),"allocation overflow");
+}
+"#,
+    );
+    build_and_run(&source, "heap");
+}

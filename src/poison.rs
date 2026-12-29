@@ -76,11 +76,18 @@ pub(crate) fn lower(blocks: &mut [Vec<Inst>], mut regs: usize) -> Result<usize, 
                     guard(*b);
                     guard(*c)
                 }
-                Bin(_, _, _, a, b) | Cmp(_, _, _, a, b) | Gep(_, a, _, _, b) | Store(_, a, b) => {
+                Calloc(_, a, b)
+                | Realloc(_, a, b)
+                | Bin(_, _, _, a, b)
+                | Cmp(_, _, _, a, b)
+                | Gep(_, a, _, _, b)
+                | Store(_, a, b) => {
                     guard(*a);
                     guard(*b)
                 }
-                Load(_, _, a)
+                Malloc(_, a)
+                | Free(a)
+                | Load(_, _, a)
                 | Unary(_, _, _, a)
                 | Cast(_, _, _, a, _)
                 | Cond(a, _, _)

@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 pub mod codegen;
+mod dominance;
 pub mod parser;
 mod poison;
 #[derive(Debug, Clone)]
@@ -36,6 +37,10 @@ pub enum Inst {
     Cast(usize, String, u32, Val, u32),
     Select(usize, Val, Val, Val),
     Phi(usize, Vec<(usize, Val)>),
+    Malloc(usize, Val),
+    Calloc(usize, Val, Val),
+    Realloc(usize, Val, Val),
+    Free(Val),
     Alloca(usize, usize),
     Load(usize, u32, Val),
     Store(u32, Val, Val),
@@ -57,3 +62,5 @@ mod runtime;
 
 #[cfg(test)]
 mod global_tests;
+#[cfg(test)]
+mod heap_tests;

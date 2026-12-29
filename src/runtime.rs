@@ -9,7 +9,11 @@ pub(crate) type Trap<T> = Result<T, &'static str>;
 pub(crate) struct Machine {
     fuel: u64,
     next_id: u32,
-    stack: Vec<Allocation>,
+    // Shared dense storage lets copy borrow disjoint regions without scratch
+    // space. Only the sorted frame index participates in mark and restore.
+    storage: Vec<Allocation>,
+    stack: Vec<(u32, usize)>,
+    heap: std::collections::BTreeMap<u32, usize>,
     globals: Vec<Box<[u8]>>,
     live: usize,
 }
@@ -24,7 +28,9 @@ impl Machine {
         Self {
             fuel,
             next_id: 0,
+            storage: Vec::new(),
             stack: Vec::new(),
+            heap: std::collections::BTreeMap::new(),
             globals: Vec::new(),
             live: 0,
         }
@@ -36,7 +42,8 @@ impl Machine {
     }
 
     fn check_allocation(&self, n: usize) -> Trap<()> {
-        if n > MEMORY_LIMIT - self.live || self.stack.len() + self.globals.len() >= ALLOCATION_LIMIT
+        if n > MEMORY_LIMIT - self.live
+            || self.storage.len() + self.globals.len() >= ALLOCATION_LIMIT
         {
             return Err("memory limit");
         }
@@ -62,25 +69,112 @@ impl Machine {
             .ok_or("out of bounds")
     }
 
-    pub(crate) fn alloc(&mut self, size: u64) -> Trap<u64> {
-        let n = usize::try_from(size).map_err(|_| "allocation size")?;
-        self.check_allocation(n)?;
+    fn new_id(&self) -> Trap<u32> {
         if self.next_id >= GLOBAL_BASE - 1 {
             return Err("allocation id limit");
         }
-        self.next_id += 1;
+        Ok(self.next_id + 1)
+    }
+
+    fn allocate(&mut self, size: u64, heap: bool, zero: bool) -> Trap<u64> {
+        let n = usize::try_from(size).map_err(|_| "allocation size")?;
+        self.check_allocation(n)?;
+        let id = self.new_id()?;
+        if heap {
+            self.charge(size)?;
+        }
+        self.next_id = id;
         self.live += n;
-        self.stack.push(Allocation {
-            id: self.next_id,
-            bytes: vec![None; n],
+        let index = self.storage.len();
+        if heap {
+            self.heap.insert(id, index);
+        } else {
+            self.stack.push((id, index));
+        }
+        self.storage.push(Allocation {
+            id,
+            bytes: vec![zero.then_some(0); n],
         });
-        Ok(u64::from(self.next_id) << 32)
+        Ok(u64::from(id) << 32)
+    }
+
+    pub(crate) fn alloc(&mut self, size: u64) -> Trap<u64> {
+        self.allocate(size, false, false)
+    }
+
+    pub(crate) fn heap_alloc(&mut self, size: u64, zero: bool) -> Trap<u64> {
+        self.allocate(size, true, zero)
+    }
+
+    fn heap_index(&self, ptr: u64) -> Trap<usize> {
+        if ptr as u32 != 0 {
+            return Err("interior heap pointer");
+        }
+        self.heap
+            .get(&((ptr >> 32) as u32))
+            .copied()
+            .ok_or("invalid heap pointer")
+    }
+
+    // The caller removes the old ID from its index first. If the last slot
+    // moves, repair its one remaining index without changing its guest ID.
+    fn release(&mut self, index: usize) {
+        let old = self.storage.swap_remove(index);
+        self.live -= old.bytes.len();
+        if let Some(moved) = self.storage.get(index) {
+            if let Ok(i) = self.stack.binary_search_by_key(&moved.id, |item| item.0) {
+                self.stack[i].1 = index;
+            } else {
+                self.heap.insert(moved.id, index);
+            }
+        }
     }
 
     pub(crate) fn restore(&mut self, mark: usize) {
-        for a in self.stack.drain(mark..) {
-            self.live -= a.bytes.len();
+        for _ in mark..self.stack.len() {
+            if let Some((_, index)) = self.stack.pop() {
+                self.release(index);
+            }
         }
+    }
+
+    pub(crate) fn heap_free(&mut self, ptr: u64) -> Trap<()> {
+        if ptr == 0 {
+            return Ok(());
+        }
+        let index = self.heap_index(ptr)?;
+        self.heap.remove(&self.storage[index].id);
+        self.release(index);
+        Ok(())
+    }
+
+    pub(crate) fn heap_resize(&mut self, ptr: u64, size: u64) -> Trap<u64> {
+        if ptr == 0 {
+            return self.heap_alloc(size, false);
+        }
+        if size == 0 {
+            self.heap_free(ptr)?;
+            return Ok(0);
+        }
+        let index = self.heap_index(ptr)?;
+        let n = usize::try_from(size).map_err(|_| "allocation size")?;
+        let old = self.storage[index].bytes.len();
+        let others = self.live - old;
+        if n > MEMORY_LIMIT - others {
+            return Err("memory limit");
+        }
+        let id = self.new_id()?;
+        self.charge(size)?;
+        // All guest-visible checks precede invalidation of the old ID.
+        let a = &mut self.storage[index];
+        self.heap.remove(&a.id);
+        self.next_id = id;
+        a.id = id;
+        a.bytes.resize(n, None);
+        a.bytes.shrink_to_fit();
+        self.live = others + n;
+        self.heap.insert(id, index);
+        Ok(u64::from(id) << 32)
     }
 
     fn locate(&self, ptr: u64, n: usize) -> Trap<(usize, std::ops::Range<usize>)> {
@@ -89,12 +183,12 @@ impl Machine {
             return Err("read-only global");
         }
         let offset = ptr as u32 as usize;
-        let index = self
-            .stack
-            .binary_search_by_key(&id, |a| a.id)
-            .map_err(|_| "invalid allocation")?;
+        let index = match self.stack.binary_search_by_key(&id, |item| item.0) {
+            Ok(i) => self.stack[i].1,
+            Err(_) => *self.heap.get(&id).ok_or("invalid allocation")?,
+        };
         let end = offset.checked_add(n).ok_or("out of bounds")?;
-        if end > self.stack[index].bytes.len() {
+        if end > self.storage[index].bytes.len() {
             return Err("out of bounds");
         }
         Ok((index, offset..end))
@@ -102,7 +196,7 @@ impl Machine {
 
     pub(crate) fn access(&mut self, ptr: u64, n: usize) -> Trap<&mut [Option<u8>]> {
         let (index, range) = self.locate(ptr, n)?;
-        Ok(&mut self.stack[index].bytes[range])
+        Ok(&mut self.storage[index].bytes[range])
     }
 
     pub(crate) fn fill(&mut self, dest: u64, byte: u64, count: u64) -> Trap<()> {
@@ -124,7 +218,7 @@ impl Machine {
         let (d, dst) = self.locate(dest, n)?;
         if (src >> 32) as u32 >= GLOBAL_BASE {
             let bytes = Self::global_slice(&self.globals, src, n)?;
-            for (slot, &byte) in self.stack[d].bytes[dst].iter_mut().zip(bytes) {
+            for (slot, &byte) in self.storage[d].bytes[dst].iter_mut().zip(bytes) {
                 *slot = Some(byte);
             }
             return Ok(());
@@ -135,13 +229,13 @@ impl Machine {
             if !is_move && dst.start != source.start && dst.start.abs_diff(source.start) < n {
                 return Err("overlapping memcpy");
             }
-            self.stack[d].bytes.copy_within(source, dst.start);
+            self.storage[d].bytes.copy_within(source, dst.start);
         } else {
             let (to, from) = if d < s {
-                let (left, right) = self.stack.split_at_mut(s);
+                let (left, right) = self.storage.split_at_mut(s);
                 (&mut left[d], &right[0])
             } else {
-                let (left, right) = self.stack.split_at_mut(d);
+                let (left, right) = self.storage.split_at_mut(d);
                 (&mut right[0], &left[s])
             };
             to.bytes[dst].copy_from_slice(&from.bytes[source]);
@@ -383,4 +477,18 @@ pub(crate) fn fma(w: u32, a: u64, b: u64, c: u64) -> Trap<u64> {
             .to_bits()),
         _ => Err("invalid floating width"),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn allocation_ids_stop_before_globals() {
+    let mut m = Machine::new(8);
+    m.next_id = GLOBAL_BASE - 2;
+    let p = m.heap_alloc(1, true).unwrap();
+    assert_eq!(p, u64::from(GLOBAL_BASE - 1) << 32);
+    assert_eq!(m.alloc(1), Err("allocation id limit"));
+    assert_eq!(m.heap_resize(p, 2), Err("allocation id limit"));
+    assert_eq!(m.load(p, 8), Ok(0));
+    m.heap_free(p).unwrap();
+    assert_eq!(m.heap_alloc(1, true), Err("allocation id limit"));
 }

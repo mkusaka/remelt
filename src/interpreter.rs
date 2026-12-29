@@ -62,6 +62,15 @@ fn eval(module: &Module, id: usize, args: &[u64], m: &mut Machine, depth: usize)
                 Cmp(d, op, w, a, b) => regs[*d] = cmp(op, *w, r(a), r(b))?,
                 Cast(d, op, w, a, out) => regs[*d] = cast(op, *w, r(a), *out)?,
                 Select(d, c, a, b) => regs[*d] = if r(c) != 0 { r(a) } else { r(b) },
+                Malloc(d, n) => regs[*d] = m.heap_alloc(r(n), false)?,
+                Calloc(d, n, size) => {
+                    regs[*d] = m.heap_alloc(
+                        r(n).checked_mul(r(size)).ok_or("allocation overflow")?,
+                        true,
+                    )?
+                }
+                Realloc(d, p, n) => regs[*d] = m.heap_resize(r(p), r(n))?,
+                Free(p) => m.heap_free(r(p))?,
                 Alloca(d, n) => regs[*d] = m.alloc(*n as u64)?,
                 Load(d, w, p) => regs[*d] = m.load(r(p), *w)?,
                 Store(w, v, p) => m.store(r(p), *w, r(v))?,

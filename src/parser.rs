@@ -73,7 +73,7 @@ impl Cursor<'_> {
                 Some(
                     "noundef" | "signext" | "zeroext" | "nonnull" | "noalias" | "readonly"
                     | "readnone" | "writeonly" | "nocapture" | "returned" | "inreg" | "immarg"
-                    | "dead_on_unwind" | "writable" | "nofpclass_none",
+                    | "allocptr" | "dead_on_unwind" | "writable" | "nofpclass_none",
                 ) => {
                     self.next()?;
                 }
@@ -391,7 +391,7 @@ fn collect<'a>(sig: Signature<'a>, lines: &[Source<'a>]) -> Parsed<Body<'a>> {
         if let Some(label) = s.strip_suffix(':') {
             if !valid_name(label)
                 || labels.insert(label.to_string(), blocks.len()).is_some()
-                || blocks.len() >= 512
+                || blocks.len() >= 1024
             {
                 return Err(format!("line {n}: invalid, duplicate or excessive blocks"));
             }
@@ -599,6 +599,7 @@ struct Use {
 }
 
 struct Decoder<'a, 'b> {
+    lp64: bool,
     globals: &'b BTreeMap<&'a str, usize>,
     types: &'b BTreeMap<&'a str, Storage>,
     layout: StructLayout,
@@ -703,6 +704,57 @@ impl Decoder<'_, '_> {
         }
         c.end()?;
         Ok(Inst::Unary(self.define(dst, ret)?, op.into(), w, v))
+    }
+
+    fn heap_call(
+        &mut self,
+        c: &mut Cursor<'_>,
+        name: &str,
+        ret: Ty,
+        dst: Option<usize>,
+    ) -> Parsed<Inst> {
+        if !self.lp64 || self.globals.contains_key(name) {
+            return Err("expected external LP64 allocator".into());
+        }
+        let (expected, params): (Ty, &[Ty]) = match name {
+            "malloc" => (Ty::Ptr, &[Ty::Int(64)]),
+            "calloc" => (Ty::Ptr, &[Ty::Int(64), Ty::Int(64)]),
+            "realloc" => (Ty::Ptr, &[Ty::Ptr, Ty::Int(64)]),
+            "free" => (Ty::Void, &[Ty::Ptr]),
+            _ => return Err("unknown allocation function".into()),
+        };
+        if ret != expected || (ret == Ty::Void) != dst.is_none() {
+            return Err("allocator return type or destination mismatch".into());
+        }
+        c.expect("(")?;
+        let mut args = [Val::Imm(0); 2];
+        for (i, &ty) in params.iter().enumerate() {
+            if i != 0 {
+                c.expect(",")?;
+            }
+            if c.ty()? != ty {
+                return Err("allocator argument type mismatch".into());
+            }
+            c.attributes()?;
+            args[i] = self.value(c, ty)?;
+        }
+        c.expect(")")?;
+        if c.0.trim_start().starts_with('#') {
+            c.name('#')?
+                .parse::<u32>()
+                .map_err(|_| "expected attribute group number")?;
+        }
+        c.end()?;
+        let [a, b] = args;
+        if name == "free" {
+            return Ok(Inst::Free(a));
+        }
+        let d = self.define(dst, Ty::Ptr)?;
+        Ok(match name {
+            "malloc" => Inst::Malloc(d, a),
+            "calloc" => Inst::Calloc(d, a, b),
+            _ => Inst::Realloc(d, a, b),
+        })
     }
 
     fn memory_intrinsic(&mut self, c: &mut Cursor<'_>, kind: &str, width: u32) -> Parsed<Inst> {
@@ -977,10 +1029,21 @@ impl Decoder<'_, '_> {
                 Inst::Gep(self.define(dst, Ty::Ptr)?, p, stride, t.integer()?, i)
             }
             "call" => {
-                c.take("fastcc");
+                let fast = c.take("fastcc");
+                if !fast {
+                    c.take("ccc");
+                }
                 c.attributes()?;
                 let ret = c.ret_ty()?;
                 let name = c.name('@')?;
+                if !self.signatures.contains_key(name)
+                    && matches!(name, "malloc" | "calloc" | "realloc" | "free")
+                {
+                    if fast {
+                        return Err("allocator requires C calling convention".into());
+                    }
+                    return self.heap_call(&mut c, name, ret, dst);
+                }
                 if !self.signatures.contains_key(name)
                     && matches!(
                         (name, ret),
@@ -1172,7 +1235,7 @@ fn lower_switches(
         if s.cases.is_empty() {
             continue;
         }
-        if blocks.len() + s.cases.len() - 1 > 512 || regs + s.cases.len() > 16384 {
+        if blocks.len() + s.cases.len() - 1 > 1024 || regs + s.cases.len() > 16384 {
             return Err("switch exceeds lowered function limits".into());
         }
         blocks[origin].pop();
@@ -1248,20 +1311,6 @@ impl Decoder<'_, '_> {
     }
 }
 
-// Test dominance by removing one candidate definition block and checking reachability.
-// The block limit bounds cost, including for irreducible control flow.
-fn reachable(edges: &[Vec<usize>], excluded: usize) -> Vec<bool> {
-    let mut seen = vec![false; edges.len()];
-    let mut work = vec![0];
-    while let Some(block) = work.pop() {
-        if block != excluded && !seen[block] {
-            seen[block] = true;
-            work.extend(edges[block].iter().copied());
-        }
-    }
-    seen
-}
-
 impl Decoder<'_, '_> {
     fn decode(mut self) -> Parsed<Function> {
         let mut blocks = Vec::new();
@@ -1315,7 +1364,7 @@ impl Decoder<'_, '_> {
             }
             blocks.push(out);
         }
-        if !preds[0].is_empty() || reachable(&edges, usize::MAX).contains(&false) {
+        if !preds[0].is_empty() {
             return Err("back edge to entry or unreachable block".into());
         }
         for (i, block) in blocks.iter_mut().enumerate() {
@@ -1332,7 +1381,8 @@ impl Decoder<'_, '_> {
                 }
             }
         }
-        let mut bypass = vec![None; blocks.len()];
+        let dom = crate::dominance::Dominance::compute(&edges, &preds)
+            .ok_or("back edge to entry or unreachable block")?;
         for u in self.uses {
             let (t, b, pos) = self.defs[u.reg].ok_or("undefined register")?;
             if u.ty != t {
@@ -1341,9 +1391,7 @@ impl Decoder<'_, '_> {
             if u.reg < self.body.sig.args.len() {
                 continue;
             }
-            if (u.block == b && pos >= u.pos)
-                || (u.block != b && bypass[b].get_or_insert_with(|| reachable(&edges, b))[u.block])
-            {
+            if (u.block == b && pos >= u.pos) || (u.block != b && !dom.dominates(b, u.block)) {
                 return Err(format!("line {}: definition does not dominate use", u.line));
             }
         }
@@ -1369,6 +1417,7 @@ pub fn parse(input: &str) -> Parsed<Module> {
     let mut lines = Vec::new();
     let mut instructions = 0;
     let mut struct_layout = None;
+    let mut lp64 = true;
     let mut type_lines = Vec::new();
     let mut globals = Vec::new();
     let mut global_ids = BTreeMap::new();
@@ -1416,6 +1465,19 @@ pub fn parse(input: &str) -> Parsed<Module> {
                 return Err("too many functions".into());
             }
             current = Some(header(line).map_err(|s| format!("line {n}: {s}"))?);
+        } else if line.starts_with("target triple ") {
+            let triple = line.split('"').nth(1).ok_or("invalid target triple")?;
+            // Only infer LP64 for a small set of conventional 64-bit Unix targets.
+            // A 64-bit pointer alone does not distinguish LP64 from LLP64.
+            lp64 &= matches!(
+                triple.split('-').next(),
+                Some("x86_64" | "aarch64" | "arm64" | "riscv64" | "powerpc64le" | "loongarch64")
+            ) && ["linux", "darwin", "macos", "freebsd", "netbsd", "openbsd"]
+                .iter()
+                .any(|os| triple.split('-').any(|part| part.starts_with(os)))
+                && !["ilp32", "x32", "windows", "mingw"]
+                    .iter()
+                    .any(|abi| triple.contains(abi));
         } else if line.starts_with("target datalayout") {
             let layout = line.split('"').nth(1).ok_or("invalid target layout")?;
             if struct_layout
@@ -1432,15 +1494,9 @@ pub fn parse(input: &str) -> Parsed<Module> {
             {
                 return Err("requires little-endian 64-bit layout".into());
             }
-        } else if ![
-            "source_filename ",
-            "target triple ",
-            "attributes ",
-            "declare ",
-            "!",
-        ]
-        .iter()
-        .any(|p| line.starts_with(p))
+        } else if !["source_filename ", "attributes ", "declare ", "!"]
+            .iter()
+            .any(|p| line.starts_with(p))
         {
             return Err(format!("line {n}: unsupported module item"));
         }
@@ -1490,6 +1546,7 @@ pub fn parse(input: &str) -> Parsed<Module> {
         }
         functions.push(
             Decoder {
+                lp64,
                 globals: &global_ids,
                 layout,
                 types: &types,
@@ -1720,6 +1777,81 @@ define ptr @get() {
         assert!(parse(src).is_ok());
         assert!(parse(&src.replace("ptr %x", "ptr %y")).is_err());
         assert!(parse(&src.replace("i64 4", "i32 4")).is_err());
+    }
+
+    #[test]
+    fn external_heap_calls_use_lp64_signatures() {
+        let source = r#"
+target triple = "x86_64-pc-linux-gnu"
+define void @allocations(i64 %n) {
+    %a = tail call noalias dereferenceable_or_null(16416) ptr @malloc(i64 noundef 16416) #9
+    %b = call noalias ptr @calloc(i64 noundef %n, i64 noundef 4)
+    %c = call ptr @realloc(ptr allocptr nocapture noundef %b, i64 %n)
+    tail call void @free(ptr noundef nonnull %a) #18
+    call ccc void @free(ptr null)
+    call void @free(ptr %c)
+    ret void
+}
+"#;
+        let module = parse(source).unwrap();
+        let b = &module.functions[0].blocks[0];
+        assert!(matches!(b[0], Inst::Malloc(1, Val::Imm(16416))));
+        assert!(matches!(b[1], Inst::Calloc(2, Val::Reg(0), Val::Imm(4))));
+        assert!(matches!(b[2], Inst::Realloc(3, Val::Reg(2), Val::Reg(0))));
+        assert!(matches!(b[3], Inst::Free(Val::Reg(1))));
+        assert!(matches!(b[4], Inst::Free(Val::Imm(0))));
+        for triple in [
+            "x86_64-pc-windows-msvc",
+            "i686-pc-linux-gnu",
+            "x86_64-linux-gnux32",
+            "aarch64-linux-gnu_ilp32",
+        ] {
+            assert!(
+                parse(&source.replace("x86_64-pc-linux-gnu", triple))
+                    .unwrap_err()
+                    .contains("LP64")
+            );
+        }
+    }
+
+    #[test]
+    fn prefer_definitions_over_external_heap_calls() {
+        for symbol in ["malloc", "calloc", "realloc", "free"] {
+            let source = format!(
+                "define i32 @probe() {{\n %r = call i32 @{symbol}(i8 2)\n ret i32 %r\n}}\ndefine i32 @{symbol}(i8 %x) {{\nret i32 9\n}}"
+            );
+            let m = parse(&source).unwrap();
+            assert!(matches!(
+                m.functions[0].blocks[0][0],
+                Inst::Call(Some(0), 1, _)
+            ));
+        }
+    }
+
+    #[test]
+    fn reject_malformed_external_heap_calls() {
+        for call in [
+            "%a = call ptr @malloc(i32 8)",
+            "%a = call ptr @malloc(ptr null)",
+            "%a = call ptr @malloc(i64 8, i64 9)",
+            "%a = call i64 @malloc(i64 8)",
+            "%a = call ptr @malloc(i64 8) #bad",
+            "%a = call fastcc ptr @malloc(i64 8)",
+            "%a = call ptr @calloc(i64 4)",
+            "%a = call ptr @calloc(i64 4, i32 4)",
+            "%a = call ptr @realloc(i64 0, i64 8)",
+            "%a = call ptr @realloc(ptr %n, i64 8)",
+            "%a = call ptr @realloc(ptr null, i32 1)",
+            "%a = call void @free(ptr null)",
+            "call ptr @free(ptr null)",
+            "call void @free(i64 0)",
+            "call void @free()",
+            "call void @free(ptr null, ptr null)",
+            "call void @free(ptr null) trailing",
+        ] {
+            let ir = format!("define void @f(i64 %n) {{\n{call}\nret void\n}}");
+            assert!(parse(&ir).unwrap_err().starts_with("line 2:"), "{call}");
+        }
     }
 
     #[test]

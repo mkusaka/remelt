@@ -73,8 +73,8 @@ jobs:
           cargo install --locked --version 27.1.0 cargo-mutants
           # See docs/ci.md. Only the two reviewed, equivalent changes are excluded.
           cargo mutants --file src/runtime.rs --jobs 2 --timeout 90 \
-            --exclude-re '^src/runtime\.rs:140:35: replace < with <= in Machine::copy$' \
-            --exclude-re '^src/runtime\.rs:206:38: replace \| with \^ in pack$' \
+            --exclude-re '^src/runtime\.rs:234:35: replace < with <= in Machine::copy$' \
+            --exclude-re '^src/runtime\.rs:300:38: replace \| with \^ in pack$' \
             --cargo-arg=--lib
 
   compatibility:

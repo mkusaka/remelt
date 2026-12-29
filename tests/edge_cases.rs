@@ -31,7 +31,7 @@ fn module_and_local_resource_limits_are_enforced() {
         &format!("define void @f({params}) {{\nret void\n}}"),
         "too many arguments",
     );
-    let cases = (0..512)
+    let cases = (0..513)
         .map(|n| format!("i16 {n}, label %end"))
         .collect::<Vec<_>>()
         .join("\n");
@@ -39,7 +39,7 @@ fn module_and_local_resource_limits_are_enforced() {
         &format!(
             "define void @f(i16 %x) {{\nswitch i16 %x, label %end [\n{cases}\n]\nend:\nret void\n}}"
         ),
-        "switch exceeds lowered function limits",
+        "bad, duplicate or excessive switch cases",
     );
 }
 

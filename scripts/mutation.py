@@ -22,8 +22,8 @@ mutations = [
     ("return Ok(u64::from_le_bytes(buf)", "return Ok(u64::from_be_bytes(buf)"),
     ("self.charge(bytes.len() as u64)?", "self.charge(0)?"),
     ("self.fuel.checked_sub(n)", "self.fuel.checked_add(n)"),
-    ("self.next_id += 1;", "self.next_id += 0;"),
-    ("self.stack.drain(mark..)", "self.stack.drain(self.stack.len()..)"),
+    ("Ok(self.next_id + 1)", "Ok(self.next_id + 0)"),
+    ("mark..self.stack.len()", "self.stack.len()..self.stack.len()"),
 ]
 
 with tempfile.TemporaryDirectory() as tmp:
