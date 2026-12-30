@@ -554,6 +554,10 @@ impl Decoder<'_, '_> {
         c.end()?;
         let mut lanes = Vec::with_capacity(shape.n);
         for (x, y) in a.into_iter().zip(b) {
+            let (Some(x), Some(y)) = (x, y) else {
+                lanes.push(None);
+                continue;
+            };
             let r = self.temp_reg()?;
             self.lowered_prefix.push(Inst::Cmp(
                 r,
@@ -563,8 +567,8 @@ impl Decoder<'_, '_> {
                     pred.into()
                 },
                 shape.w,
-                concrete(x)?,
-                concrete(y)?,
+                x,
+                y,
             ));
             lanes.push(Some(Val::Reg(r)));
         }
@@ -581,9 +585,7 @@ impl Decoder<'_, '_> {
                 lanes,
             },
         );
-        self.lowered_prefix
-            .pop()
-            .ok_or_else(|| "empty vector".into())
+        Ok(self.lowered_prefix.pop().unwrap_or(Inst::Nop))
     }
 
     pub(super) fn vector_inst(
@@ -971,7 +973,10 @@ impl Decoder<'_, '_> {
                         c.next()?;
                     }
                     for lane in left {
-                        let x = concrete(lane)?;
+                        let Some(x) = lane else {
+                            lanes.push(None);
+                            continue;
+                        };
                         let r = self.temp_reg()?;
                         self.lowered_prefix.push(Inst::Unary(r, kind.into(), w, x));
                         let mut result = Val::Reg(r);

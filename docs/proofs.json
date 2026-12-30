@@ -974,7 +974,7 @@
       "tool": "Z3 4.16.0",
       "source": "proofs/intrinsics.rs",
       "kind": "symbolic_execution",
-      "scope": "Check 9,344 scalar intrinsic and 2,720 signed saturating vector lowerings against bit-vector semantics. Check 16,128 signed and unsigned three-way comparisons across all supported input and result width pairs in both modes. Separately check 7,616 unary SSA routes with distinguishable inputs. Check 10,880 vector comparison routes, including mixed operand and result widths. Check 1,088 vector fabs and copysign lowerings using raw sign and magnitude slices in both modes."
+      "scope": "Check 9,344 scalar intrinsic and 2,720 signed saturating vector lowerings against bit-vector semantics. Check 16,128 signed and unsigned three-way comparisons across all supported input and result width pairs in both modes. Separately check 7,616 dense and 7,616 alternating-lane unary SSA routes with distinguishable inputs. Check 432 partial two-lane integer, floating and pointer comparisons through masked selection for both predicate outcomes and all extraction indices. Check 10,880 vector comparison routes, including mixed operand and result widths. Check 1,088 vector fabs and copysign lowerings using raw sign and magnitude slices in both modes."
     },
     {
       "tool": "Z3 4.16.0",
@@ -1322,7 +1322,7 @@
     "src/runtime.rs": "4da60a105d47693559a09a1aed15455e9929a4315de943525de3e1327dea64c0",
     "src/session.rs": "4993388763397caeef1d7b8c05783d09afd1cc52d6143d9ea1fd67750901455d",
     "src/variadic.rs": "33790c211c1080bca892294ed8fec4766aff8f840925cf2fad2855d074815999",
-    "src/vector.rs": "a97702e3886d7a628b053febe4040c42738cb6748f058a97d03829c550a6856d",
+    "src/vector.rs": "fbf4845d3674c39e66fad680240dffba8792f683054fc73415240f1f7913bc19",
     "src/libc.ll": "1d56a1d99e0c60b4326f74a7a44383ba8e9af94801639228b06d2d356a3c9e81",
     "src/driver/build_abi.py": "7939eddb530da94000b68351732f2331bdc60f6cec9546786da4df07f3031af3",
     "proofs/atomic.rs": "2007d826137ba67c205da3db50af3e927abff133935795be9980890cbd596787",
@@ -1335,7 +1335,7 @@
     "proofs/dominance.rs": "7daabd1ddd034fae81f80879168a89349467bd6a72dad9ac96da585b7086b115",
     "proofs/fields.rs": "1c7d02eaf4ad47d2182f6af77522e5efed0e26d9b65810ca2eaef473ef8cd35e",
     "proofs/forward.rs": "246aab437a72337f305a500e6b7ba2d6b64e7344f975823015302d486251dfee",
-    "proofs/intrinsics.rs": "9b58da64d0dfbee7f36c4676689a14ff4c7eddacc5ec029e9d90fcc1728e973a",
+    "proofs/intrinsics.rs": "4c52e788b04d967fe5be599d85cc869e8d10ddf1daca1233dcd3d4910d83e499",
     "proofs/layout.rs": "30001d198960f93217ac24ec7ae61f3064614678835c625c1d84b2272be84f7c",
     "proofs/memory.rs": "d23d1d5dbc72ff2bdcd7dc88f88c910d42f64ad8a15af18253f476c38539321a",
     "proofs/overflow.rs": "f2ad8084f7b93e5b752d4d32aa7f7f450cceedccefcabdfe0a25071da78790c7",
@@ -1378,7 +1378,7 @@
     "scripts/prove-generated.sh": "382b49b27fbc63b125d123e044f993dad0467c1bf216b30798edb2bd3597a4cb",
     "scripts/prove-instance.sh": "2b8ddcdc68b5460ad6cfcef8223f33f33704345b9b3db73d6a4fd7b3fd02c1c0",
     "scripts/prove-interpreter.sh": "608bb527f291e670d1bd302fb2a3b65a2e2fa8d9f14039dbf3f3898fad5e091c",
-    "scripts/prove-intrinsics.sh": "9945311d1337812f05a1c33118431e41f7927f9ea84fb1995466e83f6026c32f",
+    "scripts/prove-intrinsics.sh": "94307c813cb4811e87d001af25fc4a4ddd25f7551a80c95046682981781f5024",
     "scripts/prove-leaf.sh": "b0731bd5e12a0757467d3684d4bc78b034e91e2e3f8fe727374a13c7eb969787",
     "scripts/prove-models.sh": "ab0a033d269a52919c00da9f1c2cf16c53453f77bd5e13fd809d8c280e275131",
     "scripts/prove-parity-input.sh": "2c02abfd280278ea31464d3e58be0ce23a60e15e00c8375f441092916dd6efaf",

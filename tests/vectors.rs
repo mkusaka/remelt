@@ -622,3 +622,77 @@ define i8 @probe(i1 %choose, i32 %lane) {
         opt::fold(&mut m);
     }
 }
+
+#[test]
+fn partial_comparisons_feed_masked_selects_without_poisoning_other_lanes() {
+    for (comparison, expected) in [
+        ("icmp ult <2 x i32> <i32 2, i32 poison>, <i32 4, i32 5>", 37),
+        (
+            "fcmp olt <2 x float> <float 4.0, float 5.0>, <float 2.0, float poison>",
+            91,
+        ),
+        ("icmp ne <2 x ptr> zeroinitializer, %partial", 37),
+    ] {
+        let ir = format!(
+            "define i8 @probe(i32 %i) {{
+  %p = alloca i8
+  %partial = insertelement <2 x ptr> poison, ptr %p, i32 0
+  %mask = {comparison}
+  %v = select <2 x i1> %mask, <2 x i8> <i8 37, i8 37>, <2 x i8> <i8 91, i8 91>
+  %out = extractelement <2 x i8> %v, i32 %i
+  ret i8 %out
+}}"
+        );
+        assert!(parser::parse(&ir.replace("<2 x i1>", "<3 x i1>")).is_err());
+        let mut m = parser::parse(&ir).unwrap();
+        for _ in 0..2 {
+            assert_eq!(interpreter::run(&m, "probe", &[0], 100), Ok(expected));
+            assert_eq!(
+                interpreter::run(&m, "probe", &[1], 100),
+                Err("poison consumed".into())
+            );
+            codegen::generate(&m).unwrap();
+            opt::fold(&mut m);
+        }
+    }
+    let ir = "define i1 @overwrite() {
+  %mask = icmp eq <2 x i8> poison, zeroinitializer
+  %v = insertelement <2 x i1> %mask, i1 true, i32 1
+  %out = extractelement <2 x i1> %v, i32 1
+  ret i1 %out
+}";
+    assert_eq!(
+        interpreter::run(&parser::parse(ir).unwrap(), "overwrite", &[], 100),
+        Ok(1)
+    );
+}
+
+#[test]
+fn missing_integer_intrinsic_inputs_do_not_affect_other_lanes() {
+    for (op, flag, expected) in [
+        ("abs", ", i1 true", 258),
+        ("ctlz", ", i1 true", 7),
+        ("cttz", ", i1 true", 1),
+        ("ctpop", "", 2),
+        ("bswap", "", 513),
+        ("bitreverse", "", 0x4080),
+    ] {
+        let ir = format!(
+            "define i16 @probe(i32 %i) {{
+  %v = call <2 x i16> @llvm.{op}.v2i16(<2 x i16> <i16 poison, i16 258>{flag})
+  %out = extractelement <2 x i16> %v, i32 %i
+  ret i16 %out
+}}"
+        );
+        let mut m = parser::parse(&ir).unwrap();
+        for _ in 0..2 {
+            assert_eq!(interpreter::run(&m, "probe", &[1], 100), Ok(expected));
+            assert_eq!(
+                interpreter::run(&m, "probe", &[0], 100),
+                Err("poison consumed".into())
+            );
+            codegen::generate(&m).unwrap();
+            opt::fold(&mut m);
+        }
+    }
+}

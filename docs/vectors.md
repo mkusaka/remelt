@@ -52,8 +52,13 @@ the half-open integer range. NaN, infinity and out-of-range inputs poison
 only the corresponding output lane. A valid lane can still be extracted. The [native tests](../tests/vector_funnel.rs) exercise
 17,152 records with four lanes each at four integer widths.
 A true poison flag on abs, ctlz or cttz applies only to the exceptional lane.
-A missing lane in a PHI, reduction, extraction, arithmetic operation or
-store fails translation.
+The unary integer intrinsics abs, ctlz, cttz, ctpop, bswap and bitreverse
+preserve missing lanes. A missing operand in an integer, pointer or
+floating comparison produces a missing mask element at that position.
+A masked select can still use the other lanes. See the
+[partial vector tests](../tests/vectors.rs) for overwrites and rejected
+observations. A statically missing lane still prevents direct extraction
+of that lane, reduction, integer binary arithmetic and vector stores.
 Unsupported cases include vector parameters, returns, scalable vectors, reassociated reductions,
 atomic access and volatile access. Scalar GEP can address the first byte.
 For direct stack slots and fields of unpacked named records, numeric
