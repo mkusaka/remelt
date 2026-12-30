@@ -311,6 +311,15 @@ fn checked_abs_and_byte_swaps() {
 fn wide_gep_offsets_are_checked() {
     let ptr: u64 = kani::any();
     let index: i64 = kani::any();
+    let byte_offset = i128::from(ptr as i32) + i128::from(index);
+    let byte = gep(ptr, 1, 64, index as u64);
+    if let Ok(expected) = i32::try_from(byte_offset) {
+        let value = byte.unwrap();
+        assert_eq!(value >> 32, ptr >> 32);
+        assert_eq!(value as i32, expected);
+    } else {
+        assert!(byte.is_err());
+    }
     let offset = i128::from(ptr as i32) + 8 * i128::from(index);
     let address = gep(ptr, 8, 64, index as u64);
     if (i128::from(i32::MIN)..=i128::from(i32::MAX)).contains(&offset) {

@@ -33,6 +33,7 @@ fn link_libc(input: &str, bodies: &mut Vec<Body<'_>>) -> Parsed<()> {
                 | "strncmp"
                 | "memchr"
                 | "strchr"
+                | "strrchr"
         ) && needed.insert(name, line).is_some()
         {
             return Err("duplicate C library declaration".into());

@@ -35,7 +35,11 @@ unsigned long probe(unsigned x) {
  memcpy(b,a,4);
  memmove(b+1,b,4);
  a[2] = x;
- return strlen(a) + 8*strnlen(a,2) + 32*(memcmp(a,b,3)>0) + 64*(strcmp(a,b)>0) +128*(strncmp(a,b,1)==0)+256*(memchr(a, x, 3)!=0)+512*(strchr(a, 0)!=0)+1024*(bcmp(a,b,4)!=0)+2048*(b[6]==0x23)+4096*(memcmp(a+2,b+1,1)>0)+8192*(strchr(a,252)!=0)+16384*(memchr(a,252,3)!=0)+32768*(strncmp(a+2,b+1,1)<0);
+ return strlen(a) + 8*strnlen(a,2) + 32*(memcmp(a,b,3)>0) + 64*(strcmp(a,b)>0) +128*(strncmp(a,b,1)==0)+256*(memchr(a, x, 3)!=0)+512*(strchr(a, 0)!=0)+1024*(bcmp(a,b,4)!=0)+2048*(b[6]==0x23)+4096*(memcmp(a+2,b+1,1)>0)+8192*(strchr(a,252)!=0)+16384*(memchr(a,252,3)!=0)+32768*(strncmp(a+2,b+1,1)<0)
+     + 65536*(strrchr(a, x)==a+2)
+     + 131072*(strrchr(a, 0)==a+3)
+     + 262144*(strrchr(a, -4)==0)
+     + 524288*(strrchr(a, 'a')==a);
 }
 "#).unwrap();
     fs::write(
@@ -60,7 +64,7 @@ int main(void) { for(unsigned i=0;i<=255;i++) printf("%lu\n",probe(i)); }
         w.invoke(Command::new(&clang).args(["probe.ll", "driver.c", "-o", "native"]));
         let expected = w.invoke(&mut Command::new(w.0.join("native")));
         let mut m = parser::parse(&fs::read_to_string(w.0.join("probe.ll")).unwrap()).unwrap();
-        assert_eq!(m.functions.len(), 12);
+        assert_eq!(m.functions.len(), 13);
         for optimized in [false, true] {
             if optimized {
                 opt::promote(&mut m);
@@ -108,4 +112,34 @@ fn library_contracts() {
     ))
     .unwrap();
     assert_eq!(interpreter::run(&own, "size", &[0], 100).unwrap(), 17);
+}
+
+#[test]
+fn last_match_includes_terminator_and_requires_complete_string() {
+    let src = "define i64 @last(ptr %p, i32 %key) {
+        %r = call ptr @strrchr(ptr %p, i32 %key)
+        %missing = icmp eq ptr %r, null
+        %addr = ptrtoint ptr %r to i64
+        %base = ptrtoint ptr %p to i64
+        %offset = sub i64 %addr, %base
+        %result = select i1 %missing, i64 -1, i64 %offset
+        ret i64 %result
+    }";
+    for bad in [
+        "declare ptr @strrchr(ptr, i8)",
+        "declare ptr @strrchr(ptr, i32, ...)",
+        "declare i64 @strrchr(ptr, i32)",
+    ] {
+        assert!(parser::parse(&format!("{src}\n{bad}")).is_err());
+    }
+    let ir = format!("{src}\ndeclare ptr @strrchr(ptr, i32)");
+    let m = parser::parse(&ir).unwrap();
+    let search = |s: &mut [u8], key| interpreter::run_with_buffer(&m, "last", s, &[key], 5000);
+    assert_eq!(search(&mut [0], 0), Ok(0));
+    assert_eq!(search(&mut [0, 65], 65), Ok(u64::MAX));
+    assert_eq!(search(&mut [65, 0, 65], 65), Ok(0));
+    assert_eq!(search(&mut [65, 66, 65, 0], 65), Ok(2));
+    assert_eq!(search(&mut [65, 66, 65, 0], 256), Ok(3));
+    assert_eq!(search(&mut [255, 65, 255, 0], u64::MAX), Ok(2));
+    assert!(search(&mut [65, 65], 65).is_err());
 }

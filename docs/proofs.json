@@ -111,7 +111,7 @@
         },
         {
           "name": "wide_gep_offsets_are_checked",
-          "scope": "All guest tokens, signed 64-bit indices and stride eight",
+          "scope": "All guest tokens, signed 64-bit indices and strides one and eight",
           "unwind": null
         },
         {
@@ -802,7 +802,7 @@
       "tool": "Z3 4.16.0",
       "source": "proofs/byte_steps.py",
       "kind": "symbolic_execution",
-      "scope": "Eight guest IR byte-loop transitions and load traces against a recurrence with a flipped comparison control for each."
+      "scope": "Eight first-stop byte loops and one last-match loop, including transition and load checks with negative controls."
     },
     {
       "tool": "Z3 4.16.0",
@@ -874,19 +874,19 @@
     "src/leaf.rs": "2cad0408a967457593766f1f9287d5ff02192b4200bab0fde6d70f3de8d85c65",
     "src/leaf_index.rs": "cd5e7419be53feab3faaa04c19746aa83d91d938c261458a287733524e8d4d90",
     "src/lib.rs": "9401f126b3064d6a8b0af18c89999a4540ecf432a7c2a555fbda1b3c97226dde",
-    "src/libc.rs": "e024adbf2d99b7dd87f5e885868d81f4dc9a922c11264c431ce6ee0de75728ff",
+    "src/libc.rs": "60a2eeb3c7a0bc7f5015c16fbe974b9962dc58c391c162582a7ced3236ce4a39",
     "src/main.rs": "8fba2e60669c306e27049f1a2e76588ead7f9e7d8a49b98333b8ee232894ad64",
     "src/opt.rs": "581e7713f3f0f1fd9d14f872a8fdcb38b5325db305509bba72cd0cc77d6e65e0",
     "src/parser.rs": "ad161c6e6cc2daa413143d6471134170c45a013d2c497a8ec83b65751320e0cf",
     "src/poison.rs": "966133bced55777714fac07c57b375aae4bf1e51133f3dff5e6e5a15b2da933e",
-    "src/proofs.rs": "675d47adb882bcc8861a0dd69595e3a2b4935d640325fb2fcb87819eba2bde05",
+    "src/proofs.rs": "6d2b009a736cf2f6fad45798cb750cbc2cac8f3c9dcac1ef50b1032c4b4c5814",
     "src/properties.rs": "84d49dd491f5ee16306b4f1f6ffc0d4c0e0a4d520c44df44a2723b8b9604ebca",
     "src/region.rs": "6169cc1361b730258cf1e49fcd2e6e8166a51040698b36c19faa13556c20a916",
-    "src/runtime.rs": "1f3428ecfa5a41145de14eba1419413855224e5d82f1ac2c15f362eef885c6f2",
+    "src/runtime.rs": "1ea4c745227cae213711181dde2da3770a594a51d1f1e2e046073269a5ba6f62",
     "src/session.rs": "4993388763397caeef1d7b8c05783d09afd1cc52d6143d9ea1fd67750901455d",
     "src/variadic.rs": "b161823f571a3258b25da25886876a17a4a4518df52ded9586b1ba145638bc85",
     "src/vector.rs": "f7da38efb1ebee6720abf5b975b24e36cdbb7f4e8b870214646ce819a338223a",
-    "src/libc.ll": "34b267db19ff2dbde60e53ca8c209cca91851709b6b6fb1940c584ece436dac0",
+    "src/libc.ll": "d732b21500ee0c4a5a737b7aaa076c3651c9077a94ee89176483f95deabfc48d",
     "src/driver/build_abi.py": "0db44d16fcf9b99c33c8635a1474080cf2c7b1083882ca515c2959d57f2c17d5",
     "proofs/atomic.rs": "169c00cfb4161470b940c8e6abd4d4fdf8c182cde363523a9de2e7f41d7225ab",
     "proofs/borrowed.rs": "652ebf5f154789d398d86c56ddd8fd61d7cc34e820b0e3531622c8ca13509218",
@@ -908,7 +908,7 @@
     "proofs/translation.rs": "4f61941c1338a4821310eb015d8863bb5c429168650885948f24412faa3963b0",
     "proofs/worklist.rs": "a37f49242bb8fb75c08aae33dc79ed23e0dc0390c706c2a803c420ce05aafedd",
     "proofs/address.py": "9a58de570220e315451549449895d267b3a034ec159f879d52359c9fedcda002",
-    "proofs/byte_steps.py": "ed276875fa0f7ffa0ccf72ddc41e9f2811a70587860b6fbc7f9f64d119bc4032",
+    "proofs/byte_steps.py": "a7c7d2d794217998e99791fba8fa4a21df508cb47d65f0dfccbf055365353840",
     "proofs/controls.py": "3ff4ed020cf4d70f5688f1454936973d25d80ca44f2d7cbeeb04be1534da28bd",
     "proofs/conversions.py": "036b10d03b4849a605c5328f038fe05983d76d0376513eee513474f1b394b23c",
     "proofs/dispatch.py": "333882836a134bff8082bbc8d4472c5a68edd3cdac69215b7114f1ef501fbb4f",

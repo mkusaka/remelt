@@ -105,4 +105,50 @@ for name in ("strlen", "strnlen", "strcmp", "strncmp", "memcmp", "bcmp", "memchr
     prove(name, body, "unsat")
     flipped = re.sub(r"icmp (ne|eq)", lambda m: "icmp eq" if m[1]=="ne" else "icmp ne", body, count=1)
     prove(name, flipped, "sat")
-print("8 guest byte scan transitions and negative controls verified")
+
+
+def check_last(body, expected):
+    # Extract the two predicates and select operands. Pin the load, loop
+    # state and return to the checked recurrence, including the zero byte.
+    pattern = r"""entry:
+  %key = trunc i32 %c to i8
+  br label %loop
+loop:
+  %i = phi i64 \[ 0, %entry \], \[ %next, %step \]
+  %last = phi ptr \[ null, %entry \], \[ %best, %step \]
+  %p = getelementptr i8, ptr %a, i64 %i
+  %x = load i8, ptr %p
+  %hit = icmp (eq|ne) i8 %x, %key
+  %best = select i1 %hit, ptr %(p|last), ptr %(p|last)
+  %zero = icmp (eq|ne) i8 %x, 0
+  br i1 %zero, label %done, label %step
+step:
+  %next = add i64 %i, 1
+  br label %loop
+done:
+  ret ptr %best"""
+    match = re.fullmatch(pattern, body)
+    if not match:
+        raise ValueError("review the strrchr loop")
+    hit, yes, no, zero = match.groups()
+    op = {"eq": "=", "ne": "distinct"}
+    query = f"""(set-logic QF_BV)
+(declare-const x (_ BitVec 8))
+(declare-const c (_ BitVec 32))
+(declare-const p (_ BitVec 64))
+(declare-const last (_ BitVec 64))
+(define-fun key () (_ BitVec 8) ((_ extract 7 0) c))
+(define-fun best () (_ BitVec 64) (ite ({op[hit]} x key) {yes} {no}))
+(assert (or (distinct ({op[zero]} x #x00) (= x #x00))
+            (distinct best (ite (distinct x key) last p))))
+(check-sat)"""
+    result = subprocess.check_output([sys.argv[1], "-in"], input=query, text=True, timeout=20)
+    if result.strip() != expected:
+        raise ValueError(f"strrchr: expected {expected}, got {result}")
+
+
+last, = re.findall(r"^define ptr @strrchr\(ptr %a, i32 %c\) \{\n(.*?)\n\}", ir, re.M | re.S)
+check_last(last, "unsat")
+check_last(last.replace("%p, ptr %last", "%last, ptr %p"), "sat")
+check_last(last.replace("%zero = icmp eq", "%zero = icmp ne"), "sat")
+print("9 guest byte scan transitions and negative controls verified")

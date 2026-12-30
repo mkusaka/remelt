@@ -322,8 +322,18 @@ pub(crate) fn signed(v: u64, w: u32) -> i64 {
 
 #[inline]
 pub(crate) fn gep(ptr: u64, stride: usize, width: u32, index: u64) -> Trap<u64> {
-    let delta = i128::from(signed(index, width)) * stride as i128;
-    let offset = i32::try_from(i128::from(ptr as i32) + delta).map_err(|_| "offset overflow")?;
+    let displacement = signed(index, width);
+    let offset = if stride == 1 {
+        // A sum outside i64 cannot fit the signed guest offset either.
+        let sum = i64::from(ptr as i32)
+            .checked_add(displacement)
+            .ok_or("offset overflow")?;
+        i32::try_from(sum)
+    } else {
+        let delta = i128::from(displacement) * stride as i128;
+        i32::try_from(i128::from(ptr as i32) + delta)
+    }
+    .map_err(|_| "offset overflow")?;
     Ok(pack(ptr, offset as u32))
 }
 
@@ -524,6 +534,24 @@ pub(crate) fn fma(w: u32, a: u64, b: u64, c: u64) -> Trap<u64> {
             .to_bits()),
         _ => Err("invalid floating width"),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn byte_gep_matches_wide_offsets_at_boundaries() {
+    let id = 0x1234_5678_u64 << 32;
+    for base in [i32::MIN, -1, 0, 1, i32::MAX] {
+        let ptr = id | u64::from(base as u32);
+        for index in [i64::MIN, -1, 0, 1, i64::MAX] {
+            let sum = i128::from(base) + i128::from(index);
+            let expected = i32::try_from(sum)
+                .map(|n| id | u64::from(n as u32))
+                .map_err(|_| "offset overflow");
+            assert_eq!(gep(ptr, 1, 64, index as u64), expected);
+        }
+    }
+    assert_eq!(gep(id, 1, 8, 255), Ok(id | u64::from(u32::MAX)));
+    assert_eq!(gep(id, 2, 64, 1 << 63), Err("offset overflow"));
 }
 
 #[cfg(test)]
