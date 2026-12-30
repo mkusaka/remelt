@@ -11,6 +11,14 @@ literals as floating array elements. A `zeroinitializer` produces positive
 zero. An explicit `-0.0` retains its sign. Binary32 initializers must narrow
 exactly, including the payload of a hexadecimal NaN.
 
+Ordinary `float` and `double` loads and stores transfer four or eight bytes
+without floating-point arithmetic. An initialized value keeps its complete bit
+pattern, including the sign of zero and the quiet or signaling bit of a
+NaN. The same rule applies to a byte-aligned access with `align 1`.
+The frontend checks the alignment operand for a supported power of two.
+The guest must honor any promised alignment. The byte-level runtime does
+not check the address against that promise.
+
 ## Operations
 
 - `fadd`, `fsub`, `fmul`, `fdiv` and `frem` use the declared precision.
@@ -55,7 +63,8 @@ and no flushing of subnormals. It does not model a dynamic floating-point
 environment, exception flags, constrained intrinsics, fast-math assumptions,
 scalable vectors or extended precision. NaN arithmetic and precision-changing casts
 can change NaN sign or payload. Portable tests should compare NaN classes for
-arithmetic and reserve bitwise payload checks for `bitcast` and `fneg`.
+arithmetic. Bitwise checks also apply to memory transfers, same-width
+`bitcast` and the payload preserved by `fneg`.
 
 The runtime tests in `src/float_tests.rs` exercise both precisions, all comparison
 predicates with both NaN positions, signed zeros, extreme integer bounds and

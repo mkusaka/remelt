@@ -7,6 +7,13 @@ import tempfile
 root = Path(__file__).resolve().parent.parent
 source = (root / "src/runtime.rs").read_text()
 mutations = [
+    ('n == cells.len()', 'n <= cells.len()'),
+    ('(9..=256).contains(&n)', '(9..256).contains(&n)'),
+    ('(9..=256).contains(&n)', '(8..=256).contains(&n)'),
+    ('cells.iter().copied().collect::<Option<Vec<_>>>()',
+     'cells.iter().copied().rev().collect::<Option<Vec<_>>>()'),
+    ('cells.iter().copied().collect::<Option<Vec<_>>>()',
+     'Some(cells.iter().copied().map(Option::unwrap_or_default).collect::<Vec<_>>())'),
     ('((u128::from(a) * u128::from(b)) >> 64)', '((u128::from(a) * u128::from(b)) >> 63)'),
     ('magnitude > infinity {', 'magnitude >= infinity {'),
     ('magnitude >= normal {', 'magnitude > normal {'),
