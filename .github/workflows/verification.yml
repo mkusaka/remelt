@@ -99,9 +99,17 @@ jobs:
         run: |
           cargo install --locked --version 27.1.0 cargo-mutants
           # See docs/ci.md. Only the two reviewed, equivalent changes are excluded.
+          runtime_line() {
+            local line
+            line=$(grep -nFx -- "$1" src/runtime.rs | cut -d: -f1)
+            [[ "$line" =~ ^[0-9]+$ ]] || { echo "Review equivalent mutation site" >&2; return 1; }
+            printf '%s' "$line"
+          }
+          copy_line=$(runtime_line '            let (to, from) = if d < s {')
+          pack_line=$(runtime_line '    (ptr & 0xffff_ffff_0000_0000u64) | (offset as u64)')
           cargo mutants --file src/runtime.rs --jobs 2 --timeout 90 \
-            --exclude-re '^src/runtime\.rs:243:35: replace < with <= in Machine::copy$' \
-            --exclude-re '^src/runtime\.rs:333:38: replace \| with \^ in pack$' \
+            --exclude-re '^src/runtime\.rs:'"$copy_line"':35: replace < with <= in Machine::copy$' \
+            --exclude-re '^src/runtime\.rs:'"$pack_line"':38: replace \| with \^ in pack$' \
             --cargo-arg=--lib
 
   compatibility:

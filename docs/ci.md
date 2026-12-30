@@ -214,7 +214,7 @@ byte pairs for signed and unsigned min/max.
 
 The [next run](https://github.com/mkusaka/remelt/actions/runs/52472794977)
 also identified two distinct less-than mutations in the copy path.
-The overlapping-range check (now line 229) remains enabled. The test suite
+The overlapping-range check (currently line 238) remains enabled. The test suite
 compares every source, destination and length in an eight-byte buffer
 against snapshot semantics, including adjacent ranges.
 
@@ -227,13 +227,15 @@ The workflow excludes only these exact cargo-mutants 27.1.0 names.
 - `src/runtime.rs:243:35: replace < with <= in Machine::copy` compares
   allocation indices after the equal-index case has branched away.
   For distinct indices both conditions select the same slice split.
-- `src/runtime.rs:333:38: replace | with ^ in pack` combines an address
+- `src/runtime.rs:343:38: replace | with ^ in pack` combines an address
   masked to its high half and a zero-extended 32-bit offset. With no
   overlapping bits, OR and XOR always give the same value.
 
 The anchored filters include locations, operators and function names.
-When source positions change, review the new listing before updating
-either expression. Local replay of selected mutants does not establish
+The workflow resolves each line by matching its complete source text.
+Missing or repeated matches fail the job. Moving the unchanged line
+preserves the precise filter. Review the equivalence argument and the
+mutant listing before changing the text, function or operator. Local replay of selected mutants does not establish
 the full mutation score.
 
 ## Local runtime mutation results

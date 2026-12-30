@@ -543,6 +543,7 @@
       "tool": "Verus 0.2026.12.27.fb52791",
       "kind": "extracted_expression_and_model",
       "source": "proofs/address.py",
+      "scope": "All signed indices after width interpretation. Check unit-stride addition and wide scaled offsets, exact signed bounds and preservation of allocation IDs.",
       "contract": "docs/formal-verification.md",
       "verified_obligations": 5,
       "functions": [
