@@ -58,7 +58,9 @@ floating comparison produces a missing mask element at that position.
 A masked select can still use the other lanes. See the
 [partial vector tests](../tests/vectors.rs) for overwrites and rejected
 observations. A statically missing lane still prevents direct extraction
-of that lane, reduction, integer binary arithmetic and vector stores.
+of that lane, reduction, integer division or remainder and vector stores.
+Integer add, sub, mul, bitwise logic and shifts propagate missing values
+only within the affected lane. A missing shift count has the same effect.
 Unsupported cases include vector parameters, returns, scalable vectors, reassociated reductions,
 atomic access and volatile access. Scalar GEP can address the first byte.
 For direct stack slots and fields of unpacked named records, numeric

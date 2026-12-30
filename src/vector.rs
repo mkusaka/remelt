@@ -1022,12 +1022,16 @@ impl Decoder<'_, '_> {
                         }
                     }
                     for (i, (x, y)) in left.into_iter().zip(right).enumerate() {
-                        if shape.float && (x.is_none() || y.is_none()) {
+                        let (Some(x), Some(y)) = (x, y) else {
+                            // Keep the existing checks for eager integer traps and
+                            // for intrinsics with separate operand constraints.
+                            if matches!(op, "udiv" | "sdiv" | "urem" | "srem" | "call") {
+                                return Err("observed poison vector lane".into());
+                            }
                             lanes.push(None);
                             continue;
-                        }
+                        };
                         let tmp = self.temp_reg()?;
-                        let (x, y) = (concrete(x)?, concrete(y)?);
                         let inst = match &counts {
                             Some(shifts) => {
                                 self.funnel(tmp, w, kind == "fshl", [x, y, concrete(shifts[i])?])?

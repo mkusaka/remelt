@@ -696,3 +696,59 @@ fn missing_integer_intrinsic_inputs_do_not_affect_other_lanes() {
         }
     }
 }
+
+#[test]
+fn integer_arithmetic_preserves_partial_operands_and_shift_limits() {
+    for (op, expected) in [
+        ("add", 133),
+        ("sub", 129),
+        ("mul", 6),
+        ("and", 2),
+        ("or", 131),
+        ("xor", 129),
+        ("shl", 12),
+        ("lshr", 32),
+        ("ashr", 224),
+    ] {
+        for (a, b) in [("poison", "zeroinitializer"), ("zeroinitializer", "poison")] {
+            let ir = format!(
+                "define i8 @probe(i8 %n, i32 %lane) {{
+  %a = insertelement <2 x i8> {a}, i8 131, i32 1
+  %b = insertelement <2 x i8> {b}, i8 %n, i32 1
+  %v = {op} <2 x i8> %a, %b
+  %out = extractelement <2 x i8> %v, i32 %lane
+  ret i8 %out
+}}"
+            );
+            let mut m = parser::parse(&ir).unwrap();
+            for _ in 0..2 {
+                let run = |n, lane| interpreter::run(&m, "probe", &[n, lane], 100);
+                assert_eq!(run(2, 1), Ok(expected), "{op}");
+                assert_eq!(run(2, 0), Err("poison consumed".into()), "{op}");
+                if matches!(op, "shl" | "lshr" | "ashr") {
+                    assert_eq!(run(8, 1), Err("poison consumed".into()), "{op}");
+                }
+                codegen::generate(&m).unwrap();
+                opt::fold(&mut m);
+            }
+        }
+    }
+}
+
+#[test]
+fn partial_lanes_do_not_disable_integer_division_checks() {
+    for op in ["udiv", "sdiv", "urem", "srem"] {
+        let ir = format!(
+            "define i8 @probe() {{
+  %v = {op} <2 x i8> <i8 6, i8 poison>, <i8 2, i8 0>
+  %out = extractelement <2 x i8> %v, i32 0
+  ret i8 %out
+}}"
+        );
+        assert!(
+            parser::parse(&ir)
+                .unwrap_err()
+                .ends_with("observed poison vector lane")
+        );
+    }
+}

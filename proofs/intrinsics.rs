@@ -141,6 +141,7 @@ ret {ty} %r
 fn unary_routes(sparse: bool) {
     use std::fmt::Write;
     let mut checked = 0;
+    let mut missing = 0;
     for w in [1u32, 8, 16, 32, 64] {
         for op in ["abs", "ctpop", "cttz", "ctlz", "bswap", "bitreverse"] {
             if op == "bswap" && w < 16 {
@@ -176,10 +177,16 @@ fn unary_routes(sparse: bool) {
                         "%y = call {ty} @llvm.{op}.v{n}i{w}({ty} {prev}{flag})"
                     )
                     .unwrap();
-                    for i in (0..n).filter(|&i| live(i)) {
+                    for i in 0..n {
                         let text = format!(
                             "{prefix}%r = extractelement {ty} %y, i32 {i}\nret i{w} %r\n}}"
                         );
+                        if !live(i) {
+                            let error = parser::parse(&text).unwrap_err();
+                            assert!(error.ends_with("observed poison vector lane"), "{error}");
+                            missing += 1;
+                            continue;
+                        }
                         let mut m = parser::parse(&text).unwrap();
                         for optimized in [false, true] {
                             if optimized {
@@ -223,6 +230,7 @@ fn unary_routes(sparse: bool) {
         }
     }
     assert_eq!(checked, 7616);
+    assert_eq!(missing, if sparse { 3808 } else { 0 });
 }
 
 // Check the exact route separately from the existing residue assumptions.
