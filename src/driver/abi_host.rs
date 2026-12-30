@@ -125,6 +125,7 @@ pub(super) fn emit(
     let mut wire = String::from("uint64_t fuel, uint64_t id");
     let mut host = String::from("uint64_t fuel");
     let mut call = String::from("fuel, id");
+    let mut forward = String::from("fuel");
     let mut bits = String::new();
     let mut spans = String::new();
     let mut array = String::new();
@@ -134,6 +135,7 @@ pub(super) fn emit(
             write!(params, ",s{j}:RemeltWireSpan").unwrap();
             write!(wire, ", struct remelt_wire_span s{j}").unwrap();
             write!(host, ", struct remelt_span s{j}").unwrap();
+            write!(forward, ", s{j}").unwrap();
             write!(call, ", wire[{index}]").unwrap();
             write!(array, "s{j},").unwrap();
             write!(bits, "s{j}.token,").unwrap();
@@ -145,6 +147,7 @@ pub(super) fn emit(
             write!(params, ",a{j}:{r}").unwrap();
             write!(wire, ", {c} a{j}").unwrap();
             write!(host, ", {c} a{j}").unwrap();
+            write!(forward, ", a{j}").unwrap();
             write!(call, ", a{j}").unwrap();
             let convert = if matches!(ty, AbiScalar::Float(_)) {
                 ".to_bits()"
@@ -197,11 +200,19 @@ pub extern "C" fn remelt_bridge_{i}_span({params})->RemeltResult{i}{{
     } else {
         ", 0"
     };
+    // Pointer profiles can select one of several input groups. Preserve
+    // its identity until the token is checked, before any host copy-out.
+    let scoped = pointer && count > 1;
+    let (helper, extra) = if scoped {
+        ("remelt_host_origin", "const struct remelt_span *origin, ")
+    } else {
+        ("remelt_host_call", "")
+    };
     writeln!(
         header,
         r#"
 struct remelt_result_{name} remelt_span_call_{name}({wire});
-static inline struct {result_type} remelt_host_call_{name}({host}) {{
+static inline struct {result_type} {helper}_{name}({extra}{host}) {{
     struct remelt_span inputs[{count}] = {{ {array} }};
     struct remelt_span groups[{count}];
     struct remelt_wire_span wire[{count}];
@@ -219,6 +230,14 @@ static inline struct {result_type} remelt_host_call_{name}({host}) {{
 "#,
         );
     }
+    if scoped {
+        header.push_str(
+            r#"    if (raw.status == REMELT_OK && raw.value && origin &&
+        groups[(raw.value >> 32) - 1].base != origin->base)
+        raw.status = REMELT_TRAP;
+"#,
+        );
+    }
     header.push_str("    result.status = remelt_finish_spans(id, raw.status, groups, count);\n");
     if pointer {
         header.push_str("    if (result.status != REMELT_OK) result.value = NULL;\n");
@@ -226,4 +245,13 @@ static inline struct {result_type} remelt_host_call_{name}({host}) {{
         header.push_str("    if (result.status == REMELT_OK) result.value = raw.value;\n");
     }
     header.push_str("    return result;\n}\n");
+    if scoped {
+        writeln!(
+            header,
+            r#"static inline struct {result_type} remelt_host_call_{name}({host}) {{
+    return {helper}_{name}(NULL, {forward});
+}}"#
+        )
+        .unwrap();
+    }
 }

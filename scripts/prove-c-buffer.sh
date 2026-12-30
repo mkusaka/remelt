@@ -124,3 +124,4 @@ check({"main.assertion.3", "main.assertion.4"})
 print("Negative control failed exactly the staging and round-trip assertions")
 PY
 python3 -B "$records" "$compiler" "$verifier"
+python3 -B "$(dirname "$records")/element_count.py" "$compiler" "$verifier"

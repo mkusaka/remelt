@@ -148,9 +148,9 @@ Some have narrower runtime or model checks below.
   checks cover fadd, fsub, fmul, fdiv, frem, fneg, llvm.fma, sqrt, floor, ceil, trunc, round, precision changes
   and signed/unsigned 8, 16, 32 and 64-bit integer conversions to each
   precision. The check rejects reordered operands, extra instructions and
-  fast-math flags. FMA must still be one fused operation. Another 96 exact checks use two-lane vectors.
+  fast-math flags. FMA must still be one fused operation. Another 168 exact checks use two-lane vectors.
   Each places independent symbolic operands in one lane and the constant
-  one in the other lane, then extracts the selected scalar result. Both
+  one (zero for casts) in the other lane, then extracts the selected scalar result. Both
   lanes, precisions and emission modes are checked. Twelve additional
   scalar and vector checks require
   nearest-even rounding. They allow either llvm.roundeven or llvm.rint
@@ -158,6 +158,13 @@ Some have narrower runtime or model checks below.
   Each check rejects a substitution of llvm.round, which breaks even ties. It trusts LLVM, the Rust compiler
   and their intrinsic implementations. It does not compare NaN payloads
   or prove a hardware implementation of rounding.
+
+  Another 24 probes check seeded floating-point addition and multiplication
+  reductions over two, three and four independent lanes. The return must be
+  the last link in a straight chain beginning with the seed. Each step may
+  commute its two operands, but it must combine the prior result and the
+  next lane without reassociation or fast-math flags. A negative control
+  duplicates a lane instead of consuming the next one.
 
 ### Integer division and remainder
 

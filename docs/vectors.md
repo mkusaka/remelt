@@ -14,13 +14,13 @@ to the Rust compiler.
 | `insertelement`, `extractelement` | In-range integer literal or scalar integer register |
 | `shufflevector` | Equal input shapes and a constant i32 mask, including splats and changes of lane count |
 | PHIs | Matching fixed shapes, including references on loop backedges |
-| Reductions | `llvm.vector.reduce` with add, mul, and, or, xor, smin, smax, umin or umax |
+| Reductions | `llvm.vector.reduce` with add, mul, and, or, xor, smin, smax, umin or umax. Ordered fadd and fmul take an explicit scalar start. |
 | Comparison and selection | Integer icmp and floating fcmp predicates produce i1 lanes. Select takes a scalar i1 or a matching i1 vector and two matching concrete vectors. |
 | Binary | Integer add, sub, mul, and, or, xor, shl, lshr, ashr, udiv, sdiv, urem and srem under the defined-execution contract |
 | Floating arithmetic | fneg, fadd, fsub, fmul, fdiv and frem at the original precision without fast-math flags. Lane-wise fabs, sqrt, ceil, floor, trunc, round, roundeven, fma and fmuladd follow the scalar contract. |
 | Repartition | bitcast between fixed numeric vectors of equal total width or to and from an equal-width scalar integer or floating value up to 64 bits |
-| Casts | Lane-wise zext, sext and trunc with equal lane counts and compatible widths |
-| Intrinsics | Funnel shifts, unsigned saturating add/sub and signed or unsigned min/max with matching operand shapes |
+| Casts | Lane-wise zext, sext, trunc, uitofp, sitofp, fpext and fptrunc with equal lane counts and compatible widths |
+| Intrinsics | Funnel shifts, signed and unsigned saturating add/sub and signed or unsigned min/max with matching operand shapes |
 | Memory | Plain load and store using consecutive little-endian lanes of at least eight bits, or 8 or 16 packed i1 lanes |
 
 An all-poison input or a typed list with individual poison elements may
@@ -31,10 +31,10 @@ preceding word and applying a three-operand funnel shift. Shift counts
 for funnel shifts are reduced modulo lane width. Ordinary shifts poison only
 the lanes with oversized counts. Division by zero and signed division
 overflow trap. The [native tests](../tests/vector_funnel.rs) exercise
-9,216 records with four lanes each at four integer widths.
+11,264 records with four lanes each at four integer widths.
 A missing lane in a PHI, reduction, extraction, arithmetic operation or
 store fails translation.
-Unsupported cases include vector parameters, returns, scalable vectors and floating reductions,
+Unsupported cases include vector parameters, returns, scalable vectors, reassociated reductions and vector floating-to-integer casts,
 atomic access and volatile access. Scalar GEP can address the first byte.
 For direct stack slots and fields of unpacked named records, numeric
 vectors with a power-of-two storage size from 1 through 128 whole bytes
@@ -47,7 +47,7 @@ and dynamic lane operations with integer bitcasts when optimized.
 The [Clang example](../tests/lanes.c) uses four binary32 or two binary64
 lanes in consecutive vectors. The [test](../tests/floating.rs) compiles
 the same source at -O0 and -O2 with contraction disabled. For each level
-it compares all bytes of 1,536 records to native execution in both
+it compares all bytes of 2,048 records to native execution in both
 engines, before and after optimization. The inputs include signed zero
 and non-integral ratios. These examples make no claims about NaN payloads.
 
@@ -87,6 +87,8 @@ The decoder checks the predecessor list and dominance using original
 control flow. Extra PHI inputs count against the module's scalar
 expansion budget. The backend stages all scalar PHIs before any
 destination writes, including vector lanes that exchange values.
+
+Floating reductions start with the scalar seed and round once for each lane, including the first. A single lane still performs one floating operation. Fast-math flags are rejected.
 
 The supported integer reductions fold lanes in index order, preserving
 the declared bit width after each operation. All nine operations have

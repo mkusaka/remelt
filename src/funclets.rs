@@ -13,11 +13,16 @@ fn msvc_edges(input: &str) -> Parsed<String> {
         return Err(fail());
     }
     let mut attributes = BTreeMap::new();
+    let mut noreturn = BTreeSet::new();
     for group in input
         .lines()
         .filter_map(|line| line.trim().strip_prefix("attributes #"))
     {
         let (number, items) = group.split_once(" = { ").ok_or_else(fail)?;
+        if items == "noreturn }" && !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+        {
+            noreturn.insert(number);
+        }
         let nounwind = items
             .split('"')
             .next()
@@ -46,11 +51,12 @@ fn msvc_edges(input: &str) -> Parsed<String> {
     let mut tokens = Vec::new();
     let mut throw_decl = false;
     let mut personality_decl = false;
-    let lines = input
+    let mut lines = input
         .lines()
         .map(|l| strip_comment(l).trim())
-        .filter(|l| !l.is_empty());
-    for (index, line) in lines.enumerate() {
+        .filter(|l| !l.is_empty())
+        .enumerate();
+    while let Some((index, line)) = lines.next() {
         if line.len() > 65536 || index > MODULE_LINES * 2 || out.len() > 16 * 1024 * 1024 {
             return Err(fail());
         }
@@ -102,9 +108,13 @@ fn msvc_edges(input: &str) -> Parsed<String> {
         if handler {
             // A destructor may reference its enclosing cleanup token
             // in a checked bundle as well as the final cleanupret.
-            let plain = line
-                .split_once(" [ \"funclet\"(token ")
-                .map_or(line, |(call, _)| call);
+            // The bundle on a rethrow is itself the final token use.
+            let plain = if line.starts_with("call void @\"??1") {
+                line.split_once(" [ \"funclet\"(token ")
+                    .map_or(line, |(call, _)| call)
+            } else {
+                line
+            };
             for word in plain.split('%').skip(1) {
                 let end = word
                     .bytes()
@@ -146,6 +156,32 @@ fn msvc_edges(input: &str) -> Parsed<String> {
             writeln!(out, "{}", msvc_destructor(line, pad, &attributes)?).unwrap();
             continue;
         }
+        // Both a rethrow and a replacement terminate the catchpad.
+        // Its funclet bundle must name exactly that token.
+        let mut replaced = None;
+        let line = if pad.is_some() && line.starts_with("call void @_CxxThrowException(") {
+            let (call, token) = line
+                .strip_suffix(") ]")
+                .and_then(|s| s.split_once(" [ \"funclet\"(token "))
+                .ok_or_else(fail)?;
+            let (payload, group) = call.split_once(") #").ok_or_else(fail)?;
+            if !noreturn.contains(group) || pad.take() != Some((token, true)) {
+                return Err(fail());
+            }
+            let object = catch_object.take().ok_or_else(fail)?;
+            if payload == "call void @_CxxThrowException(ptr null, ptr null" {
+                // A bare throw retains the original object and its writes.
+                if lines.next().map(|(_, line)| line) != Some("unreachable") {
+                    return Err(fail());
+                }
+                writeln!(out, "\x01raise ptr {object}").unwrap();
+                continue;
+            }
+            replaced = Some(object);
+            call
+        } else {
+            line
+        };
         if pad.is_some()
             && matches!(
                 rhs.split_whitespace().next(),
@@ -168,7 +204,20 @@ fn msvc_edges(input: &str) -> Parsed<String> {
             if pad.is_some() {
                 return Err(fail());
             }
-            writeln!(out, "{temp}.value = load i32, ptr %{source}\n{temp} = \x01exception.alloc\nstore i32 {temp}.value, ptr {temp}\n{op} void @__cxa_throw(ptr {temp}, ptr @_ZTIi, ptr null)").unwrap();
+            writeln!(out, "{temp}.value = load i32, ptr %{source}\n{temp} = \x01exception.alloc\nstore i32 {temp}.value, ptr {temp}").unwrap();
+            if let Some(previous) = replaced {
+                if slots.get(format!("%{source}").as_str()) != Some(&"i32") {
+                    return Err(fail());
+                }
+                // Copy the replacement first. Releasing the old object
+                // may compact heap slots, but cannot change the new ID.
+                writeln!(out, "\x01exception.free ptr {previous}").unwrap();
+            }
+            writeln!(
+                out,
+                "{op} void @__cxa_throw(ptr {temp}, ptr @_ZTIi, ptr null)"
+            )
+            .unwrap();
         } else if let Some(target) = rhs
             .strip_prefix("catchswitch within none [label %")
             .and_then(|s| s.strip_suffix("] unwind to caller"))

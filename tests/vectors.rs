@@ -317,3 +317,53 @@ fn oversized_lane_is_poison_only_when_observed() {
         }
     }
 }
+
+#[test]
+fn ordered_fp_reductions_keep_the_seed_and_round_each_lane() {
+    let ir = r#"
+define float @cancel(float %seed) {
+  %r = call float @llvm.vector.reduce.fadd.v3f32(float %seed, <3 x float> <float 1.0, float -16777216.0, float 1.0>)
+  ret float %r
+}
+define double @product(double %seed) {
+  %r = call double @llvm.vector.reduce.fmul.v1f64(double %seed, <1 x double> <double -3.0>)
+  ret double %r
+}
+define double @sum(double %seed) {
+  %r = call double @llvm.vector.reduce.fadd.v2f64(double %seed, <2 x double> <double -0.0, double -0.0>)
+  ret double %r
+}
+"#;
+    let mut m = parser::parse(ir).unwrap();
+    for optimized in [false, true] {
+        if optimized {
+            opt::fold(&mut m);
+            opt::promote(&mut m);
+        }
+        assert_eq!(
+            interpreter::run(&m, "cancel", &[u64::from(16777216f32.to_bits())], 4),
+            Ok(u64::from(1f32.to_bits()))
+        );
+        assert!(interpreter::run(&m, "cancel", &[0], 3).is_err());
+        for seed in [0f64, -0.0, 1.0, -2.25, 1e-200] {
+            assert_eq!(
+                interpreter::run(&m, "product", &[seed.to_bits()], 2),
+                Ok((seed * -3.0).to_bits())
+            );
+            assert_eq!(
+                interpreter::run(&m, "sum", &[seed.to_bits()], 3),
+                Ok(seed.to_bits())
+            );
+        }
+        codegen::generate(&m).unwrap();
+    }
+    for invalid in [
+        ir.replace("fadd.v3f32", "fadd.v3f64"),
+        ir.replace("fmul.v1f64", "fmul.v1i64"),
+        ir.replace("fadd.v2f64(double %seed,", "fadd.v2f64("),
+        ir.replace("fadd.v3f32(float %seed,", "fadd.v3f32(double 1.0,"),
+        ir.replace("call float", "call reassoc float"),
+    ] {
+        assert!(parser::parse(&invalid).is_err());
+    }
+}

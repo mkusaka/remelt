@@ -70,6 +70,11 @@ into separate end-catch blocks. An invoke inside a catch can raise a
 second exception. Both its normal successor and its cleanup must close
 the original catch. For a direct throw only the cleanup can execute.
 The replacement object remains live across the release of the first.
+When the outer handler is in the same function, its clauses may appear
+on that cleanup. A landing pad without cleanup must include a trailing
+catch-all and every forward branch must reach a new begin-catch.
+The native test covers local replacement, a modified object rethrown
+to a typed catch and a rethrow to a catch-all.
 A bare C++ `throw;`
 may instead call `__cxa_rethrow` by invoke, with a forward cleanup. Several
 rethrow paths can share an end-catch block if every predecessor belongs
@@ -90,7 +95,8 @@ The test compiles unchanged C++ at six optimization levels and links each
 LLVM module with a native driver. For each level, 256 signed inputs exercise
 a same-frame throw, both catch forms, an intermediate call, a destructor,
 repeated catches in a loop and two calls sharing a handler. The Itanium
-build also updates guest memory in an intermediate catch and rethrows. The interpreter and generated Rust are each compared
+and MSVC builds update guest memory and the caught integer in an
+intermediate catch before rethrowing. The interpreter and generated Rust are each compared
 against native output before and after Remelt optimization. Generated code
 reuses one instance across the calls. The [opcode probe](../tests/throws.ll)
 also checks that cleanup writes are visible to the outer handler.
@@ -106,7 +112,14 @@ caller. A root-level `catchswitch` selects one handler. Its `catchpad`
 copies a by-value integer into a local integer slot, stores the guest
 address into a local pointer slot for a reference or discards the value
 for an unnamed integer or catch-all handler. The object remains live
-until the matching catch return. A matching `catchret` branches out of that block.
+until the matching catch return. A matching `catchret` branches out of
+that block. A handler can instead rethrow via the two-null
+`_CxxThrowException` call. It must be a non-returning call followed by
+`unreachable`, with exactly the current catchpad token in its funclet
+bundle. The next handler receives the same object, including any
+writes through a reference. A new integer throw from the handler uses
+a separate local integer slot and the checked integer descriptor.
+The guest copies that value before releasing the previous object.
 These operations share the guest dispatch and cleanup logic described
 above. A cleanup may call a direct, local complete-object destructor
 for a simple class name. Both call and definition require a `nounwind`
@@ -122,7 +135,9 @@ native Linux build of that source. This cross-target comparison assumes the same
 defined integer behavior. The Windows x64 portability job runs the
 [contract test](../tests/contract.rs) on a dedicated funclet fixture
 and links its original LLVM module with Clang++ on Windows. It compares
-100 native calls with both generated Rust modes.
+100 native calls with both generated Rust modes. The inner catch updates
+37 to 40 by reference and rethrows. A second catch replaces that
+exception with 42. A cleanup stores 5, so the outer handler must return 47.
 
 ## Bounded dispatch model
 

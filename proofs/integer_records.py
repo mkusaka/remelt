@@ -56,19 +56,19 @@ def properties():
     return {f"{prefix}.{i}" for prefix, count in counts.items() for i in range(1, count + 1)}
 
 
-def check(directory, verifier, failures):
+def check(directory, verifier, failures, expected):
     run = subprocess.run([verifier, "check.c", "-I.", "--unwind", "10",
                           "--unwinding-assertions", "--unsigned-overflow-check", "--json-ui"],
                          cwd=directory, stdout=subprocess.PIPE, check=False)
     events = json.loads(run.stdout)
     totals = [e["cProverStatus"] for e in events if "cProverStatus" in e]
     if run.returncode != (10 if failures else 0) or totals != (["failure"] if failures else ["success"]):
-        sys.exit(f"Unexpected CBMC outcome for record wrapper: {totals}")
+        sys.exit(f"Unexpected CBMC outcome for generated wrapper: {totals}")
     rows = [p for e in events for p in e.get("result", [])]
     got = {p["property"]: p["status"] for p in rows}
-    wanted = {key: "FAILURE" if key in failures else "SUCCESS" for key in properties()}
+    wanted = {key: "FAILURE" if key in failures else "SUCCESS" for key in expected}
     if len(rows) != len(wanted) or got != wanted:
-        sys.exit(f"Unexpected record properties: {sorted(got.items() ^ wanted.items())}")
+        sys.exit(f"Unexpected wrapper properties: {sorted(got.items() ^ wanted.items())}")
 
 
 def verify(directory, bits, compiler, verifier):
@@ -91,7 +91,7 @@ Pair identity(Pair);
     (directory / "check.c").write_text(harness)
     header = directory / "package/remelt_bindings.h"
     source = header.read_text()
-    check(directory, verifier, set())
+    check(directory, verifier, set(), properties())
     # Mutate each direction independently. A corrupted packed argument must
     # fail at the stub, even if unpacking the separate result is correct.
     for before, after, failures in [
@@ -105,7 +105,7 @@ Pair identity(Pair);
         if source.count(before) != 1:
             sys.exit(f"Review record mutation site: {before}")
         header.write_text(source.replace(before, after))
-        check(directory, verifier, failures)
+        check(directory, verifier, failures, properties())
     print(f"Verified {len(properties())} emitted C properties for {2*bits}-bit words and four mutations")
 
 

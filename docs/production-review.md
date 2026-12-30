@@ -11,7 +11,8 @@ carry forward to a new revision.
 | --- | --- | --- |
 | [Sign operations](../tests/float_sign.rs) and [generated checks](../scripts/prove-generated.sh) | Bit preservation, both precisions and fuel for the selected functions | Other floating intrinsics, constrained rounding and arithmetic NaN choices |
 | [Scalar rounding and square root](../tests/floating.rs) | Clang builtins at two optimization levels, signed zero and tie cases, plus [instruction checks](../proofs/roundtrip.py) | Nondefault rounding modes, floating exceptions and NaN payload choices |
-| [Fixed integer vectors](../tests/vector_funnel.rs) | Native and generated lane arithmetic across four element widths | Scalable vectors, vector calling conventions and target SIMD costs |
+| [Fixed integer vectors](../tests/vector_funnel.rs) | Native and generated integer lane arithmetic across four element widths | Scalable vectors, vector calling conventions and target SIMD costs |
+| [Floating vectors](../tests/lanes.c) | Floating arithmetic, shuffles, casts and FMA at two Clang optimization levels | Non-default FP environment, target-specific intrinsics and NaN payloads |
 | [Record ABI](compat-records.md) | Unmodified musl and Emscripten clients, checked scalar pair returns and fuel on success and failure | Noncanonical record layouts and production workload latency |
 | [Nonnegative conversions](nonnegative-casts.md) and [native comparison](../tests/clang.rs) | Selected signed C conversions and generated unsigned conversions on the promised domain | Other flags and poison when promises are violated |
 | [C cleanup](../tests/computed_goto.rs) and [shared unwind destination](../tests/cleanup.rs) | Normal return, PHI selection, fuel, ordinary guest failure and unsupported edges | Foreign exception delivery, arbitrary catch types and nested Windows funclets |
@@ -21,7 +22,7 @@ carry forward to a new revision.
 
 - **Frontend.** The [instruction inventory](coverage.md) counts 65 opcodes
   with one or more supported forms. [Guest exception handling](exceptions.md) covers
-  scalar throws, cleanup and resumption with restricted Itanium
+  scalar and string pointer throws, cleanup and resumption with restricted Itanium
   and x64 MSVC handlers.
   Broader exception types and personalities still require separate validation.
   Track general poison, target layouts, vectors and pointer

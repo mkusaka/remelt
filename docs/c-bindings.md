@@ -82,11 +82,16 @@ a function `move_bytes(dst, src, count)` returning the destination, use
 }
 ```
 
-- Argument positions start at zero. Every pointer needs one byte extent.
-  An integer specifies a constant byte count. An object with `arg`
-  selects an integer parameter containing the number of bytes. No arbitrary
-  C expression is interpolated. An element count is only a byte count
-  for one-byte elements. Null inputs always become guest null.
+- Argument positions start at zero. Give every pointer exactly one
+  extent in `bytes` or `elements`. An integer specifies a fixed count.
+  An object with `arg` selects an integer parameter containing that
+  count. No arbitrary C expression is interpolated.
+- For `int32_t last(const int32_t *p, size_t n)`, use
+  `{"last":{"elements":{"0":{"arg":1}}}}`. The wrapper checks the
+  non-null element count against 16 MiB divided by `sizeof *p` before
+  multiplying. Excessive dynamic counts abort before staging. Excessive
+  fixed counts fail during generation. A pointer to void always requires
+  `bytes`. Null inputs become guest null without evaluating the product.
 - The caller supplies the extent because an opaque pointer does not
   determine how many bytes are live. Each non-null range must contain
   that many initialized readable bytes. Pointees lacking top-level const
@@ -103,10 +108,43 @@ a function `move_bytes(dst, src, count)` returning the destination, use
   extents within 16 MiB and reserve space for guest globals and frames.
 - A pointer result needs a `result` argument index. A non-null result
   must be inside that argument's range or one past it. A mutable result
-  requires a mutable source. The wrapper returns a pointer into the
+  requires a mutable source. Before copy-out, the typed adapter checks
+  the guest allocation against the argument's span group. Adjacent,
+  non-overlapping ranges remain distinct even when one range ends at
+  the other's first byte. A result one past the first range cannot be
+  replaced by the second range's base. The wrapper returns a pointer into the
   caller's original array. It does not transfer ownership.
 - `fuel` defaults to 1,000,000 units per invocation. Calls always use
   fresh guest state. Use the session interface to retain scalar state.
+
+## Arrays of numeric structs
+
+A pointer can name a flat numeric struct without internal or trailing
+padding. For example, take `typedef struct { int32_t x, y; } Point;`
+and `Point *translate(Point *data, size_t count, const Point *delta);`.
+To give the first pointer an array extent and the second one element,
+with a result in the first array, use
+
+```json
+{"translate":{"elements":{"0":{"arg":1},"2":1},"result":0}}
+```
+
+The adapter checks field offsets, alignment and object size in the
+original header. Input aliases of writable elements share the same
+guest bytes. Non-null typed results must have the correct alignment
+before conversion to the host pointer type. The check uses the
+reconstructed host address. A scratch buffer may start at a different
+alignment when an overlapping byte span precedes the struct. If `elements` selects
+an array and the result uses the same record layout, a non-null
+result must be at an element boundary, including one past the array.
+The [consumer fixture](../tests/bindings/bound_consumer.c) checks an
+interior result and a write followed by a read through an overlapping
+const argument.
+
+Only complete records of supported numeric fields qualify. The
+`padding` option for by-value arguments does not apply to pointed-to
+arrays. The original declaration and definition must agree on every
+pointee type because LLVM pointer operands omit that information.
 
 ## Numeric structs passed in memory
 
@@ -197,6 +235,30 @@ x86-64 with one signed and one unsigned field of equal width. The
 Rust implementation, compiler correctness, linking and execution of
 the real abort function remain outside these checks.
 
+## Verifying element counts
+
+The same command runs the [element-count harness](../proofs/element_count.py).
+It includes a generated wrapper for a pointer to const int and an
+unsigned long count. A test stub observes the constructed span without
+accessing host bytes. CBMC checks all 64-bit counts with a null or
+non-null pointer. It checks the count limit, byte multiplication, null
+handling, input-only mode, offset and forwarding of the scalar count,
+fuel and return value. Four mutations remove the null exemption, reject
+the inclusive limit, admit one extra element or halve the element size.
+Each must fail its designated assertion among ten properties. The
+harness assumes a four-byte int and does not validate caller-provided
+storage, staging or execution of the guest.
+
+A second harness checks the generated pointer result for three
+eight-byte points in a four-point allocation. It assumes four-byte
+alignment and checks null and all byte offsets from zero to 32. Only
+null and offsets 0, 8, 16 and 24 can return successfully. Thirteen
+properties check the span, result and arithmetic. Three negative
+controls reject the valid one-past pointer, accept a half-element
+offset or collapse all successful results to the first element.
+The host call is a stub and these checks stop before dereferencing
+a returned pointer.
+
 ## Scope
 
 Select only trusted inputs, a trusted compiler, and ordinary C11 function
@@ -209,7 +271,7 @@ Macro aliases are local to that translation unit. Define
 Original symbol names are not exported from the archive.
 
 The adapter accepts the native LP64 scalar types, single data pointers
-to scalar or void storage and compatible typedefs. C determines the
+to scalar, dense numeric struct or void storage and compatible typedefs. C determines the
 signedness of corresponding signless LLVM integers. The original
 declaration and compiler options must match the translated definition.
 An erased pointer type in LLVM cannot prove this precondition. Unsupported

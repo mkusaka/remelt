@@ -144,23 +144,21 @@ extern "C" __attribute__((noinline)) int leaf(int x) {
 extern "C" __attribute__((noinline)) int bridge(int x) {
     return leaf(x) + 3;
 }
-#ifdef CHECK_RETHROW
 extern "C" __attribute__((noinline)) int guarded_bridge(int x,int *p) {
     try { return bridge(x); }
-    catch (int value) { *p += value + 7; throw; }
+    catch (int &value) { *p += value + 7; value += 3; throw; }
 }
-#endif
+extern "C" __attribute__((noinline)) int replace_error(int x,int *p) {
+    try { return guarded_bridge(x,p); }
+    catch (int value) { throw value + 2; }
+}
 struct Cleanup {
     int *a;
     ~Cleanup() { *a += 11; }
 };
 extern "C" __attribute__((noinline)) int middle(int x, int *a) {
     Cleanup c{a};
-#ifdef CHECK_RETHROW
-    return guarded_bridge(x, a) + 1;
-#else
-    return bridge(x) + 1;
-#endif
+    return replace_error(x, a) + 1;
 }
 extern "C" int local(int x) {
     try { if (x < 0) throw x; return x + 8; }
@@ -237,7 +235,6 @@ int main() {
             compile.push("--target=x86_64-pc-windows-msvc");
             "throw.cc"
         } else {
-            compile.push("-DCHECK_RETHROW");
             "throw.ll"
         };
         if driver == "cl" {
@@ -265,6 +262,7 @@ int main() {
         let native = run("./native", &[]);
         let ir = fs::read_to_string(dir.0.join("throw.ll")).unwrap();
         if msvc {
+            assert!(ir.contains("@_CxxThrowException(ptr null, ptr null)"));
             if matches!(level, "-O0" | "/Od") {
                 let bundle = " [ \"funclet\"(token ";
                 assert!(ir.contains(bundle));
@@ -335,7 +333,12 @@ int main() {
 fn main() {
     let mut persistent=Instance::new();
     for x in -128i32..128 {
-        let mut call=|name|persistent.run(name,&[x as u64],2000).unwrap() as i32;
+        let mut call=|name| {
+            let result=persistent.run(name,&[x as u64],2000).unwrap() as i32;
+            let Instance(Session(Some(machine)))=&persistent else { panic!("closed after {name}") };
+            assert!(machine.heap.is_empty() && machine.exception.is_none());
+            result
+        };
         println!("{} {} {} {} {} {} {} {}",call("entry"),call("any"),call("local"),call("sum"),call("once"),call("by_ref"),call("unnamed"),call("callback"));
     }
     assert_eq!(run("via",&[0,5],2000),Err("invalid indirect target".into()));
@@ -399,6 +402,32 @@ release:
         "unexpected:\n  br label %shared",
     );
     assert!(parser::parse(&unrelated).is_err());
+    // An outer catch-all may replace a cleanup if both arms take
+    // ownership, even if one arm is statically unreachable.
+    let outer = ir.replace("cleanup", "catch ptr null").replace(
+        "  store i8 5, ptr @seen\n  resume { ptr, i32 } %ex",
+        r#"  %obj = extractvalue { ptr, i32 } %ex, 0
+  br i1 true, label %left, label %right
+left:
+  %l = call ptr @__cxa_begin_catch(ptr %obj)
+  call void @__cxa_end_catch()
+  ret void
+right:
+  %r = call ptr @__cxa_begin_catch(ptr %obj)
+  call void @__cxa_end_catch()
+  ret void"#,
+    );
+    assert_eq!(
+        interpreter::run(&parser::parse(&outer).unwrap(), "probe_resume", &[], 500),
+        Ok(0)
+    );
+    let missed = outer.replace(
+        "  %r = call ptr @__cxa_begin_catch(ptr %obj)\n  call void @__cxa_end_catch()\n",
+        "",
+    );
+    assert!(parser::parse(&missed).is_err());
+    let partial = outer.replace("catch ptr null", "catch ptr @_ZTIi");
+    assert!(parser::parse(&partial).is_err());
     for (from, to) in [
         (
             "invoke void @__cxa_rethrow()",
@@ -548,4 +577,28 @@ release:
             }
         }
     }
+}
+
+#[test]
+fn trap_elision_rejects_live_edges_and_entry_traps() {
+    let ir = fixture().replace(
+        "declare void @__cxa_end_catch()",
+        "declare void @__cxa_end_catch()\ndeclare void @llvm.trap()",
+    );
+    let trap = "forward:\n  br label %stop\nstop:\n  call void @llvm.trap()\n  unreachable\n";
+    let dead = ir.replace("ok:\n  ret void", &format!("{trap}ok:\n  ret void"));
+    assert_eq!(
+        interpreter::run(&parser::parse(&dead).unwrap(), "probe_resume", &[], 500),
+        Ok(42)
+    );
+    for target in ["forward", "stop"] {
+        let live = dead.replace("to label %ok", &format!("to label %{target}"));
+        assert!(parser::parse(&live).is_err());
+    }
+    let entry = ir.replace(
+        "entry:\ninvoke void @throw_int",
+        &format!("{trap}entry:\ninvoke void @throw_int"),
+    );
+    assert_ne!(entry, ir);
+    assert!(parser::parse(&entry).is_err());
 }

@@ -31,6 +31,11 @@ fn kernel(op: &str, width: usize, name: &str) -> String {
             format!("declare {v} @llvm.{op}.v4i{width}({v}, {v}, {v})"),
             format!("call {v} @llvm.{op}.v4i{width}({v} %x, {v} %b, {v} %k)"),
         )
+    } else if matches!(op, "sadd.sat" | "ssub.sat") {
+        (
+            format!("declare {v} @llvm.{op}.v4i{width}({v}, {v})"),
+            format!("call {v} @llvm.{op}.v4i{width}({v} %x, {v} %k)"),
+        )
     } else {
         (String::new(), format!("{op} {v} %x, %k"))
     };
@@ -93,6 +98,13 @@ fn sample(width: usize, op: &str, seed: u64) -> (Record, Record) {
         let result = match op {
             "fshl" => (pair >> (width - shift)) as u64,
             "fshr" => (pair >> shift) as u64,
+            "sadd.sat" | "ssub.sat" => {
+                let a = i128::from(signed);
+                let b = i128::from(((y << (64 - width)) as i64) >> (64 - width));
+                let limit = 1i128 << (width - 1);
+                let value = if op == "sadd.sat" { a + b } else { a - b };
+                value.clamp(-limit, limit - 1) as u64
+            }
             "shl" => x << y,
             "lshr" => x >> y,
             "ashr" => (signed >> y) as u64,
@@ -118,9 +130,10 @@ fn vector_arithmetic_matches_native_and_independent_lane_results() {
     let mut expected = Vec::new();
     for width in [8, 16, 32, 64] {
         for op in [
-            "fshl", "fshr", "shl", "ashr", "lshr", "udiv", "sdiv", "urem", "srem",
+            "fshl", "fshr", "sadd.sat", "ssub.sat", "shl", "ashr", "lshr", "udiv", "sdiv", "urem",
+            "srem",
         ] {
-            let name = format!("{op}{width}");
+            let name = format!("{}{width}", op.replace('.', "_"));
             ir.push_str(&kernel(op, width, &name));
             writeln!(driver, "extern void {name}(unsigned char *);").unwrap();
             names.push(name);

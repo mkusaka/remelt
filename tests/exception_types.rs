@@ -187,6 +187,28 @@ extern "C" int replacement(int x) {
     try { return exchange(x); }
     catch (double f) { return (int)(f*8); }
 }
+extern "C" int nested_local(int n) {
+  try {
+    try { return produce(n); }
+    catch (int i) { throw (double)i + 0.5; }
+  }
+  catch (double f) { return (int)(f * 4); }
+}
+extern "C" int nested_rethrow(int n) {
+  try {
+    try { return produce(n); }
+    catch (int& i) { ++i; throw; }
+  }
+  catch (int i) { return i + 3; }
+  catch (...) { return -1; }
+}
+extern "C" int nested_default(int n) {
+  try {
+    try { return produce(n); }
+    catch (int& i) { ++i; throw; }
+  }
+  catch (...) { return 41; }
+}
 "#,
     );
     // Distinguish equal-width scalar types using the selected handler,
@@ -212,23 +234,28 @@ extern "C" int every(int x) {
     }
     source.push_str("}\n");
     fs::write(dir.0.join("mixed.cc"), source).unwrap();
-    fs::write(
-        dir.0.join("driver.cc"),
-        r#"
-#include <stdio.h>
-extern "C" int chain(int);
-extern "C" int both(int);
-extern "C" int wild(int);
-extern "C" int repeat(int);
-extern "C" int every(int);
-extern "C" int nested(int);
-extern "C" int replacement(int);
-int main() {
-    for (int x=-128;x<128;x++) printf("%d %d %d %d %d %d %d\n",chain(x),both(x),wild(x),repeat(x),every(x),nested(x),replacement(x));
-}
-"#,
-    )
-    .unwrap();
+    let entries = [
+        "chain",
+        "both",
+        "wild",
+        "repeat",
+        "every",
+        "nested",
+        "replacement",
+        "nested_local",
+        "nested_rethrow",
+        "nested_default",
+    ];
+    let mut driver = String::from("#include <stdio.h>\n");
+    for name in entries {
+        writeln!(driver, r#"extern "C" int {name}(int);"#).unwrap();
+    }
+    driver.push_str("int main() { for (int x=-128;x<128;x++) {\n");
+    for name in entries {
+        writeln!(driver, r#"printf("%d\n",{name}(x));"#).unwrap();
+    }
+    driver.push_str("}}\n");
+    fs::write(dir.0.join("driver.cc"), driver).unwrap();
     for level in ["-O0", "-O2"] {
         run(
             "clang++",
@@ -257,28 +284,20 @@ int main() {
             );
             let mut expected = String::new();
             for x in -128i32..128 {
-                let call = |name| interpreter::run(&module, name, &[x as u64], 500).unwrap() as i32;
-                writeln!(
-                    expected,
-                    "{} {} {} {} {} {} {}",
-                    call("chain"),
-                    call("both"),
-                    call("wild"),
-                    call("repeat"),
-                    call("every"),
-                    call("nested"),
-                    call("replacement")
-                )
-                .unwrap();
+                for name in entries {
+                    let value = interpreter::run(&module, name, &[x as u64], 500).unwrap() as i32;
+                    writeln!(expected, "{value}").unwrap();
+                }
             }
             assert_eq!(native, expected.as_bytes());
             let mut code = codegen::generate(&module).unwrap();
+            writeln!(code, "const ENTRIES: &[&str] = &{entries:?};").unwrap();
             code.push_str(
                 r#"
 fn main() {
     let mut m=Instance::new();
     for x in -128i32..128 {
-        let mut call=|name| {
+        for name in ENTRIES {
             let value=m.run(name,&[x as u64],500).unwrap() as i32;
             // These functions have no surviving globals or heap allocations.
             // Check every return before reusing the instance for another call.
@@ -286,10 +305,8 @@ fn main() {
             assert_eq!(machine.live,0,"{name}({x})");
             assert!(machine.heap.is_empty() && machine.stack.is_empty());
             assert!(machine.storage.is_empty() && machine.exception.is_none());
-            value
-        };
-        println!("{} {} {} {} {} {} {}",call("chain"),call("both"),call("wild"),
-                 call("repeat"),call("every"),call("nested"),call("replacement"));
+            println!("{value}");
+        }
     }
     assert_eq!(m.run("integers",&[11],500),Err("uncaught exception".into()));
     assert_eq!(m.run("chain",&[0],500),Err("instance closed".into()));

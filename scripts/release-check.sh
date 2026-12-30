@@ -19,6 +19,11 @@ work=$(cd "$work" && pwd -P)
 for tool in cargo rustc mold readelf sha256sum cmp python3; do
     command -v "$tool" >/dev/null || { echo "Missing tool: $tool" >&2; exit 1; }
 done
+# Standard library source locations can include the installation prefix
+# when a toolchain with rust-src is installed in the developer home.
+sysroot=$(rustc --print sysroot)
+physical_sysroot=$(realpath "$sysroot")
+[[ -n $sysroot && $sysroot != / && $physical_sysroot != / ]] || exit 1
 # Snapshot the input once so both builds see exactly the same sources.
 mkdir "$work/input"
 cp -R Cargo.toml Cargo.lock src LICENSE SECURITY.md "$work/input/"
@@ -33,6 +38,8 @@ build() {
     cp -R "$work/input" "$dir/source"
     local flags=(
         -C link-arg=-fuse-ld=mold
+        "--remap-path-prefix=$sysroot=rust"
+        "--remap-path-prefix=$physical_sysroot=rust"
         "--remap-path-prefix=$dir/source=remelt"
         "--remap-path-prefix=$dir/target=target"
         "--remap-path-prefix=$dir/home=home"
@@ -53,7 +60,7 @@ build() {
             cargo build --quiet --offline --locked --release --bin remelt
     )
     readelf -p .comment "$out" | grep -q 'mold '
-    python3 - "$out" "$root" "$HOME" "$work" <<'PY'
+    python3 - "$out" "$root" "$HOME" "$work" "$sysroot" <<'PY'
 import os
 from pathlib import Path
 import sys

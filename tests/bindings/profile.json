@@ -3,5 +3,9 @@
  "modify":{"bytes":{"0":{"arg":1}}},
  "move_bytes":{"bytes":{"0":{"arg":2},"1":{"arg":2}},"result":0},
  "find":{"bytes":{"0":{"arg":2}},"result":0},
- "square":{}, "neg":{}, "mix":{}, "fixed":{"bytes":{"0":32}}, "flag":{}
+ "edge":{"bytes":{"0":1,"1":1},"result":0},
+ "alias_start":{"elements":{"0":1,"1":2},"result":0},
+ "translate":{"elements":{"0":{"arg":1},"2":1},"result":0},
+ "last":{"elements":{"0":{"arg":1}}},
+ "square":{}, "neg":{}, "mix":{}, "fixed":{"elements":{"0":8}}, "flag":{}
 }

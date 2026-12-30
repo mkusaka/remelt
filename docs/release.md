@@ -13,9 +13,12 @@ with a minimal environment, incremental compilation disabled, locked dependency
 resolution and offline mode. The temporary Cargo homes are empty. The current
 dependency-free CLI needs no registry cache.
 
-Rust compiler flags remap local source, target and temporary prefixes. The
+Rust compiler flags remap source, target, temporary and Rust toolchain
+prefixes. The latter includes both logical and physical installation
+paths because a local rust-src component can embed source locations
+from the developer home. The
 check inspects the ELF comment for mold, scans each binary for the actual
-checkout, user home and temporary root as raw byte sequences and smoke-tests
+checkout, user home, Rust toolchain and temporary root as raw byte sequences and smoke-tests
 `--help`. It compares the entire binaries byte for byte before printing a
 SHA-256 digest. It packages each copy independently using an explicit file
 list, fixed timestamps, fixed permissions, numeric ownership and no gzip

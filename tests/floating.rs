@@ -218,6 +218,7 @@ typedef float Four __attribute__((vector_size(16)));
 typedef double Two __attribute__((vector_size(16)));
 void transform(Four *);
 void fused(Four *);
+void conversions(Four *);
 void ratios(Two *);
 int main(void) {
     for(int k=-256;k<256;k++) {
@@ -228,6 +229,9 @@ int main(void) {
         fwrite(f,1,32,stdout);
         fwrite(f,1,32,stdout);
         fused(f);
+        fwrite(f,1,32,stdout);
+        fwrite(f,1,32,stdout);
+        conversions(f);
         fwrite(f,1,32,stdout);
         fwrite(d,1,32,stdout);
         ratios(d);
@@ -255,7 +259,7 @@ int main(void) {
         let oracle = run(cc.args(["driver.c", "lanes.ll", "-lm", "-o", "reference"]));
         assert!(oracle.is_empty());
         let records = run(&mut Command::new(dir.join("reference")));
-        assert_eq!(records.len(), 1536 * 64);
+        assert_eq!(records.len(), 2048 * 64);
         fs::write(dir.join("records"), &records).unwrap();
         let mut m = parser::parse(&fs::read_to_string(dir.join("lanes.ll")).unwrap()).unwrap();
         for optimized in [false, true] {
@@ -265,7 +269,7 @@ int main(void) {
                 opt::narrow_unsigned(&mut m);
             }
             for (i, row) in records.as_chunks::<64>().0.iter().enumerate() {
-                let name = ["transform", "fused", "ratios"][i % 3];
+                let name = ["transform", "fused", "conversions", "ratios"][i % 4];
                 let mut bytes = row[..32].to_vec();
                 interpreter::run_with_buffer(&m, name, &mut bytes, &[], 1000).unwrap();
                 assert_eq!(bytes, &row[32..], "{level} {name} record {i}");
@@ -275,7 +279,7 @@ int main(void) {
                 r#"
 fn main() {
     for (i,row) in include_bytes!("records").chunks_exact(64).enumerate() {
-        let name=["transform","fused","ratios"][i%3];
+        let name=["transform","fused","conversions","ratios"][i%4];
         let mut data=row[..32].to_vec();
         run_with_buffer(name,&mut data,&[],1000).unwrap();
         assert_eq!(data,&row[32..],"record {i}");

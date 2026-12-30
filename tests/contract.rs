@@ -513,6 +513,86 @@ fn malformed_funclet_graphs_are_rejected() {
     }
 }
 
+fn rethrow_ir() -> String {
+    let mut ir = funclet_ir().replace("invoke void @raise()", "invoke void @replace_error()");
+    ir.push_str(
+        r#"
+define void @again() personality ptr @__CxxFrameHandler3 {
+entry:
+  %slot = alloca ptr, align 8
+  invoke void @raise() to label %ok unwind label %switch
+ok:
+  ret void
+switch:
+  %tag = catchswitch within none [label %handler] unwind to caller
+handler:
+  %scope = catchpad within %tag [ptr @"??_R0H@8", i32 8, ptr %slot]
+  %p = load ptr, ptr %slot
+  %old = load i32, ptr %p
+  %updated = add i32 %old, 3
+  store i32 %updated, ptr %p
+  call void @_CxxThrowException(ptr null, ptr null) #0 [ "funclet"(token %scope) ]
+  unreachable
+}
+define void @replace_error() personality ptr @__CxxFrameHandler3 {
+entry:
+  %value = alloca i32
+  %replacement = alloca i32
+  invoke void @again() to label %ok unwind label %switch
+ok:
+  ret void
+switch:
+  %tag = catchswitch within none [label %handler] unwind to caller
+handler:
+  %scope = catchpad within %tag [ptr @"??_R0H@8", i32 0, ptr %value]
+  %old = load i32, ptr %value
+  %updated = add i32 %old, 2
+  store i32 %updated, ptr %replacement
+  call void @_CxxThrowException(ptr %replacement, ptr @_TI1H) #0 [ "funclet"(token %scope) ]
+  unreachable
+}
+attributes #0 = { noreturn }
+"#,
+    );
+    ir
+}
+
+#[test]
+fn windows_rethrow_keeps_reference_writes_and_consumes_its_token() {
+    let ir = rethrow_ir();
+    let module = parser::parse(&ir).unwrap();
+    assert_eq!(interpreter::run(&module, "dispatch", &[], 500), Ok(47));
+    assert_eq!(
+        interpreter::run(&module, "again", &[], 500),
+        Err("uncaught exception".into())
+    );
+    for (from, to) in [
+        ("token %scope", "token %tag"),
+        ("token %scope", "token %other"),
+        ("#0 [ \"funclet\"(token %scope) ]", "#0"),
+        ("#0 [", "#1 ["),
+        ("noreturn", "nounwind"),
+        ("ptr null, ptr null", "ptr null, ptr @_TI1H"),
+        ("ptr null, ptr null", "ptr %slot, ptr null"),
+        ("ptr %replacement, ptr @_TI1H", "ptr %replacement, ptr null"),
+        ("ptr %replacement, ptr @_TI1H", "ptr %scope, ptr @_TI1H"),
+        ("ptr %replacement, ptr @_TI1H", "ptr %updated, ptr @_TI1H"),
+        (
+            "ptr %replacement, ptr @_TI1H",
+            "ptr %replacement, ptr @_TI1N",
+        ),
+        ("  unreachable\n}", "  ret void\n}"),
+        (
+            "  %p = load ptr",
+            "  %escape = extractvalue { ptr, i32 } %scope, 0\n  %p = load ptr",
+        ),
+    ] {
+        let bad = ir.replace(from, to);
+        assert_ne!(bad, ir);
+        assert!(parser::parse(&bad).is_err(), "{to}");
+    }
+}
+
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 #[test]
 fn native_windows_funclets() {
@@ -544,7 +624,7 @@ fn native_windows_funclets() {
         );
         out.stdout
     };
-    let ir = funclet_ir();
+    let ir = rethrow_ir();
     fs::write(dir.0.join("funclets.ll"), &ir).unwrap();
     fs::write(
         dir.0.join("driver.cpp"),
@@ -554,7 +634,7 @@ extern "C" unsigned char dispatch();
 int main() {
     for (int i = 0; i < 100; ++i) {
         unsigned char result = dispatch();
-        if (result != 42) return 1;
+        if (result != 47) return 1;
         putchar(result);
     }
 }
@@ -566,7 +646,7 @@ int main() {
         &["-O2", "funclets.ll", "driver.cpp", "-o", "native.exe"],
     );
     let native = run("native.exe", &[]);
-    assert_eq!(native, vec![42; 100]);
+    assert_eq!(native, vec![47; 100]);
     let mut module = parser::parse(&ir).unwrap();
     for optimized in [false, true] {
         if optimized {

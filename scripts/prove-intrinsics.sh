@@ -9,4 +9,4 @@ rustc --edition=2024 -Dwarnings -C link-arg=-fuse-ld=mold proofs/intrinsics.rs \
 "$work/lower" > "$work/cases.smt2"
 "${Z3:-z3}" -T:240 "$work/cases.smt2" > "$work/answers"
 diff -u <(printf 'unsat\n%.0s' {1..64}) "$work/answers"
-echo "9344 integer intrinsic lowerings verified"
+echo "12064 integer intrinsic lowerings verified"

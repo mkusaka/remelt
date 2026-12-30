@@ -1,5 +1,6 @@
 """Generate opt-in C11 wrappers from a trusted C header and explicit extents."""
 import argparse
+from collections import namedtuple
 import json
 import os
 import tempfile
@@ -9,6 +10,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent
+Pointer = namedtuple("Pointer", "base readonly record")
 NAME = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
 INTEGER = {
     "_Bool": "i1", "char": "i8", "signed char": "i8", "unsigned char": "i8",
@@ -46,6 +48,11 @@ def classify(text, aliases, records=None, canonical=None):
     seen = set()
     while True:
         parts = expanded.replace("*", " * ").split()
+        if "*" in parts:
+            i = parts.index("*")
+            base = " ".join(p for p in parts[:i] if p != "const")
+            if records and base in records:
+                break
         hit = next((p for p in parts if p in aliases), None)
         if not hit:
             break
@@ -56,8 +63,9 @@ def classify(text, aliases, records=None, canonical=None):
         i = parts.index("*")
         require(all(q in ("restrict", "const") for q in parts[i+1:]), f"bad pointer {text}")
         base = " ".join(p for p in parts[:i] if p != "const")
-        require(base in SCALARS, f"unsupported element type {text}")
-        return text, "p", "const" in parts[:i]
+        record = records.get(base) if records else None
+        require(base in SCALARS or record, f"unsupported element type {text}")
+        return text, "p", Pointer(base, "const" in parts[:i], record)
     base = " ".join(p for p in parts if p != "const")
     require(base in SCALARS, f"unsupported scalar type {text}")
     return text, SCALARS[base], False
@@ -245,7 +253,7 @@ static inline void remelt_bind_commit(const struct remelt_span *arg,
 
 
 def wrapper(name, types, ir, spec, external):
-    (ret, kind, readonly), *args = types
+    (ret, kind, result_detail), *args = types
     # Clang can combine two equal-width integers into one wider register.
     # The independent ABI probe and layout assertions must agree first.
     combined = {"r:i8,i8": "i16", "r:i16,i16": "i32", "r:i32,i32": "i64"}
@@ -271,14 +279,16 @@ def wrapper(name, types, ir, spec, external):
             expected.append("b:" + ty[2:])
     require(expected == ir, f"C and LLVM signatures differ for {name}")
     records = returned or any(word.startswith("b:") for word in expected)
-    require(isinstance(spec, dict) and not spec.keys() - {"bytes", "fuel", "result", "padding"},
+    require(isinstance(spec, dict) and not spec.keys() - {"bytes", "elements", "fuel", "result", "padding"},
             f"unknown option for {name}")
     fuel = spec.get("fuel", 1000000)
     require(type(fuel) is int and 0 <= fuel < 2**64, "fuel must fit in uint64_t")
     lengths = spec.get("bytes", {})
+    elements = spec.get("elements", {})
     positions = {str(i) for i, t in enumerate(args) if t[1] == "p"}
-    require(isinstance(lengths, dict) and lengths.keys() == positions,
-            f"provide exactly one byte count per pointer for {name}")
+    require(isinstance(lengths, dict) and isinstance(elements, dict)
+            and lengths.keys().isdisjoint(elements) and lengths.keys() | elements.keys() == positions,
+            f"provide exactly one byte or element count per pointer for {name}")
     names = ", ".join(t[0] for t in args) or "void"
     params = ", ".join(f"{t[0]} a{i}" for i,t in enumerate(args)) or "void"
     lines = [f"#ifdef {name}", f'#error "macro collision for {name}"', "#endif",
@@ -291,6 +301,10 @@ def wrapper(name, types, ir, spec, external):
     values = [f"UINT64_C({fuel})"]
     padded = set()
     for pos, (text, word, fields) in enumerate(types):
+        pointee = word == "p" and fields.record
+        if pointee:
+            text = fields.base
+            word, fields = pointee
         if word.startswith("r:"):
             sizes = [int(w[1:]) // 8 for w in word[2:].split(",")]
             end = 0
@@ -300,6 +314,7 @@ def wrapper(name, types, ir, spec, external):
                 end = offset + size
             size = (end + max(sizes) - 1) // max(sizes) * max(sizes)
             if size != sum(sizes) and not (pos == 0 and pair_result) and pos - 1 not in split:
+                require(not pointee, f"padded record pointer in {name}")
                 padded.add(pos)
             lines.append(f'    _Static_assert(sizeof({text}) == {size} && _Alignof({text}) == {max(sizes)}, "record layout drift");')
     if padded:
@@ -314,10 +329,21 @@ def wrapper(name, types, ir, spec, external):
             values.append("remelt_inout(output_bytes, sizeof output_bytes, 0)")
         else:
             values.append("remelt_inout(&answer, sizeof answer, 0)")
-    for i, (_, ty, const) in enumerate(args):
+    for i, (text, ty, detail) in enumerate(args):
         if ty == "p":
-            n = extent(lengths[str(i)], args)
-            build = "remelt_input" if const else "remelt_inout"
+            if str(i) in elements:
+                expr = elements[str(i)]
+                count = extent(expr, args)
+                limit = f"UINT64_C(16777216) / sizeof *a{i}"
+                require(detail.base != "void", f"void elements in {name}")
+                if type(expr) is int:
+                    lines.append(f'    _Static_assert({count} <= {limit}, "element count exceeds staging limit");')
+                else:
+                    lines.append(f"    if (a{i} && {count} > {limit}) abort();")
+                n = f"({count} * sizeof *a{i})"
+            else:
+                n = extent(lengths[str(i)], args)
+            build = "remelt_input" if detail.readonly else "remelt_inout"
             lines.append(f"    struct remelt_span s{i} = a{i} ? {build}(a{i}, {n}, 0) : remelt_null();")
             span_ids[i] = len(span_ids)
             values.append(f"view[{span_ids[i]}]" if len(positions) > 1 else f"s{i}")
@@ -326,11 +352,11 @@ def wrapper(name, types, ir, spec, external):
             lines.append(f"    memcpy(&word{i}, &a{i}, sizeof word{i});")
             values.append(f"word{i}")
         elif i in split:
-            values.extend(f"a{i}.{field}" for field in const)
+            values.extend(f"a{i}.{field}" for field in detail)
         elif i + 1 in padded:
             lines.append(f"    uint8_t input_bytes_{i}[sizeof a{i}] = {{0}};")
-            for field in const:
-                lines.append(f"    memcpy(input_bytes_{i} + offsetof({args[i][0]}, {field}), &a{i}.{field}, sizeof a{i}.{field});")
+            for field in detail:
+                lines.append(f"    memcpy(input_bytes_{i} + offsetof({text}, {field}), &a{i}.{field}, sizeof a{i}.{field});")
             values.append(f"remelt_input(input_bytes_{i}, sizeof a{i}, 0)")
         elif ty.startswith("r:"):
             values.append(f"remelt_input(&a{i}, sizeof a{i}, 0)")
@@ -346,30 +372,43 @@ def wrapper(name, types, ir, spec, external):
                   f"    uint8_t *scratch[{count}];",
                   f"    remelt_bind_prepare(inputs, view, scratch, {count});"]
     prefix = "remelt_host_call_" if positions or records else "remelt_call_"
+    if kind == "p":
+        origin = spec.get("result")
+        require(type(origin) is int and str(origin) in positions, f"provide a result pointer argument for {name}")
+        require(result_detail.readonly or not args[origin][2].readonly, f"{name} cannot return mutable access to a const array")
+        original = f"view[{span_ids[origin]}]" if count > 1 else f"s{origin}"
+        if count > 1 or records:
+            prefix = "remelt_host_origin_"
+            values.insert(0, "&" + original)
     result = "remelt_host_pointer" if kind == "p" else f"remelt_result_{name}"
     lines += [f"    struct {result} r = {prefix}{name}({', '.join(values)});",
               "    if (r.status != REMELT_OK) abort();"]
     if kind == "p":
-        origin = spec.get("result")
-        require(type(origin) is int and str(origin) in positions, f"provide a result pointer argument for {name}")
-        require(readonly or not args[origin][2], f"{name} cannot return mutable access to a const array")
-        original = f"view[{span_ids[origin]}]" if count > 1 else f"s{origin}"
-        source = "base" if readonly else "output"
+        source = "base" if result_detail.readonly else "output"
         lines += [f"    {ret} answer = NULL;",
                   "    if (r.value) {",
                   f"        if (!a{origin}) abort();",
                   f"        uintptr_t base = (uintptr_t){original}.base + {original}.offset;",
                   "        if ((uintptr_t)r.value < base) abort();",
                   "        uintptr_t distance = (uintptr_t)r.value - base;",
-                  f"        if (distance > s{origin}.length) abort();",
-                  f"        answer = ({ret})(s{origin}.{source} + distance);",
+                  f"        if (distance > s{origin}.length) abort();"]
+        # An overlapping byte span can shift the alignment of a scratch
+        # group. Check the reconstructed host address before the typed cast.
+        qualifier = "const " if result_detail.readonly else ""
+        lines.append(f"        {qualifier}uint8_t *address = s{origin}.{source} + distance;")
+        if result_detail.base != "void":
+            lines.append(f"        if ((uintptr_t)address % _Alignof({result_detail.base})) abort();")
+        if (str(origin) in elements and result_detail.record and
+                result_detail.record == args[origin][2].record):
+            lines.append(f"        if (distance % sizeof *a{origin}) abort();")
+        lines += [f"        answer = ({ret})address;",
                   "    }"]
     else:
         require("result" not in spec, f"{name} does not return a pointer")
     if count > 1:
         lines.append(f"    remelt_bind_commit(inputs, view, scratch, {count});")
     if 0 in padded:
-        for field in readonly:
+        for field in result_detail:
             lines.append(f"    memcpy(&answer.{field}, output_bytes + offsetof({ret}, {field}), sizeof answer.{field});")
     if combined_result:
         lines += [f"    uint{combined[kind][1:]}_t result_word = r.value;",

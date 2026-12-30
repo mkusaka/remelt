@@ -48,7 +48,13 @@ unsigned remainder explicitly. The saturation reference uses an extra
 signed bit and clamps before truncation. The hint cases compare against
 the original input. The probability example uses 0.75.
 
-The 64 solver queries account for 9,344 lowerings across both modes.
+The 64 solver queries cover 12,064 lowerings across both modes.
+Of these, 2,720 check signed vector saturation. For each integer lane
+width and every lane of every supported vector length, the probe inserts
+two arbitrary values into the selected lane of otherwise zero vectors,
+then checks the extracted result against the widened signed clamp.
+Constant-folded zero results use the original SSA destination to
+distinguish comparison flags from full-width integer values.
 A negative control changing the first XOR to OR in an isolated i8 query
 produced a counterexample. These are translation checks for the lowered
 instruction sequences. They assume the specified scalar operation

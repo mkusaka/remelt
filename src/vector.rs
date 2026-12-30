@@ -247,13 +247,38 @@ impl Decoder<'_, '_> {
             .ok_or("expected vector reduction type")?;
         if !matches!(
             op,
-            "add" | "mul" | "and" | "or" | "xor" | "smin" | "smax" | "umin" | "umax"
+            "add"
+                | "mul"
+                | "and"
+                | "or"
+                | "xor"
+                | "smin"
+                | "smax"
+                | "umin"
+                | "umax"
+                | "fadd"
+                | "fmul"
         ) {
             return Err("unsupported vector reduction".into());
         }
         c.expect("(")?;
+        let start = if matches!(op, "fadd" | "fmul") {
+            if c.ty()? != ret {
+                return Err("floating reduction start type mismatch".into());
+            }
+            c.attributes()?;
+            let initial = self.value(&mut c, ret)?;
+            c.expect(",")?;
+            Some(initial)
+        } else {
+            None
+        };
         let shape @ Shape { n, w, .. } = c.shape()?;
-        if shape.float || ret != Ty::Int(w) || suffix != format!("{n}i{w}") {
+        let lane_type = if shape.float { 'f' } else { 'i' };
+        if shape.float != start.is_some()
+            || ret != shape.ty()
+            || suffix != format!("{n}{lane_type}{w}")
+        {
             return Err("vector reduction type mismatch".into());
         }
         let lanes = self.vector_operand(&mut c, shape)?;
@@ -263,11 +288,16 @@ impl Decoder<'_, '_> {
         }
         c.end()?;
         let out = self.define(dst, ret)?;
-        let mut value = concrete(lanes[0])?;
-        if n == 1 {
+        // Ordered FP reductions include the explicit initial value even
+        // for a single lane. Preserve lane order and every rounding step.
+        let (mut value, skip) = match start {
+            Some(a) => (a, 0),
+            None => (concrete(lanes[0])?, 1),
+        };
+        if n == 1 && skip == 1 {
             return Ok(Inst::Bin(out, "or".into(), w, value, Val::Imm(0)));
         }
-        for (i, lane) in lanes.into_iter().enumerate().skip(1) {
+        for (i, lane) in lanes.into_iter().enumerate().skip(skip) {
             let d = if i + 1 == n { out } else { self.temp_reg()? };
             self.lowered_prefix
                 .push(Inst::Bin(d, op.into(), w, value, concrete(lane)?));
@@ -535,16 +565,19 @@ impl Decoder<'_, '_> {
                     }
                 }
             }
-            "sext" | "zext" | "trunc" => {
+            "sext" | "zext" | "trunc" | "uitofp" | "sitofp" | "fpext" | "fptrunc" => {
                 let source = self.vector_operand(&mut c, shape)?;
                 c.expect("to")?;
                 let target = c.shape()?;
-                if shape.float
-                    || target.float
-                    || target.n != n
-                    || w == target.w
-                    || (op == "trunc") != (w > target.w)
-                {
+                let valid = match (op, shape.ty(), target.ty()) {
+                    ("sext" | "zext", Ty::Int(a), Ty::Int(b)) => a < b,
+                    ("trunc", Ty::Int(a), Ty::Int(b)) => a > b,
+                    ("uitofp" | "sitofp", Ty::Int(_), Ty::Float(_))
+                    | ("fpext", Ty::Float(32), Ty::Float(64))
+                    | ("fptrunc", Ty::Float(64), Ty::Float(32)) => true,
+                    _ => false,
+                };
+                if target.n != n || !valid {
                     return Err("invalid vector cast shape".into());
                 }
                 for lane in source {
@@ -714,6 +747,8 @@ impl Decoder<'_, '_> {
                         kind,
                         "fshl"
                             | "fshr"
+                            | "sadd.sat"
+                            | "ssub.sat"
                             | "usub.sat"
                             | "uadd.sat"
                             | "smin"
@@ -754,6 +789,9 @@ impl Decoder<'_, '_> {
                     let inst = match &counts {
                         Some(shifts) => {
                             self.funnel(tmp, w, kind == "fshl", [x, y, concrete(shifts[i])?])?
+                        }
+                        None if matches!(kind, "sadd.sat" | "ssub.sat") => {
+                            self.signed_sat(tmp, w, kind == "sadd.sat", x, y)?
                         }
                         None => Inst::Bin(tmp, kind.into(), w, x, y),
                     };

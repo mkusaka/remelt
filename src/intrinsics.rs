@@ -53,7 +53,14 @@ impl Decoder<'_, '_> {
         Ok(Inst::Bin(dst, "or".into(), w, primary, secondary))
     }
 
-    fn signed_sat(&mut self, dst: usize, w: u32, add: bool, a: Val, b: Val) -> Parsed<Inst> {
+    pub(super) fn signed_sat(
+        &mut self,
+        dst: usize,
+        w: u32,
+        add: bool,
+        a: Val,
+        b: Val,
+    ) -> Parsed<Inst> {
         let result = self.binary_temp(if add { "add" } else { "sub" }, w, a, b)?;
         let flips = self.binary_temp("xor", w, a, result)?;
         // Addition overflows if both signs differ from the result. Subtraction

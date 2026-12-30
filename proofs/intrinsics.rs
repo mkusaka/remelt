@@ -11,10 +11,34 @@ fn bv(x: u64, w: u32) -> String {
 }
 
 fn lower(w: u32, op: &str, extra: &str, optimized: bool) -> String {
-    let text = format!(
-        "define i{w} @f(i{w} %x, i{w} %y, i{w} %k) {{\n%r = call i{w} @llvm.{op}.i{w}(i{w} %x, i{w} %y{extra})\nret i{w} %r\n}}"
-    );
+    let text = if let Some(vector) = extra.strip_prefix("lane:") {
+        let (n, index) = vector.split_once(':').unwrap();
+        let v = format!("<{n} x i{w}>");
+        format!(
+            "define i{w} @f(i{w} %x, i{w} %y, i{w} %k) {{
+%a = insertelement {v} zeroinitializer, i{w} %x, i32 {index}
+%b = insertelement {v} zeroinitializer, i{w} %y, i32 {index}
+%v = call {v} @llvm.{op}.v{n}i{w}({v} %a, {v} %b)
+%r = extractelement {v} %v, i32 {index}
+ret i{w} %r
+}}"
+        )
+    } else {
+        format!(
+            "define i{w} @f(i{w} %x, i{w} %y, i{w} %k) {{\n%r = call i{w} @llvm.{op}.i{w}(i{w} %x, i{w} %y{extra})\nret i{w} %r\n}}"
+        )
+    };
     let mut m = parser::parse(&text).unwrap();
+    // Constant folding encodes both a false comparison and a zero
+    // arithmetic result as select(true, 0, 0). Preserve the original
+    // result width by SSA destination before rewriting.
+    let comparisons: std::collections::BTreeSet<_> = m.functions[0].blocks[0]
+        .iter()
+        .filter_map(|ins| match ins {
+            Cmp(d, ..) => Some(*d),
+            _ => None,
+        })
+        .collect();
     if optimized {
         opt::promote(&mut m);
         opt::narrow_unsigned(&mut m);
@@ -72,12 +96,15 @@ fn lower(w: u32, op: &str, extra: &str, optimized: bool) -> String {
                 1,
                 format!("(ite (bv{op} {} {}) #b1 #b0)", term(a, n), term(b, n)),
             ),
-            Select(r, Imm(1), Imm(0), Imm(0)) => (r, 1, "#b0".to_string()),
+            Select(r, Imm(1), Imm(0), Imm(0)) if comparisons.contains(&r) => {
+                (r, 1, "#b0".to_string())
+            }
             Select(r, c, x, y) => (
                 r,
                 w,
                 format!("(ite (= {} #b1) {} {})", term(c, 1), term(x, w), term(y, w)),
             ),
+            Cast(d, ref op, n, v, out) if op == "bitcast" && n == out => (d, n, term(v, n)),
             Guard(v) => {
                 failure.push(format!("(= {} #b1)", term(v, 1)));
                 continue;
@@ -139,18 +166,22 @@ fn main() {
             let min = bv(1 << (w - 1), w);
             let max = bv((1 << (w - 1)) - 1, w);
             let value = format!("({math} ((_ sign_extend 1) x) ((_ sign_extend 1) y))");
-            check(
-                op,
-                "",
-                format!(
-                    "(let ((v {value})) (ite (bvslt v ((_ sign_extend 1) {min})) {min} (ite (bvsgt v ((_ sign_extend 1) {max})) {max} ((_ extract {} 0) v))))",
-                    w - 1
-                ),
+            let expected = format!(
+                "(let ((v {value})) (ite (bvslt v ((_ sign_extend 1) {min})) {min} (ite (bvsgt v ((_ sign_extend 1) {max})) {max} ((_ extract {} 0) v))))",
+                w - 1
             );
+            if matches!(w, 1 | 8 | 16 | 32 | 64) {
+                for n in 1..=16 {
+                    for i in 0..n {
+                        check(op, &format!("lane:{n}:{i}"), expected.clone());
+                    }
+                }
+            }
+            check(op, "", expected);
         }
         check("expect", "", "x".into());
         check("expect.with.probability", ", double 0.75", "x".into());
         println!("(assert (or {}))\n(check-sat)\n(pop)", cases.join("\n"));
     }
-    assert_eq!(total, 9344);
+    assert_eq!(total, 12064);
 }

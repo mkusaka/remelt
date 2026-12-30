@@ -11,6 +11,15 @@ Version 0.2 adds [C callers](docs/c-abi.md), [guest library calls](docs/libc.md)
 [persistent instances](docs/instances.md), computed jumps and a subset of
 x86-64 Linux variadic calls. See the [migration notes](docs/compatibility.md).
 
+For unmodified Clang output, start by checking the
+[fixed numeric vectors](docs/vectors.md), [guest exception handling](docs/exceptions.md)
+and [private-memory atomics](docs/atomics.md) supported by the translator.
+The [C binding generator](docs/c-bindings.md) checks a caller's header
+and explicit pointer extents against the LLVM signature. Its record
+conventions target x86-64 Linux. The [translation validator](docs/translation-validation.md)
+can additionally check individual integer functions against optimized Rust
+using LLVM and Z3. Each check has a documented input domain.
+
 ## Try it
 
 Use [Ohm](https://github.com/astral-experiments/ohm-rust) for local development.

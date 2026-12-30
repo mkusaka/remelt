@@ -13,5 +13,11 @@ float square(float x);
 signed char neg(signed char x);
 int mix(unsigned long long, long);
 uint32_t fixed(const int32_t v[static 8]);
+int32_t last(const int32_t *p, size_t count);
+typedef struct { int32_t x, y; } Point;
+typedef const Point *PointSource;
+Point *translate(Point *data, size_t count, PointSource delta);
+Point *alias_start(Point *data, const unsigned char *prefix);
+uint8_t *edge(uint8_t *left, uint8_t *right, int select_right);
 void flag(_Bool set);
 #endif

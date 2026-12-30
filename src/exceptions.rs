@@ -63,11 +63,14 @@ fn exception_edges(input: &str) -> Parsed<String> {
         .filter(|s| !s.is_empty())
         .peekable();
     let mut personality = false;
+    let mut first_body_line = false;
     let mut active = None;
     let mut forwarded = BTreeMap::new();
     let mut expected = None;
     let mut rethrowing = None;
     let mut cleanups = BTreeMap::new();
+    let mut must_catch = false;
+    let mut handlers = BTreeSet::new();
     let mut count = 0;
     while let Some(s) = lines.next() {
         count += 1;
@@ -83,14 +86,26 @@ fn exception_edges(input: &str) -> Parsed<String> {
         if s.starts_with('$') && s.ends_with(" = comdat any") {
             continue;
         }
-        // Clang emits a dead trap block at -O0. Any incoming edge to
-        // this label is rejected during ordinary label resolution.
-        if personality && s.ends_with(':') && lines.peek() == Some(&"call void @llvm.trap()") {
-            lines.next();
-            if lines.next() != Some("unreachable") {
-                return Err(fail());
+        // Clang emits a dead trap at -O0, sometimes preceded by a
+        // dead block whose only instruction branches to the trap.
+        // Never drop an entry label. Incoming edges to either omitted
+        // label will fail ordinary label resolution.
+        let entry = first_body_line;
+        first_body_line = s.starts_with("define ");
+        if personality && !entry && s.ends_with(':') {
+            let mut tail = lines.clone();
+            if let Some(target) = tail.peek().and_then(|s| s.strip_prefix("br label %"))
+                && valid_name(target)
+            {
+                tail.next();
+                if tail.next().and_then(|s| s.strip_suffix(':')) != Some(target) {
+                    tail = lines.clone();
+                }
             }
-            continue;
+            if tail.next() == Some("call void @llvm.trap()") && tail.next() == Some("unreachable") {
+                lines = tail;
+                continue;
+            }
         }
         if s.starts_with("define ") {
             let sig = header(s)?;
@@ -111,7 +126,9 @@ fn exception_edges(input: &str) -> Parsed<String> {
                 || s.ends_with("personality ptr @__CxxFrameHandler3 {")
                 || s.ends_with("personality ptr @__gcc_personality_v0 {");
         }
-        if (s == "}" || s.ends_with(':')) && (active.is_some() || rethrowing.is_some()) {
+        if (s == "}" || s.ends_with(':'))
+            && (active.is_some() || rethrowing.is_some() || must_catch)
+        {
             return Err(fail());
         }
         let (lhs, rhs) = s.split_once(" = ").map_or(("", s), |(l, r)| (l, r));
@@ -119,8 +136,11 @@ fn exception_edges(input: &str) -> Parsed<String> {
         // after a common begin_catch. Only carry one identical object
         // across forward branches. The CFG check below accounts for
         // every incoming edge, including unrelated ordinary branches.
-        if s == "}" && (!forwarded.is_empty() || !cleanups.is_empty()) {
+        if s == "}" && (!forwarded.is_empty() || !cleanups.is_empty() || !handlers.is_empty()) {
             return Err(fail());
+        }
+        if let Some(label) = s.strip_suffix(':') {
+            must_catch = handlers.remove(label);
         }
         if let Some(label) = s.strip_suffix(':')
             && let Some((object, count)) = forwarded.remove(label)
@@ -167,15 +187,20 @@ fn exception_edges(input: &str) -> Parsed<String> {
             *n += 1;
             Ok(())
         };
-        if s.starts_with("br ")
-            && let Some(object) = active.take()
-        {
+        if s.starts_with("br ") && (active.is_some() || must_catch) {
+            let object = active.take();
             let mut count = 0;
             for suffix in s.split("label %").skip(1) {
                 let target = suffix.split(',').next().ok_or_else(fail)?.trim();
-                forward(target, object)?;
+                if let Some(value) = object {
+                    forward(target, value)?;
+                }
+                if must_catch {
+                    handlers.insert(target);
+                }
                 count += 1;
             }
+            must_catch = false;
             if !(1..=2).contains(&count) {
                 return Err(fail());
             }
@@ -253,7 +278,7 @@ fn exception_edges(input: &str) -> Parsed<String> {
                     break;
                 };
                 let name = current.strip_prefix("catch ptr ").ok_or_else(fail)?;
-                if rethrowing.is_some() || active.is_some() || fallback == 16 {
+                if fallback == 16 {
                     return Err(fail());
                 }
                 if name == "null" {
@@ -267,8 +292,15 @@ fn exception_edges(input: &str) -> Parsed<String> {
                     mask |= bit;
                 }
             }
-            if (rethrowing.is_some() || active.is_some()) && !cleanup {
-                return Err(fail());
+            if rethrowing.is_some() || active.is_some() {
+                // The previous catch must end even if the next type misses.
+                // An exhaustive handler replaces cleanup only when all
+                // forward branches reach another begin_catch.
+                if fallback == 16 {
+                    must_catch = true;
+                } else if !cleanup {
+                    return Err(fail());
+                }
             }
             writeln!(out, "{lhs} = \x01landing {mask} {fallback}").unwrap();
         } else if let Some(pad) = s.strip_prefix("resume { ptr, i32 } ") {
@@ -317,6 +349,7 @@ fn exception_edges(input: &str) -> Parsed<String> {
             {
                 return Err(fail());
             }
+            must_catch = false;
             if types.contains_key("@_ZTIPKc") {
                 // A by-value const char* catch receives the stored guest
                 // pointer. Rethrow and end_catch still use the enclosing

@@ -88,6 +88,10 @@ fn unchanged_consumer_links_against_checked_wrappers() {
             assert!(!rejected.status.success(), "accepted {header} {profile}");
         };
         for profile in [
+            r#"{"last":{"bytes":{"0":32},"elements":{"0":8}}}"#,
+            r#"{"last":{"elements":{"0":4194305}}}"#,
+            r#"{"last":{"elements":{"0":{"arg":0}}}}"#,
+            r#"{"last":{"elements":{"0":true}}}"#,
             r#"{"probe":{}}"#,
             r#"{"probe":{"bytes":{"1":{"arg":1}}}}"#,
             r#"{"probe":{"bytes":{"1":-1}}}"#,
@@ -107,6 +111,29 @@ fn unchanged_consumer_links_against_checked_wrappers() {
         ] {
             fs::write(root.join("bad.h"), decl).unwrap();
             reject("bad.h", r#"{"square":{}}"#);
+        }
+        fs::write(root.join("bad.h"), "int last(const void *, unsigned long);").unwrap();
+        reject("bad.h", r#"{"last":{"elements":{"0":{"arg":1}}}}"#);
+        for fields in [
+            "int x; double y;",
+            "int x; void *y;",
+            "unsigned x:3; int y;",
+        ] {
+            fs::write(
+                root.join("bad.h"),
+                format!(
+                    "typedef struct {{ {fields} }} T; T *translate(T *, unsigned long, const T *);"
+                ),
+            )
+            .unwrap();
+            reject(
+                "bad.h",
+                r#"{"translate":{"elements":{"0":{"arg":1},"2":1},"result":0,"padding":"zero"}}"#,
+            );
+            reject(
+                "bad.h",
+                r#"{"translate":{"elements":{"0":{"arg":1},"2":1},"result":0}}"#,
+            );
         }
         let generated = root.join("package/remelt_bindings.h");
         assert!(!generated.exists());
@@ -176,6 +203,16 @@ fn unchanged_consumer_links_against_checked_wrappers() {
         relink.extend(["-pthread", "-ldl", "-lm", "-o", "relinked"]);
         run(root, &clang, &relink);
         assert_eq!(run(root, "./relinked", &[]), expected);
+        for program in ["./bound", "./relinked"] {
+            for case in ["overflow", "origin"] {
+                let status = Command::new(program)
+                    .arg(case)
+                    .current_dir(root)
+                    .status()
+                    .unwrap();
+                assert_eq!(status.code(), Some(77), "{program} must reject {case}");
+            }
+        }
         fs::remove_dir_all(root.join("package")).unwrap();
     }
 }
