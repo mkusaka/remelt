@@ -83,7 +83,8 @@ fn global_initializer_payloads_respect_declared_shape() {
         r#"[3 x i8] c"a""#,
         r#"[1 x i8] c"\""#,
         "[1 x [0 x i8]] zeroinitializer",
-        "[1 x [3 x ptr]] zeroinitializer",
+        "[1 x [3 x ptr]] [[3 x i64] zeroinitializer]",
+        "[1 x [3 x ptr]] [[2 x ptr] zeroinitializer]",
         "[1 x i7] zeroinitializer",
         "[1 x i8] [i8 256]",
         "[1 x i8] [i8 -129]",
@@ -99,6 +100,24 @@ fn global_initializer_payloads_respect_declared_shape() {
         );
         assert!(parse(&ir).is_err(), "{init}");
     }
+}
+
+#[test]
+fn nested_pointer_zero_initializer_covers_every_slot() {
+    let m = parse(
+        "@a = internal constant [1 x [3 x ptr]] zeroinitializer, align 8
+define i64 @probe(i64 %i) {
+  %p = getelementptr [1 x [3 x ptr]], ptr @a, i64 0, i64 0, i64 %i
+  %v = load ptr, ptr %p, align 8
+  %bits = ptrtoint ptr %v to i64
+  ret i64 %bits
+}",
+    )
+    .unwrap();
+    for i in 0..3 {
+        assert_eq!(run(&m, "probe", &[i], 100), Ok(0));
+    }
+    assert!(run(&m, "probe", &[3], 100).is_err());
 }
 
 #[test]

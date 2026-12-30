@@ -20,7 +20,7 @@ class Evidence(unittest.TestCase):
             self.runs.append(dict(OK, id=i, head_sha=SHA, head_branch="main",
                                   event="push", path=f".github/workflows/{gate}.yml"))
             self.jobs[i] = [dict(OK, name=name, head_sha=SHA, run_id=i,
-                                 steps=[dict(OK, name=s) for s in ev.ATTESTATION])
+                                 steps=[dict(OK, name=s) for s in ev.CANDIDATE_STEPS])
                             for name in names]
 
     def blocked(self):
@@ -54,6 +54,12 @@ class Evidence(unittest.TestCase):
         self.jobs[7][0]["steps"][0]["conclusion"] = "skipped"
         self.runs[0].update(status="queued", conclusion=None)
         self.assertEqual(self.blocked(), {"candidate", "ci"})
+
+    def test_reproduction_must_run_before_promotion(self):
+        steps = self.jobs[7][0]["steps"]
+        name = "Check sources and independently reproduce the archive"
+        self.jobs[7][0]["steps"] = [step for step in steps if step["name"] != name]
+        self.assertEqual(self.blocked(), {"candidate"})
 
     def test_dispatcher_is_a_required_separate_job(self):
         self.jobs[8].clear()

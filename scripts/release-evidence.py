@@ -21,7 +21,8 @@ GATES = {
     "candidate": {"candidate"},
     "dispatcher": {"dispatcher"},
 }
-ATTESTATION = {
+CANDIDATE_STEPS = {
+    "Check sources and independently reproduce the archive",
     "Sign build provenance for the exact archive",
     "Verify signed provenance against this commit",
     "Retain candidate files",
@@ -61,7 +62,7 @@ def check_run(sha, gate, run, jobs):
         missing.discard(name)
         if gate == "candidate" and name == "candidate":
             verified = {step["name"] for step in job["steps"] if passed(step)}
-            errors.extend(f"missing successful step: {s}" for s in sorted(ATTESTATION - verified))
+            errors.extend(f"missing successful step: {s}" for s in sorted(CANDIDATE_STEPS - verified))
     return errors + [f"missing job: {name}" for name in sorted(missing)]
 
 

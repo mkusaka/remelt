@@ -38,6 +38,19 @@ class ProofResults(unittest.TestCase):
             with self.subTest(log=log), self.assertRaisesRegex(ValueError, "verification count"):
                 compare("verus", log, SUITES)
 
+    def test_verus_rejects_orphan_or_failed_results_alongside_success(self):
+        for extra in [ALPHA.splitlines(True)[1], "verification results:: 0 verified, 1 errors\n"]:
+            for log in [extra + ALPHA + BETA, ALPHA + extra + BETA]:
+                with self.subTest(log=log), self.assertRaisesRegex(ValueError, "verification count"):
+                    compare("verus", log, SUITES)
+
+    def test_kani_rejects_extra_failed_or_truncated_summaries(self):
+        for extra in ["Complete - 0 successfully verified harnesses, 1 failures, 1 total.\n",
+                      "Complete - 1 successfully verified harnesses, ",
+                      "Complete - 0 successfully verified harnesses, 0 failures, 0 total.\n"]:
+            with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, "Kani summaries"):
+                compare("kani", PLAIN + REPEAT + TWO + REPEAT + ONE + extra, SUITES)
+
     def test_kani_accepts_multiple_runs_and_summaries(self):
         with redirect_stdout(StringIO()) as output:
             compare("kani", PLAIN + REPEAT + TWO + REPEAT + ONE, SUITES)

@@ -14,9 +14,12 @@ def compare(tool, log, suites):
         units = sections[1::2]
         if not expected or Counter(units) != Counter(expected.keys()):
             raise ValueError(f"Verus units differ from the inventory: {units}")
+        if "verification results::" in sections[0]:
+            raise ValueError("Review the verification count before the first unit")
         for unit, section in zip(units, sections[2::2]):
             results = re.findall(r"^verification results:: (\d+) verified, 0 errors$", section, re.M)
-            if results != [str(expected[unit])] or not expected[unit]:
+            if (section.count("verification results::") != 1 or
+                    results != [str(expected[unit])] or not expected[unit]):
                 raise ValueError(f"Review the verification count for {unit}: {results}")
         print(f"Verified {sum(expected.values())} obligations in {len(units)} units")
     elif tool == "kani":
@@ -26,7 +29,9 @@ def compare(tool, log, suites):
         if not expected or actual != expected:
             raise ValueError(f"Missing {expected - actual}, unexpected {actual - expected}")
         totals = re.findall(r"Complete - (\d+) successfully verified harnesses, 0 failures, (\d+) total\.", log)
-        if any(n != t for n,t in totals) or sum(int(t) for _,t in totals) != sum(expected.values()):
+        if (log.count("Complete - ") != len(totals) or
+                any(n != t or int(t) == 0 for n, t in totals) or
+                sum(int(t) for _, t in totals) != sum(expected.values())):
             raise ValueError("Kani summaries do not confirm every harness")
         print(f"Verified {len(expected)} harnesses across {sum(expected.values())} executions")
     else:
