@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TABLE = ROOT / "docs/coverage.md"
 CONTRACT = ROOT / "tests/contract.rs"
 # LLVM 19.1.7 rows, normalized to LF. Review IDs, status and family before updating.
-ROW_SHA256 = "b23cda34885adce01c1b391135c52bf25f436a12668003cc5e9fbe9d601dafa8"
+ROW_SHA256 = "6dec39b62c4aff842cba9cf77ea09dd4a846993407b70e745752972ef537c7e6"
 
 
 def inventory(markdown):
@@ -80,7 +80,13 @@ def exercise(work, cases, remelt):
     generated = ["fn main() {"]
     for name, (body, _) in cases.items():
         symbol = "probe_" + name
-        if name == "invoke":
+        if name in ("landingpad", "resume"):
+            if cases["landingpad"] != cases["resume"]:
+                raise ValueError("the shared unwind fixture must match")
+            if name == "landingpad":
+                wrapper = (ROOT / "tests/throws.ll").read_text()
+                ir.append(wrapper.replace("; INSERT_BODY", body))
+        elif name == "invoke":
             wrapper = (ROOT / "tests/invoke.ll").read_text()
             ir.append(wrapper.replace("; INSERT_BODY", body))
         elif name == "va_arg":
@@ -93,7 +99,7 @@ def exercise(work, cases, remelt):
     (work / "cases.ll").write_text("\n".join(ir) + "\n")
     (work / "native.c").write_text("\n".join(native + ["return 0;", "}"]))
     run(os.getenv("LLVM_AS", "llvm-as"), "cases.ll", "-o", "cases.bc")
-    run(os.getenv("CLANG", "clang"), "-O2", "-fuse-ld=mold", "cases.bc", "native.c", "-lm", "-o", "native")
+    run(os.getenv("CLANG", "clang"), "-O2", "-fuse-ld=mold", "cases.bc", "native.c", "-lm", "-lstdc++", "-o", "native")
     compare("native", run("./native", capture=True), cases)
     for mode, flags in [("default", []), ("optimized", ["--opt"])]:
         source = work / f"{mode}.rs"

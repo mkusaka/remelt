@@ -26,10 +26,17 @@ fn leaf_layout(module: &Module) -> Option<(usize, usize)> {
                 match op {
                     Alloca(_, n) if index == 0 && *n <= 8 => count += 1,
                     Alloca(..)
+                    | StackArray(..)
+                    | StackSave(..)
+                    | StackRestore(..)
                     | Br(0)
                     | Cond(_, 0, _)
                     | Cond(_, _, 0)
                     | Call(..)
+                    | Invoke(..)
+                    | Landing(..)
+                    | Raise(..)
+                    | RaiseTo(..)
                     | Indirect(..)
                     | Malloc(..)
                     | Realloc(..)
@@ -53,6 +60,21 @@ fn expr(v: Val) -> String {
         Val::Reg(i) => format!("r[{i}]"),
     }
 }
+
+// Only an explicit guest throw or resume reaches this path. A trap
+// returns immediately, even when a handler is live in a parent frame.
+const UNWIND: &str = r#"
+loop {
+    m.restore(fr.mark);
+    let Some(parent) = callers.pop() else { return Err("uncaught exception"); };
+    fr = parent;
+    if let Some(target) = fr.handler.take() {
+        fr.pc = (fr.pc.0, target, 0);
+        fr.destination = None;
+        break;
+    }
+}
+"#;
 
 const PRELUDE: &str = r#"
 struct Frame {
@@ -311,6 +333,16 @@ pub fn run_with_buffer_at<const POS: usize>(_: &str, _: &mut [u8], _: &[u64], _:
     } else {
         None
     };
+    let unwind = module
+        .functions
+        .iter()
+        .flat_map(|f| f.blocks.iter().flatten())
+        .any(|i| {
+            matches!(
+                i,
+                Inst::Invoke(..) | Inst::Raise(..) | Inst::RaiseTo(..) | Inst::Landing(..)
+            )
+        });
     if let Some((slots, _)) = leaf {
         let (prefix, _) = runtime
             .split_once("pub(crate) struct Machine")
@@ -377,6 +409,15 @@ impl Default for Instance { fn default()->Self { Self::new() } }
             &PRELUDE
                 .replace("regs: Vec<u64>,", &format!("regs: [u64; {regs}],"))
                 .replace("regs: vec![0; count],", &format!("regs: [0; {regs}],")),
+        );
+    } else if unwind {
+        s.push_str(
+            &PRELUDE
+                .replace(
+                    "destination: Option<usize>,",
+                    "destination: Option<usize>, handler: Option<usize>,",
+                )
+                .replace("destination: None,", "destination: None, handler: None,"),
         );
     } else {
         s.push_str(PRELUDE);
@@ -488,6 +529,9 @@ impl Default for Instance { fn default()->Self { Self::new() } }
                     Realloc(d,p,n)=>writeln!(s,"r[{d}] = m.heap_resize({},{})?;",expr(p),expr(n)),
                     Free(p)=>writeln!(s,"m.heap_free({})?;",expr(p)),
                     Alloca(d, n) => writeln!(s, "r[{d}] = m.alloc({n})?;"),
+                    StackArray(d, bytes, n) => writeln!(s, "r[{d}] = m.stack_array({bytes},{})?;", expr(n)),
+                    StackSave(d) => writeln!(s, "r[{d}] = m.stack_save();"),
+                    StackRestore(t) => writeln!(s, "m.stack_restore({},fr.mark)?;", expr(t)),
                     Load(d, w, p) => writeln!(s, "r[{d}] = m.load({}, {w})?;", expr(p)),
                     Store(w, v, p) => writeln!(s, "m.store({}, {w}, {})?;", expr(p), expr(v)),
                     Gep(d, p, stride, w, i) => {
@@ -500,9 +544,15 @@ impl Default for Instance { fn default()->Self { Self::new() } }
                         expr(c)
                     ),
                     Phi(..) => return Err("late phi".into()),
-                    Call(dest, _, ref args) | Indirect(dest,_,_,ref args) => {
+                    Landing(d) => writeln!(s,r#"r[{d}] = m.exception.take().ok_or("missing exception")?;"#),
+                    RaiseTo(v,_,to) => writeln!(s, "m.exception = Some({}); fr.prev = {block}; fr.pc = ({id},{to},0);", expr(v)),
+                    Raise(v) => {
+                        writeln!(s,"m.exception = Some({});",expr(v)).unwrap();
+                        writeln!(s, "{}", UNWIND)
+                    }
+                    Call(dest, _, ref args) | Invoke(dest,_,ref args,_,_) | Indirect(dest,_,_,ref args) => {
                         let target=match inst {
-                            Call(_,id,_)=>*id,
+                            Call(_,id,_) | Invoke(_,id,_,_,_)=>*id,
                             Indirect(_,_,targets,_)=>*targets.first().ok_or("empty indirect target list")?,
                             _=>unreachable!(),
                         };
@@ -527,11 +577,15 @@ let mut child=Frame::new(id,count,m.mark());
                         for (i, (&a, w)) in args.iter().zip(&callee.args).enumerate() {
                             writeln!(s, "child.regs[{i}] = {} & mask({w});", expr(a)).unwrap();
                         }
-                        writeln!(s, "fr.destination = {dest:?}; fr.pc.2 = {resume};").unwrap();
-                        writeln!(
-                            s,
-                            "callers.push(fr); fr = child;\n}},\n({id},{block},{resume}) => {{"
-                        )
+                        if let Invoke(_,_,_,normal,exceptional)=inst {
+                            writeln!(s,"fr.prev={block}; fr.handler=Some({exceptional}); fr.pc=({id},{normal},0); fr.destination={dest:?}; callers.push(fr); fr=child;")
+                        } else {
+                            writeln!(s, "fr.destination = {dest:?}; fr.pc.2 = {resume};").unwrap();
+                            writeln!(
+                                s,
+                                "callers.push(fr); fr = child;\n}},\n({id},{block},{resume}) => {{"
+                            )
+                        }
                     }
                     Ret(val) => {
                         let result = expr(val.unwrap_or(Val::Imm(0)));
@@ -541,6 +595,9 @@ let mut child=Frame::new(id,count,m.mark());
                             s.push_str("let Some(parent) = callers.pop() else {return Ok(std::ops::ControlFlow::Break(result));};\n");
                         } else {
                             s.push_str("let Some(parent) = callers.pop() else {return Ok(result);};\n");
+                        }
+                        if unwind {
+                            s.push_str("let mut parent = parent; parent.handler = None;\n");
                         }
                         writeln!(
                             s,

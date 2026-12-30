@@ -1,0 +1,95 @@
+# Recompiling an existing C caller
+
+The generated `bindings.py` reads selected declarations in the original
+header using Clang's C11 AST. It compares the types with `signatures.txt`
+from the translated module and generates inline functions with the C
+types, argument order and result type. Compile the **client** with
+`-include package/remelt_bindings.h`. Keep the original implementation
+out of that link. The wrapper supplies the budget and storage descriptors
+and calls the checked C archive. It calls `abort()` on **any** trap or
+contract violation. Use the [checked interface](c-abi.md) when the process
+must survive such errors.
+
+## Example
+
+The [fixture](../tests/bindings/host_types.h) includes signed and unsigned
+integers, floats, Boolean and void calls, a fixed array, typedefs, null
+arguments, overlapping copies and an interior pointer result. On LP64
+Linux with Clang, mold, Python 3 and Rust, start in a fresh directory
+containing the files from [tests/bindings](../tests/bindings).
+
+```sh
+clang -std=c11 -O2 -S -emit-llvm definitions.c -o definitions.ll
+remelt emit definitions.ll --emit c-abi -o package
+python3 package/build.py
+python3 package/bindings.py host_types.h profile.json
+clang -std=c11 -O2 -fuse-ld=mold -I. -include package/remelt_bindings.h \
+  bound_consumer.c package/libremelt.a -pthread -ldl -lm -o consumer
+./consumer
+```
+
+The [integration test](../tests/bindings.rs) compiles the same client
+against native C, then against the unedited Clang IR at O0 and O2. It
+exercises 256 byte inputs and all 289 source and destination starts in
+a 17-byte array. It also checks rejection of bad prototypes and profiles,
+and refusal to overwrite the generated header.
+
+## Profile
+
+The profile is a JSON object keyed by selected function name. It can
+select a subset of the header. For example, for a scalar `square` and
+a function `move_bytes(dst, src, count)` returning the destination, use
+
+```json
+{
+  "square": {},
+  "move_bytes": {
+    "bytes": {"0": {"arg": 2}, "1": {"arg": 2}},
+    "result": 0,
+    "fuel": 1000000
+  }
+}
+```
+
+- Argument positions start at zero. Every pointer needs one byte extent.
+  An integer specifies a constant byte count. An object with `arg`
+  selects an integer parameter containing the number of bytes. No arbitrary
+  C expression is interpolated. An element count is only a byte count
+  for one-byte elements. Null inputs always become guest null.
+- The caller supplies the extent because an opaque pointer does not
+  determine how many bytes are live. Each non-null range must contain
+  that many initialized readable bytes. Pointees lacking top-level const
+  must also be writable. The host must retain exclusive access throughout
+  the call. Do not pass objects containing host pointers.
+- Overlapping address ranges share one scratch allocation. Only mutable
+  ranges are copied back. Input-only bytes outside mutable ranges must
+  retain their original content. Non-overlapping ranges stay independent.
+  Programs that rely on adjacency, ordering or subtraction across these
+  ranges must use the explicit region interface instead. Keep combined
+  extents within 16 MiB and reserve space for guest globals and frames.
+- A pointer result needs a `result` argument index. A non-null result
+  must be inside that argument's range or one past it. A mutable result
+  requires a mutable source. The wrapper returns a pointer into the
+  caller's original array. It does not transfer ownership.
+- `fuel` defaults to 1,000,000 units per invocation. Calls always use
+  fresh guest state. Use the session interface to retain scalar state.
+
+## Scope
+
+Select only trusted inputs, a trusted compiler, and ordinary C11 function
+prototypes from a guarded header. Supply additional header directories
+with repeated `-I` flags to both commands. The generator embeds the
+header basename only. Make the same header available to the consumer.
+The wrapper checks the declaration again using C11 `_Generic`.
+Macro aliases are local to that translation unit. Define
+`REMELT_KEEP_NAMES` to omit aliases and call `remelt_bound_NAME` directly.
+Original symbol names are not exported from the archive.
+
+The adapter accepts the native LP64 scalar types, single data pointers
+to scalar or void storage and compatible typedefs. C determines the
+signedness of corresponding signless LLVM integers. The original
+declaration and compiler options must match the translated definition.
+An erased pointer type in LLVM cannot prove this precondition. Unsupported
+signatures include records, function pointers, multiple indirection,
+volatile and atomic storage, old-style declarations and variadic calls.
+The profile does not supply arbitrary native ABI or binary compatibility.

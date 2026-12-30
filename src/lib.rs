@@ -45,10 +45,21 @@ pub enum Inst {
     Realloc(usize, Val, Val),
     Free(Val),
     Alloca(usize, usize),
+    StackArray(usize, usize, Val),
+    StackSave(usize),
+    StackRestore(Val),
     Load(usize, u32, Val),
     Store(u32, Val, Val),
     Gep(usize, Val, usize, u32, Val),
     Call(Option<usize>, usize, Vec<Val>),
+    /// A local call with distinct normal and exceptional successors.
+    Invoke(Option<usize>, usize, Vec<Val>, usize, usize),
+    /// Consume the pending guest object at an exceptional destination.
+    Landing(usize),
+    /// Start or resume unwinding with a guest exception object.
+    Raise(Val),
+    /// Throw directly into the current frame's unwind successor.
+    RaiseTo(Val, usize, usize),
     Indirect(Option<usize>, Val, Vec<usize>, Vec<Val>),
     Br(usize),
     Cond(Val, usize, usize),

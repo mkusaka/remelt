@@ -3,7 +3,9 @@
 Use the C ABI output mode to call translated functions from C
 without a Rust caller, a host pointer or an unsafe Rust block. The generated
 header is the interface contract. Original C prototypes must be adapted to
-the additional fuel argument and the checked result.
+the additional fuel argument and the checked result. For automatic adaptation
+from a trusted original C header and byte counts, see the
+[typed wrapper generator](c-bindings.md).
 
 ## Build and link
 

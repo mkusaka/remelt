@@ -1,0 +1,256 @@
+// Convert the closed, integer-only portion of the Itanium exception ABI.
+// Private opcodes cannot be supplied by source text. Ordinary SSA, pointer,
+// call signature and control-flow checks run after normalization.
+fn exception_edges(input: &str) -> Parsed<String> {
+    use std::fmt::Write;
+    let fail = || "unsupported C++ exception layout".to_string();
+    let mut out = String::with_capacity(input.len());
+    let mut lines = input
+        .lines()
+        .map(|s| {
+            let clean = strip_comment(s).trim();
+            if clean.contains('"') {
+                clean
+            } else {
+                clean.split(", !").next().unwrap_or_default().trim()
+            }
+        })
+        .filter(|s| !s.is_empty())
+        .peekable();
+    let mut personality = false;
+    let mut active = None;
+    let mut count = 0;
+    while let Some(s) = lines.next() {
+        count += 1;
+        if s.len() > 65536 || count > MODULE_LINES * 2 || out.len() > 16 * 1024 * 1024 {
+            return Err(fail());
+        }
+        if s == "@_ZTIi = external constant ptr" {
+            continue;
+        }
+        // A comdat group has no selection to perform inside a linked module.
+        if s.starts_with('$') && s.ends_with(" = comdat any") {
+            continue;
+        }
+        // Clang emits a dead trap block at -O0. Any incoming edge to
+        // this label is rejected during ordinary label resolution.
+        if personality && s.ends_with(':') && lines.peek() == Some(&"call void @llvm.trap()") {
+            lines.next();
+            if lines.next() != Some("unreachable") {
+                return Err(fail());
+            }
+            continue;
+        }
+        if s.starts_with("define ") {
+            let sig = header(s)?;
+            if sig.name.starts_with("__cxa_") || matches!(sig.name, "malloc" | "free") {
+                return Err(fail());
+            }
+            personality = s.ends_with("personality ptr @__gxx_personality_v0 {")
+                || s.ends_with("personality ptr @__gcc_personality_v0 {");
+        }
+        if (s == "}" || s.ends_with(':')) && active.is_some() {
+            return Err(fail());
+        }
+        let (lhs, rhs) = s.split_once(" = ").map_or(("", s), |(l, r)| (l, r));
+        let call = rhs.strip_prefix("tail ").unwrap_or(rhs);
+        if let Some(rest) = rhs.strip_prefix("invoke ") {
+            if !personality || active.is_some() {
+                return Err(fail());
+            }
+            let (invocation, edges) = if let Some((a, b)) = rest.split_once(" to label %") {
+                (a, b)
+            } else {
+                (
+                    rest,
+                    lines
+                        .next()
+                        .and_then(|s| s.strip_prefix("to label %"))
+                        .ok_or_else(fail)?,
+                )
+            };
+            out.push_str(&s[..s.len() - rhs.len()]);
+            writeln!(out, "\x01invoke {invocation} to label %{edges}").unwrap();
+        } else if let Some(rest) = rhs.strip_prefix("landingpad { ptr, i32 }") {
+            if !personality || lhs.is_empty() {
+                return Err(fail());
+            }
+            let clause = if rest.is_empty() {
+                lines.next().ok_or_else(fail)?
+            } else {
+                rest.trim()
+            };
+            let clause =
+                if clause == "cleanup" && lines.peek().is_some_and(|s| s.starts_with("catch ")) {
+                    lines.next().ok_or_else(fail)?
+                } else {
+                    clause
+                };
+            let selector = match clause {
+                "cleanup" => 0,
+                "catch ptr @_ZTIi" | "catch ptr null" => 1,
+                _ => return Err(fail()),
+            };
+            writeln!(out, "{lhs} = \x01landing {selector}").unwrap();
+        } else if let Some(pad) = s.strip_prefix("resume { ptr, i32 } ") {
+            if !personality || active.is_some() {
+                return Err(fail());
+            }
+            writeln!(out, "\x01resume {pad}").unwrap();
+        } else if call.starts_with("call ptr @__cxa_allocate_exception(") {
+            if exception_args(call)? != "i64 4" || lhs.is_empty() {
+                return Err(fail());
+            }
+            writeln!(out, "{lhs} = call ptr @malloc(i64 4)").unwrap();
+        } else if call.starts_with("call void @__cxa_throw(") {
+            let object = throw_object(call)?;
+            if lines.next() != Some("unreachable") || active.is_some() || !lhs.is_empty() {
+                return Err(fail());
+            }
+            writeln!(out, "\x01raise ptr %{object}").unwrap();
+        } else if call.starts_with("call i32 @llvm.eh.typeid.for.p0(") {
+            let mut arg = Cursor(exception_args(call)?);
+            arg.expect("ptr")?;
+            arg.attributes()?;
+            arg.expect("@_ZTIi")?;
+            arg.end()?;
+            writeln!(out, "{lhs} = add i32 0, 1").unwrap();
+        } else if call.starts_with("call ptr @__cxa_begin_catch(") {
+            let mut arg = Cursor(exception_args(call)?);
+            let object = exception_argument(&mut arg)?;
+            arg.end()?;
+            if !personality || active.replace(object).is_some() || lhs.is_empty() {
+                return Err(fail());
+            }
+            writeln!(out, "{lhs} = getelementptr i8, ptr %{object}, i64 0").unwrap();
+        } else if call.starts_with("call void @__cxa_end_catch(") {
+            if !exception_args(call)?.is_empty() || !lhs.is_empty() {
+                return Err(fail());
+            }
+            let obj = active.take().ok_or_else(fail)?;
+            writeln!(out, "call void @free(ptr %{obj})").unwrap();
+        } else {
+            writeln!(out, "{s}").unwrap();
+        }
+    }
+    Ok(out)
+}
+
+fn throw_object(call: &str) -> Parsed<&str> {
+    let mut args = Cursor(exception_args(call)?);
+    let object = exception_argument(&mut args)?;
+    args.expect(",")?;
+    args.expect("ptr")?;
+    args.attributes()?;
+    args.expect("@_ZTIi")?;
+    args.expect(",")?;
+    args.expect("ptr")?;
+    args.expect("null")?;
+    args.end()?;
+    Ok(object)
+}
+
+fn exception_args(call: &str) -> Parsed<&str> {
+    let (_, tail) = call.split_once('(').ok_or("missing ABI arguments")?;
+    let (args, attrs) = tail.rsplit_once(')').ok_or("invalid ABI arguments")?;
+    let mut c = Cursor(attrs);
+    if attrs.trim_start().starts_with('#') {
+        c.next()?;
+    }
+    c.end()?;
+    Ok(args)
+}
+
+fn exception_argument<'a>(c: &mut Cursor<'a>) -> Parsed<&'a str> {
+    c.expect("ptr")?;
+    c.attributes()?;
+    c.name('%')
+}
+
+impl Decoder<'_, '_> {
+    fn invoke(&mut self, line: &str) -> Parsed<Inst> {
+        let (head, tail) = line
+            .split_once(" to label %")
+            .ok_or("missing invoke destination")?;
+        let (next, pad) = tail
+            .split_once(" unwind label %")
+            .ok_or("missing unwind label")?;
+        let block = |label: &str| {
+            self.body
+                .labels
+                .get(label)
+                .copied()
+                .ok_or("unknown invoke label")
+        };
+        let (normal, unwind) = (block(next)?, block(pad)?);
+        if normal == unwind {
+            return Err("duplicate invoke target".into());
+        }
+        if head.starts_with("\x01invoke void @__cxa_throw(") {
+            let object = throw_object(head)?;
+            let object = self.value(&mut Cursor(&format!("%{object}")), Ty::Ptr)?;
+            return Ok(Inst::RaiseTo(object, normal, unwind));
+        }
+        let Inst::Call(dst, id, values) = self.inst(&head.replacen("\x01invoke", "call", 1))?
+        else {
+            return Err("expected local direct call".into());
+        };
+        Ok(Inst::Invoke(dst, id, values, normal, unwind))
+    }
+
+    fn validate_handlers(
+        &mut self,
+        blocks: &[Vec<Inst>],
+        edges: &mut Vec<Vec<usize>>,
+        preds: &mut Vec<Vec<usize>>,
+    ) -> Parsed<()> {
+        let mut split = BTreeMap::new();
+        for (id, block) in blocks.iter().enumerate() {
+            let pad = block.iter().position(|i| matches!(i, Inst::Landing(_)));
+            if let Some(pos) = pad
+                && (id == 0
+                    || block[..pos].iter().any(|i| !matches!(i, Inst::Phi(..)))
+                    || block[pos + 1..]
+                        .iter()
+                        .any(|i| matches!(i, Inst::Landing(_))))
+            {
+                return Err("misplaced landingpad".into());
+            }
+            for &source in &preds[id] {
+                let unwind = matches!(blocks[source].last(), Some(Inst::Invoke(_,_,_,_,dest) | Inst::RaiseTo(_,_,dest)) if *dest==id);
+                if unwind != pad.is_some() {
+                    return Err("invalid landingpad predecessor".into());
+                }
+            }
+        }
+        // Invoke results are defined on the normal edge. Add a virtual
+        // dominator node there, without changing the executable graph.
+        for (id, block) in blocks.iter().enumerate() {
+            if let Some(Inst::Invoke(Some(dst), _, _, normal, _)) = block.last() {
+                let node = edges.len();
+                split.insert((id, *normal), node);
+                edges[id][0] = node;
+                edges.push(vec![*normal]);
+                preds.push(vec![id]);
+                let from = preds[*normal]
+                    .iter_mut()
+                    .find(|b| **b == id)
+                    .ok_or("missing invoke edge")?;
+                *from = node;
+                let def = self.defs[*dst]
+                    .as_mut()
+                    .ok_or("missing invoke definition")?;
+                def.1 = node;
+                def.2 = 0;
+            }
+        }
+        for u in &mut self.uses {
+            if let Some(to) = u.edge_to
+                && let Some(&node) = split.get(&(u.block, to))
+            {
+                u.block = node;
+            }
+        }
+        Ok(())
+    }
+}

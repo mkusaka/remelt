@@ -1,0 +1,7 @@
+{
+ "probe":{"bytes":{"1":{"arg":2}}},
+ "modify":{"bytes":{"0":{"arg":1}}},
+ "move_bytes":{"bytes":{"0":{"arg":2},"1":{"arg":2}},"result":0},
+ "find":{"bytes":{"0":{"arg":2}},"result":0},
+ "square":{}, "neg":{}, "mix":{}, "fixed":{"bytes":{"0":32}}, "flag":{}
+}

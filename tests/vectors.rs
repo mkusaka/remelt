@@ -137,3 +137,38 @@ fn reject_bad_reductions_and_incoming_vector_edges() {
         assert!(parser::parse(&ir).is_err(), "{body}");
     }
 }
+
+#[test]
+fn signed_masks_and_scalar_selects() {
+    let ir = r#"
+define i16 @f(i8 %x, i1 %swap) {
+  %v = insertelement <2 x i8> <i8 0, i8 -1>, i8 %x, i32 0
+  %m = icmp slt <2 x i8> %v, <i8 0, i8 -2>
+  %p = select <2 x i1> %m, <2 x i8> %v, <2 x i8> <i8 7, i8 42>
+  %w = select i1 %swap, <2 x i8> %p, <2 x i8> %v
+  %a = zext <2 x i8> %w to <2 x i16>
+  %lo = extractelement <2 x i16> %a, i32 0
+  %hi = extractelement <2 x i16> %a, i32 1
+  %out = add i16 %lo, %hi
+  ret i16 %out
+}
+"#;
+    let mut m = parser::parse(ir).unwrap();
+    for _ in 0..2 {
+        for i in 0..256 {
+            assert_eq!(interpreter::run(&m, "f", &[i, 0], 100), Ok(i + 255));
+            assert_eq!(
+                interpreter::run(&m, "f", &[i, 1], 100),
+                Ok(42 + if i >= 128 { i } else { 7 })
+            );
+        }
+        opt::fold(&mut m);
+    }
+    for bad in [
+        ir.replace("2 x i1> %m", "3 x i1> %m"),
+        ir.replace("2 x i1> %m", "2 x i8> %m"),
+        ir.replace("  %p =", "  store <2 x i1> %m, ptr null\n  %p ="),
+    ] {
+        assert!(parser::parse(&bad).is_err());
+    }
+}

@@ -17,3 +17,4 @@ bash scripts/prove-atomic.sh
 bash scripts/prove-intrinsics.sh
 python3 -B proofs/scalar.py "$remelt" "$solver"
 python3 -B proofs/validate.py "$remelt" "$solver"
+python3 -B proofs/stack.py "$solver"

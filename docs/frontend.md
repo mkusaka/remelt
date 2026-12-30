@@ -65,7 +65,7 @@ execution model needs. It is not a general replacement for the LLVM verifier.
   a true flag permits poison, the runtime picks the corresponding false-flag
   result. This choice preserves the defined cases without tracking poison.
   Lifetime start and end markers validate their operands and lower to no-ops.
-  Stack slots stay allocated until return. This assumes valid lifetime use.
+  Stack slots stay allocated until return or an explicit [stack restore](stack-checkpoints.md). Counted alloca accepts integer counts up to 64 bits. This assumes valid lifetime use.
   Declarations are informational. Metadata, source paths and attribute groups
   are omitted. Common Clang flags such as `nsw` and the `nneg` flag on
   `zext` or `uitofp` do not cause dynamic checks. For example, LLVM 19
@@ -419,6 +419,8 @@ the interpreter and generated Rust. Additional tests cover missing
 targets, incompatible equal-width types and exhaustion on return.
 
 ## C cleanup with non-throwing local calls
+
+For the Itanium C++ personality see [integer exceptions](exceptions.md).
 
 Clang C code using the cleanup attribute and `-fexceptions` may emit
 `invoke` before it sees a later definition of the callee. Remelt can

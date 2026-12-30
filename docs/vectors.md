@@ -9,16 +9,17 @@ to the Rust compiler.
 
 | Operation | Accepted forms |
 | --- | --- |
-| Shape | 1 through 16 lanes of i8, i16, i32 or i64 |
+| Shape | 1 through 16 lanes of i1, i8, i16, i32 or i64 |
 | Values | Vector registers, `zeroinitializer`, typed integer lists, integer splats |
 | `insertelement`, `extractelement` | In-range constant integer index |
 | `shufflevector` | Equal input shapes and a constant i32 mask, including splats and changes of lane count |
 | PHIs | Matching fixed shapes, including references on loop backedges |
 | Reductions | `llvm.vector.reduce` with add, mul, and, or, xor, smin, smax, umin or umax |
+| Comparison and selection | Integer icmp predicates produce i1 lanes. Select takes a scalar i1 or a matching i1 vector and two matching concrete vectors. |
 | Binary | Integer add, sub, mul, and, or, xor under the defined-execution contract |
 | Casts | Lane-wise zext, sext and trunc with equal lane counts and compatible widths |
 | Intrinsics | Funnel shifts, unsigned saturating add/sub and signed or unsigned min/max with matching operand shapes |
-| Memory | Plain load and store using consecutive little-endian lanes |
+| Memory | Plain load and store using consecutive little-endian lanes of at least eight bits |
 
 An all-poison input or a typed list with individual poison elements may
 seed an insertion or serve as an unused shuffle operand. Only insertion and permutation can preserve a missing lane.

@@ -182,7 +182,11 @@ pub(crate) fn lower(blocks: &mut [Vec<Inst>], mut regs: usize) -> Result<usize, 
                     guard(*a);
                     guard(*b)
                 }
-                Malloc(_, a)
+                StackArray(_, _, a)
+                | StackRestore(a)
+                | Malloc(_, a)
+                | Raise(a)
+                | RaiseTo(a, _, _)
                 | Free(a)
                 | Load(_, _, a)
                 | Unary(_, _, _, a)
@@ -195,12 +199,13 @@ pub(crate) fn lower(blocks: &mut [Vec<Inst>], mut regs: usize) -> Result<usize, 
                         guard(*arg)
                     }
                 }
-                Call(_, _, args) => {
+                Call(_, _, args) | Invoke(_, _, args, _, _) => {
                     for a in args {
                         guard(*a)
                     }
                 }
-                Freeze(..) | Nop | Alloca(..) | Unreachable | Br(_) | Ret(None) | Guard(_) => (),
+                Freeze(..) | Nop | StackSave(..) | Alloca(..) | Unreachable | Br(_) | Ret(None)
+                | Guard(_) | Landing(_) => (),
             }
             body.push(inst);
         }

@@ -39,7 +39,7 @@ impl<'a> Cursor<'a> {
         c.expect("x")?;
         let w = c.ty()?.integer()?;
         c.end()?;
-        if !(1..=16).contains(&n) || !matches!(w, 8 | 16 | 32 | 64) {
+        if !(1..=16).contains(&n) || !matches!(w, 1 | 8 | 16 | 32 | 64) {
             return Err("unsupported vector shape".into());
         }
         Ok(Shape { n, w })
@@ -223,6 +223,85 @@ impl Decoder<'_, '_> {
             .ok_or_else(|| "invalid vector reduction".into())
     }
 
+    pub(super) fn vector_select(
+        &mut self,
+        mut c: Cursor<'_>,
+        dst: Option<usize>,
+        scalar: Option<Val>,
+    ) -> Parsed<Inst> {
+        let (shape, conditions) = if let Some(cond) = scalar {
+            let shape = c.shape()?;
+            (shape, vec![Some(cond); shape.n])
+        } else {
+            let mask = c.shape()?;
+            if mask.w != 1 {
+                return Err("expected i1 mask".into());
+            }
+            let conditions = self.vector_operand(&mut c, mask)?;
+            c.expect(",")?;
+            let shape = c.shape()?;
+            if mask.n != shape.n {
+                return Err("mask length mismatch".into());
+            }
+            (shape, conditions)
+        };
+        let yes = self.vector_operand(&mut c, shape)?;
+        c.expect(",")?;
+        if c.shape()? != shape {
+            return Err("vector select types differ".into());
+        }
+        let no = self.vector_operand(&mut c, shape)?;
+        c.end()?;
+        let mut lanes = Vec::with_capacity(shape.n);
+        for ((cond, x), y) in conditions.into_iter().zip(yes).zip(no) {
+            let r = self.temp_reg()?;
+            self.lowered_prefix
+                .push(Inst::Select(r, concrete(cond)?, concrete(x)?, concrete(y)?));
+            lanes.push(Some(Val::Reg(r)));
+        }
+        let id = self.define(dst, Ty::Void)?;
+        self.vectors.insert(id, Vector { shape, lanes });
+        self.lowered_prefix
+            .pop()
+            .ok_or_else(|| "empty vector".into())
+    }
+
+    pub(super) fn vector_compare(
+        &mut self,
+        pred: &str,
+        mut c: Cursor<'_>,
+        dst: Option<usize>,
+    ) -> Parsed<Inst> {
+        let shape = c.shape()?;
+        let a = self.vector_operand(&mut c, shape)?;
+        c.expect(",")?;
+        let b = self.vector_operand(&mut c, shape)?;
+        c.end()?;
+        let mut lanes = Vec::with_capacity(shape.n);
+        for (x, y) in a.into_iter().zip(b) {
+            let r = self.temp_reg()?;
+            self.lowered_prefix.push(Inst::Cmp(
+                r,
+                pred.into(),
+                shape.w,
+                concrete(x)?,
+                concrete(y)?,
+            ));
+            lanes.push(Some(Val::Reg(r)));
+        }
+        let id = self.define(dst, Ty::Void)?;
+        self.vectors.insert(
+            id,
+            Vector {
+                shape: Shape { n: shape.n, w: 1 },
+                lanes,
+            },
+        );
+        self.lowered_prefix
+            .pop()
+            .ok_or_else(|| "empty vector".into())
+    }
+
     pub(super) fn vector_inst(
         &mut self,
         op: &str,
@@ -234,6 +313,7 @@ impl Decoder<'_, '_> {
         let mut lanes = Vec::with_capacity(n);
         match op {
             "phi" => lanes = self.phi_lanes(&mut c, shape)?,
+            "load" | "store" if w == 1 => return Err("packed mask memory unsupported".into()),
             "load" | "store" => {
                 if op == "store" {
                     lanes = self.vector_operand(&mut c, shape)?;

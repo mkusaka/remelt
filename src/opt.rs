@@ -52,10 +52,18 @@ pub fn promote(module: &mut Module) -> usize {
     use crate::Val::Reg;
     use std::collections::BTreeMap;
     if module.functions.iter().any(|f| {
-        f.blocks
-            .iter()
-            .flatten()
-            .any(|i| matches!(i, Call(..) | Indirect(..)))
+        f.blocks.iter().flatten().any(|i| {
+            matches!(
+                i,
+                Call(..)
+                    | Invoke(..)
+                    | RaiseTo(..)
+                    | Indirect(..)
+                    | StackArray(..)
+                    | StackSave(..)
+                    | StackRestore(..)
+            )
+        })
     }) {
         return 0;
     }

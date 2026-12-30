@@ -9,6 +9,10 @@ fn accepted(op: &str) -> (&'static str, u64) {
             "callbr void asm sideeffect \"jmp ${0:l}\", \"!i\"() to label %skip [label %take]\nskip:\nret i8 1\ntake:\nret i8 23",
             23,
         ),
+        "landingpad" | "resume" => (
+            "invoke void @throw_int() to label %ok unwind label %clean\nok:\nret void\nclean:\n%e = landingpad { ptr, i32 }\ncleanup\nstore i8 5, ptr @seen\nresume { ptr, i32 } %e",
+            42,
+        ),
         "invoke" => (
             "%invoke = invoke i8 @helper()\nto label %ok unwind label %failed\nok:\nret i8 %invoke\nfailed:\n%e = landingpad { ptr, i32 }\ncleanup\nresume { ptr, i32 } %e",
             11,
@@ -156,14 +160,11 @@ fn accepted(op: &str) -> (&'static str, u64) {
 
 fn rejected(op: &str) -> &'static str {
     match op {
-        "resume" => "resume {ptr, i32} %e",
-
         "cleanupret" => "cleanupret from %pad unwind to caller",
         "catchret" => "catchret from %pad to label %next",
         "catchswitch" => "%r = catchswitch within none [label %exit] unwind to caller",
         "cleanuppad" => "%r = cleanuppad within none []",
         "catchpad" => "%r = catchpad within %scope []",
-        "landingpad" => "%r = landingpad {ptr,i32} cleanup",
 
         _ => panic!("no rejection example for {op}"),
     }
@@ -194,7 +195,9 @@ fn documented_llvm19_inventory() {
                 let (body, value) = accepted(op);
                 assert!(body.split_whitespace().any(|s| s == op));
                 let symbol = format!("probe_{op}");
-                let case = if op == "invoke" {
+                let case = if matches!(op, "landingpad" | "resume") {
+                    include_str!("throws.ll").replace("; INSERT_BODY", body)
+                } else if op == "invoke" {
                     include_str!("invoke.ll").replace("; INSERT_BODY", body)
                         + "\ndefine i8 @helper() {\nret i8 11\n}"
                 } else if op == "va_arg" {
@@ -231,7 +234,7 @@ fn documented_llvm19_inventory() {
         }
     }
     assert_eq!(ids, (1..=67).filter(|id| !matches!(id, 58 | 59)).collect());
-    assert_eq!(supported, 58);
+    assert_eq!(supported, 60);
 }
 
 #[test]

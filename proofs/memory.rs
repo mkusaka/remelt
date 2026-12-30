@@ -391,5 +391,51 @@ proof fn resize(s:Seq<nat>, h:Set<nat>, next:nat, old:nat, bytes:Bytes, n:nat)
     assert forall |i:int| bytes.len() <= i < n implies resized[i] is None by {}
 }
 
+
+// Checkpoints are accepted only at a live prefix within the current frame.
+// Restoring that prefix leaves every caller allocation untouched.
+proof fn protected_prefix(s:Seq<nat>, h:Set<nat>, next:nat,
+                          floor:int, depth:int, retired:int)
+    requires valid(s,h,next), 0 <= floor <= depth <= retired < s.len(),
+    ensures
+        valid(s.take(depth),h,next),
+        s.take(depth).take(floor) == s.take(floor),
+        !live(s.take(depth),h,s[retired]),
+{
+    restore(s,h,next,depth,retired);
+    assert(s.take(depth).take(floor) =~= s.take(floor));
+}
+
+// A saved nonempty boundary cannot be resurrected by restoring to a shorter
+// prefix and subsequently reusing the same depth with a fresh allocation.
+proof fn stale_boundary(s:Seq<nat>, h:Set<nat>, next:nat, depth:int)
+    requires valid(s,h,next), 1 <= depth <= s.len(), next < 0x7fff_ffff,
+    ensures
+        s.take(depth-1).push(next+1).len() == depth,
+        s.take(depth-1).push(next+1)[depth-1] != s[depth-1],
+        !live(s.take(depth-1).push(next+1),h,s[depth-1]),
+{
+    restore(s,h,next,depth-1,depth-1);
+    let prefix = s.take(depth-1);
+    fresh(prefix,h,next,0);
+    assert(s[depth-1] <= next);
+    assert(prefix.push(next+1)[depth-1] == next+1);
+    assert(!prefix.push(next+1).contains(s[depth-1]));
+}
+
+// A product admitted by both guest budgets cannot wrap its byte count.
+// Count zero still consumes an allocation ID and one object slot.
+proof fn array_budget(stride:nat, count:nat, live_bytes:nat, objects:nat, fuel:nat)
+    requires live_bytes + stride*count <= 16777216,
+             objects < 65536, stride*count <= fuel,
+    ensures
+        stride*count <= 18446744073709551615,
+        objects+1 <= 65536,
+        (fuel - stride*count) + stride*count == fuel,
+        count == 0 ==> live_bytes + stride*count == live_bytes,
+{
+    budget(live_bytes,objects,0,stride*count,fuel);
+}
+
 }
 fn main() {}

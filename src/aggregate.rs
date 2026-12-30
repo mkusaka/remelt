@@ -33,7 +33,11 @@ impl Cursor<'_> {
 }
 
 impl Decoder<'_, '_> {
-    fn record_operand(&mut self, c: &mut Cursor<'_>, types: &[Ty]) -> Parsed<Vec<Option<Val>>> {
+    pub(super) fn record_operand(
+        &mut self,
+        c: &mut Cursor<'_>,
+        types: &[Ty],
+    ) -> Parsed<Vec<Option<Val>>> {
         if c.take("poison") {
             return Ok(vec![None; types.len()]);
         }

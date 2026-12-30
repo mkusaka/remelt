@@ -349,3 +349,87 @@ fn asm_goto_branches_match_the_native_module() {
         }
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn nested_variable_arrays_compare_at_each_optimization_level() {
+    let path = env::temp_dir().join(format!("remelt-vla-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let fixture = Fixture(path);
+    let dir = &fixture.0;
+    let clang = env::var_os("CLANG").unwrap_or_else(|| "clang".into());
+    fs::write(dir.join("arrays.c"), include_str!("nested_vla.c")).unwrap();
+    fs::write(
+        dir.join("driver.c"),
+        r#"
+#include <stdio.h>
+int arrays(int,int);
+int main(void) {
+    for(int n=1;n<=24;n++)
+        for(int x=0;x<8;x++) printf("%d\n",arrays(n,x));
+}
+"#,
+    )
+    .unwrap();
+    for level in ["-O0", "-O1", "-O2", "-O3", "-Os", "-Oz"] {
+        checked(Command::new(&clang).current_dir(dir).args([
+            level,
+            "-S",
+            "-emit-llvm",
+            "arrays.c",
+            "-o",
+            "arrays.ll",
+        ]));
+        let ir = fs::read_to_string(dir.join("arrays.ll")).unwrap();
+        if level == "-O0" {
+            assert!(ir.contains("@llvm.stacksave") && ir.contains("@llvm.stackrestore"));
+        }
+        checked(Command::new(&clang).current_dir(dir).args([
+            "-fuse-ld=mold",
+            "arrays.ll",
+            "driver.c",
+            "-o",
+            "native",
+        ]));
+        let native = checked(&mut Command::new(dir.join("native")));
+        let mut module = parser::parse(&ir).unwrap_or_else(|e| panic!("{level}: {e}"));
+        for optimize in [false, true] {
+            if optimize {
+                opt::promote(&mut module);
+                opt::narrow_unsigned(&mut module);
+                opt::fold(&mut module);
+            }
+            let mut result = String::new();
+            for n in 1..=24 {
+                for x in 0..8 {
+                    let v = interpreter::run(&module, "arrays", &[n, x], 100000).unwrap();
+                    result.push_str(&format!("{v}\n"));
+                }
+            }
+            assert_eq!(native, result.as_bytes(), "{level}");
+            let mut rust = codegen::generate(&module).unwrap();
+            rust.push_str(
+                r#"
+fn main() {
+    for n in 1..=24 {
+        for x in 0..8 {
+            println!("{}",run("arrays",&[n,x],100000).unwrap());
+        }
+    }
+}
+"#,
+            );
+            fs::write(dir.join("consumer.rs"), rust).unwrap();
+            checked(Command::new("rustc").current_dir(dir).args([
+                "--edition=2024",
+                "-Dwarnings",
+                "-C",
+                "link-arg=-fuse-ld=mold",
+                "consumer.rs",
+                "-o",
+                "consumer",
+            ]));
+            assert_eq!(native, checked(&mut Command::new(dir.join("consumer"))));
+        }
+    }
+}

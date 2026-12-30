@@ -4,7 +4,7 @@ This inventory follows the [LLVM 19.1.7 instruction definitions](https://github.
 IDs 58 and 59 are internal pass placeholders, leaving 65 assembly opcodes.
 The table uses assembly spellings. `subset` means at least one covered form
 has an executable example. `reject` means the frontend rejects the opcode
-itself. The totals (58 and 7) measure syntax categories, not program coverage
+itself. The totals (60 and 5) measure syntax categories, not program coverage
 or proof of semantic equivalence.
 
 Run `cargo test --locked --test contract` with the selected frontend. The test
@@ -22,7 +22,7 @@ additional context to be valid standalone LLVM programs.
 | 3 | `switch` | subset | term |
 | 4 | `indirectbr` | subset | term |
 | 5 | `invoke` | subset | term |
-| 6 | `resume` | reject | term |
+| 6 | `resume` | subset | term |
 | 7 | `unreachable` | subset | term |
 | 8 | `cleanupret` | reject | term |
 | 9 | `catchret` | reject | term |
@@ -80,7 +80,7 @@ additional context to be valid standalone LLVM programs.
 | 63 | `shufflevector` | subset | other |
 | 64 | `extractvalue` | subset | other |
 | 65 | `insertvalue` | subset | other |
-| 66 | `landingpad` | reject | other |
+| 66 | `landingpad` | subset | other |
 | 67 | `freeze` | subset | other |
 
 ## Where the subset ends
@@ -148,7 +148,7 @@ python3 -B scripts/opcode_fixtures.py
 ```
 
 The script uses the literal match arms in [contract.rs](../tests/contract.rs).
-It checks both fixture sets against the inventory, assembles the 58 positive
+It checks both fixture sets against the inventory, assembles the 60 positive
 examples and builds a native Clang -O2 executable. It also emits two Rust
 programs with default and `--opt` translation, then builds both with rustc.
 Each of the three executables must print one matching name and expected
@@ -203,5 +203,9 @@ Rust translation modes. All five inventory checks passed.
 A local direct `invoke` with an unreachable exceptional suffix adds
 one covered form. The [frontend](frontend.md) accepts a normal edge
 under the closed-world contract. No guest can raise a native exception.
-Neither landing-pad execution nor resumption is supported. The inventory
-continues to count both as rejected operations.
+The [Itanium integer exception path](exceptions.md) additionally executes
+`landingpad` and `resume`. The [shared probe](../tests/throws.ll) throws
+37, runs a cleanup that stores 5, then catches the exception and returns
+42. The same IR is linked against the native C++ runtime and compared
+with the interpreter and both Rust emission modes. The five Windows
+funclet opcodes are still rejected.

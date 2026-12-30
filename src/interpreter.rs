@@ -72,9 +72,49 @@ fn eval(module: &Module, id: usize, args: &[u64], m: &mut Machine, depth: usize)
                 Realloc(d, p, n) => regs[*d] = m.heap_resize(r(p), r(n))?,
                 Free(p) => m.heap_free(r(p))?,
                 Alloca(d, n) => regs[*d] = m.alloc(*n as u64)?,
+                StackArray(d, bytes, n) => regs[*d] = m.stack_array(*bytes as u64, r(n))?,
+                StackSave(d) => regs[*d] = m.stack_save(),
+                StackRestore(token) => m.stack_restore(r(token), mark)?,
                 Load(d, w, p) => regs[*d] = m.load(r(p), *w)?,
                 Store(w, v, p) => m.store(r(p), *w, r(v))?,
                 Gep(d, p, s, w, i) => regs[*d] = gep(r(p), *s, *w, r(i))?,
+                Landing(dst) => {
+                    regs[*dst] = m.exception.take().ok_or("missing exception")?;
+                }
+                RaiseTo(object, _, target) => {
+                    m.exception = Some(r(object));
+                    prev = pc;
+                    pc = *target;
+                    continue 'blocks;
+                }
+                Raise(object) => {
+                    m.exception = Some(r(object));
+                    return Err("uncaught exception");
+                }
+                Invoke(d, target, args, normal, exceptional) => {
+                    if depth >= 63 {
+                        return Err("call depth");
+                    }
+                    let values: Vec<_> = args.iter().map(r).collect();
+                    let boundary = m.mark();
+                    prev = pc;
+                    pc = match eval(module, *target, &values, m, depth + 1) {
+                        Ok(value) => {
+                            if let Some(dst) = d {
+                                regs[*dst] = value;
+                            }
+                            *normal
+                        }
+                        Err("uncaught exception") if m.exception.is_some() => {
+                            // Restore the entire suffix, including ordinary calls
+                            // between this handler and the throwing guest frame.
+                            m.restore(boundary);
+                            *exceptional
+                        }
+                        Err(trap) => return Err(trap),
+                    };
+                    continue 'blocks;
+                }
                 // Like generated frames, check capacity before resolving a callback.
                 Call(..) | Indirect(..) if depth >= 63 => return Err("call depth"),
                 Indirect(d, ptr, targets, vs) => {

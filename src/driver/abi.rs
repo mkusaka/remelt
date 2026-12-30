@@ -24,6 +24,15 @@ fn types(s: AbiScalar) -> (&'static str, &'static str) {
     }
 }
 
+fn signature_word(out: &mut String, scalar: AbiScalar) {
+    match scalar {
+        AbiScalar::Void => out.push_str(" v"),
+        AbiScalar::RegionOffset => out.push_str(" p"),
+        AbiScalar::Float(width) => write!(out, " f{width}").unwrap(),
+        AbiScalar::Integer(width) => write!(out, " i{width}").unwrap(),
+    }
+}
+
 pub fn emit(dir: &Path, ir: &str, module: &Module, mut rust: String) -> Result<(), String> {
     let signatures = abi_signatures(ir)?;
     // Synthesized library helpers may follow the original definitions.
@@ -45,6 +54,7 @@ extern "C" {
 "#,
     );
     let mut symbols = String::new();
+    let mut inventory = String::new();
     let mut native = String::from(
         "#ifndef REMELT_NATIVE_H\n#define REMELT_NATIVE_H\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n",
     );
@@ -111,6 +121,8 @@ fn remelt_region_pointer(offset: u64) -> RegionArg {
         if sig.name != f.name || sig.args.len() + sig.pointers.len() != f.args.len() {
             return Err("C ABI signature order mismatch".into());
         }
+        write!(inventory, "{}", sig.name).unwrap();
+        signature_word(&mut inventory, sig.ret);
         let mut params = String::from("fuel:u64");
         let mut c_params = String::from("uint64_t fuel");
         let mut bits = String::new();
@@ -124,6 +136,7 @@ fn remelt_region_pointer(offset: u64) -> RegionArg {
         let mut pointers = sig.pointers.iter().copied().peekable();
         for j in 0..f.args.len() {
             if pointers.next_if_eq(&j).is_some() {
+                inventory.push_str(" p");
                 if region {
                     write!(params, ",offset{j}:u64").unwrap();
                     write!(c_params, ", uint64_t offset{j}").unwrap();
@@ -135,6 +148,7 @@ fn remelt_region_pointer(offset: u64) -> RegionArg {
                 continue;
             }
             let ty = scalars.next().ok_or("C ABI argument order mismatch")?;
+            signature_word(&mut inventory, ty);
             let (r, c) = types(ty);
             write!(values, ",a{j}").unwrap();
             write!(params, ",a{j}:{r}").unwrap();
@@ -150,6 +164,7 @@ fn remelt_region_pointer(offset: u64) -> RegionArg {
                 write!(bits, "a{j}{to_bits} as u64,").unwrap();
             }
         }
+        inventory.push('\n');
         let name = &sig.name;
         let mut fields = String::new();
         let mut c_fields = String::new();
@@ -279,6 +294,8 @@ pub extern "C" fn remelt_bridge_{i}_native({native_params})->{r}{{
         ("remelt_aliases.h", aliases.as_str()),
         ("exports.txt", symbols.as_str()),
         ("build.py", BUILD),
+        ("bindings.py", include_str!("bindings.py")),
+        ("signatures.txt", inventory.as_str()),
     ] {
         super::write_new(&dir.join(file), text)?;
     }

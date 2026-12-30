@@ -893,6 +893,7 @@ fn strip_comment(line: &str) -> &str {
 
 struct Use {
     reg: usize,
+    edge_to: Option<usize>,
     ty: Ty,
     block: usize,
     pos: usize,
@@ -953,6 +954,7 @@ impl Decoder<'_, '_> {
             let reg = self.reg(c)?;
             self.uses.push(Use {
                 reg,
+                edge_to: None,
                 ty,
                 block: self.block,
                 pos: self.pos,
@@ -1299,7 +1301,7 @@ impl Decoder<'_, '_> {
         {
             return self.atomic_inst(op, c, dst);
         }
-        if c.0.trim_start().starts_with('<') {
+        if op != "select" && c.0.trim_start().starts_with('<') {
             return self.vector_inst(op, c, dst);
         }
         if matches!(op, "insertvalue" | "extractvalue") || (op == "call" && c.peek() == Some("{")) {
@@ -1308,6 +1310,28 @@ impl Decoder<'_, '_> {
         let ins = match op {
             "va_arg" => self.va_arg(&mut c, dst)?,
             "unreachable" => Inst::Unreachable,
+            "\x01landing" => {
+                let selector = int_literal(c.next()?, 32)?;
+                let object = self.temp_reg()?;
+                let record = self.define(dst, Ty::Void)?;
+                self.records.insert(
+                    record,
+                    aggregate::Record {
+                        types: vec![Ty::Ptr, Ty::Int(32)],
+                        fields: vec![Some(Val::Reg(object)), Some(Val::Imm(selector))],
+                    },
+                );
+                Inst::Landing(object)
+            }
+            "\x01resume" if dst.is_none() => {
+                let fields = self.record_operand(&mut c, &[Ty::Ptr, Ty::Int(32)])?;
+                if fields[1].is_none() {
+                    return Err("missing exception selector".into());
+                }
+                Inst::Raise(fields[0].ok_or("missing exception object")?)
+            }
+            "\x01raise" if dst.is_none() => Inst::Raise(self.pointer(&mut c)?),
+            "\x01invoke" => return self.invoke(line),
             "freeze" => {
                 let ty = c.ty()?;
                 // LLVM permits any fixed value here. Zero is valid for the
@@ -1428,6 +1452,9 @@ impl Decoder<'_, '_> {
                 ) {
                     return Err("unknown comparison".into());
                 }
+                if c.0.trim_start().starts_with('<') {
+                    return self.vector_compare(pred, c, dst);
+                }
                 let (t, x) = self.typed(&mut c)?;
                 c.expect(",")?;
                 let y = self.value(&mut c, t)?;
@@ -1464,6 +1491,9 @@ impl Decoder<'_, '_> {
                 Inst::Cast(self.define(dst, to)?, op.into(), a, x, b)
             }
             "select" => {
+                if c.0.trim_start().starts_with('<') {
+                    return self.vector_select(c, dst, None);
+                }
                 c.expect("i1")?;
                 let cond = if c.take("undef") {
                     Val::Imm(0)
@@ -1471,6 +1501,9 @@ impl Decoder<'_, '_> {
                     self.value(&mut c, Ty::Int(1))?
                 };
                 c.expect(",")?;
+                if c.0.trim_start().starts_with('<') {
+                    return self.vector_select(c, dst, Some(cond));
+                }
                 let t = c.ty()?;
                 let x = self.merge_operand(&mut c, t)?;
                 c.expect(",")?;
@@ -1493,6 +1526,7 @@ impl Decoder<'_, '_> {
                         let u = self.uses.last_mut().ok_or("missing phi use")?;
                         u.block = pred;
                         u.pos = usize::MAX;
+                        u.edge_to = Some(self.block);
                     }
                     c.expect("]")?;
                     pairs.push((pred, v));
@@ -1504,8 +1538,19 @@ impl Decoder<'_, '_> {
             }
             "alloca" => {
                 let bytes = c.resolve_storage(self.layout, self.types)?.size;
-                c.memory_suffix()?;
-                Inst::Alloca(self.define(dst, Ty::Ptr)?, bytes)
+                let mut count = c;
+                if count.take(",") && count.peek() != Some("align") {
+                    let (kind, n) = self.typed(&mut count)?;
+                    if !matches!(kind, Ty::Int(1..=64)) {
+                        return Err("expected integer alloca count".into());
+                    }
+                    c = count;
+                    c.memory_suffix()?;
+                    Inst::StackArray(self.define(dst, Ty::Ptr)?, bytes, n)
+                } else {
+                    c.memory_suffix()?;
+                    Inst::Alloca(self.define(dst, Ty::Ptr)?, bytes)
+                }
             }
             "load" => {
                 let t = c.ty()?;
@@ -1626,6 +1671,36 @@ impl Decoder<'_, '_> {
                     return Ok(Inst::Indirect(dst, callee, targets, args));
                 }
                 let name = c.name('@')?;
+                if matches!(
+                    name,
+                    "llvm.stacksave"
+                        | "llvm.stacksave.p0"
+                        | "llvm.stackrestore"
+                        | "llvm.stackrestore.p0"
+                ) {
+                    if fast || self.signatures.contains_key(name) {
+                        return Err("invalid stack intrinsic".into());
+                    }
+                    c.expect("(")?;
+                    let instruction = if name.starts_with("llvm.stacksave") && ret == Ty::Ptr {
+                        Inst::StackSave(self.define(dst, Ty::Ptr)?)
+                    } else if name.starts_with("llvm.stackrestore")
+                        && ret == Ty::Void
+                        && dst.is_none()
+                    {
+                        Inst::StackRestore(self.pointer(&mut c)?)
+                    } else {
+                        return Err("invalid stack intrinsic signature".into());
+                    };
+                    c.expect(")")?;
+                    if c.peek().is_some_and(|arg| arg.starts_with('#')) {
+                        c.next()?[1..]
+                            .parse::<u32>()
+                            .map_err(|_| "invalid attribute group")?;
+                    }
+                    c.end()?;
+                    return Ok(instruction);
+                }
                 if matches!(
                     name,
                     "llvm.va_start"
@@ -2037,7 +2112,11 @@ impl Decoder<'_, '_> {
                         edges[i].extend([a, b]);
                         true
                     }
-                    Inst::Ret(_) | Inst::Unreachable => true,
+                    Inst::Invoke(_, _, _, normal, handler) | Inst::RaiseTo(_, normal, handler) => {
+                        edges[i].extend([normal, handler]);
+                        true
+                    }
+                    Inst::Raise(_) | Inst::Ret(_) | Inst::Unreachable => true,
                     _ => false,
                 };
                 if term != (pos + 1 == lines.len()) {
@@ -2076,6 +2155,13 @@ impl Decoder<'_, '_> {
             }
         }
         self.resolve_vector_phis(&mut blocks)?;
+        if blocks
+            .iter()
+            .flatten()
+            .any(|i| matches!(i, Inst::Invoke(..) | Inst::RaiseTo(..) | Inst::Landing(..)))
+        {
+            self.validate_handlers(&blocks, &mut edges, &mut preds)?;
+        }
         let dom = crate::dominance::Dominance::compute(&edges, &preds)
             .ok_or("back edge to entry or unreachable block")?;
         if let Some((reg, bytes)) = self.va_frame {
@@ -2117,13 +2203,26 @@ impl Decoder<'_, '_> {
 
 include!("cleanup.rs");
 include!("callbr.rs");
+include!("exceptions.rs");
 
 /// Parse and validate scalar Clang assembly. Reject unsupported constructs before emission.
 pub fn parse(input: &str) -> Parsed<Module> {
     if input.len() > 8 * 1024 * 1024 {
         return Err("module too large".into());
     }
-    let normalized = normal_edges(input)?;
+    if input.contains('\x01') {
+        return Err("reserved internal opcode".into());
+    }
+    let normalized = if input.lines().any(|line| {
+        let s = strip_comment(line).trim();
+        (s.starts_with("define ") && s.ends_with("personality ptr @__gxx_personality_v0 {"))
+            || s.starts_with("declare void @__cxa_throw(")
+            || s.contains("call void @__cxa_throw(") && !s.contains('"')
+    }) {
+        std::borrow::Cow::Owned(exception_edges(input)?)
+    } else {
+        normal_edges(input)?
+    };
     let input = normalized.as_ref();
     let mut bodies = Vec::new();
     let mut current = None;

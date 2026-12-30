@@ -1,0 +1,222 @@
+#![forbid(unsafe_code)]
+
+use remelt::{codegen, interpreter, opt, parser};
+
+fn fixture() -> String {
+    include_str!("throws.ll").replace(
+        "; INSERT_BODY",
+        "invoke void @throw_int() to label %ok unwind label %clean
+ok:
+  ret void
+clean:
+  %ex = landingpad { ptr, i32 } cleanup
+  store i8 5, ptr @seen
+  resume { ptr, i32 } %ex",
+    )
+}
+
+#[test]
+fn only_exceptions_reach_the_handler() {
+    let ir = fixture();
+    let module = parser::parse(&ir).unwrap();
+    for name in ["throw_int", "relay"] {
+        assert_eq!(
+            interpreter::run(&module, name, &[], 500),
+            Err("uncaught exception".into())
+        );
+    }
+    let mut found = false;
+    for fuel in 0..500 {
+        match interpreter::run(&module, "probe_resume", &[], fuel) {
+            Err(err) => assert_eq!(err, "out of fuel"),
+            Ok(value) => {
+                assert_eq!(value, 42);
+                found = true;
+                break;
+            }
+        }
+    }
+    assert!(found);
+    let trapped = ir.replace(
+        "  store i32 37, ptr %object",
+        "  %trap = udiv i32 1, 0\n  store i32 37, ptr %object",
+    );
+    let module = parser::parse(&trapped).unwrap();
+    assert_eq!(
+        interpreter::run(&module, "probe_resume", &[], 500),
+        Err("division by zero".into())
+    );
+}
+
+#[test]
+fn invalid_handlers_are_rejected() {
+    let ir = fixture();
+    for (from, to) in [
+        ("catch ptr null", "catch ptr @_ZTId"),
+        ("catch ptr null", "filter [0 x ptr] zeroinitializer"),
+        ("ptr @_ZTIi, ptr null", "ptr @_ZTIi, ptr @relay"),
+        ("ptr @_ZTIi, ptr null", "ptr @_ZTIl, ptr null"),
+        ("to label %ok", "to label %clean"),
+        ("unwind label %clean", "unwind label %ok"),
+        ("ret void", "br label %clean"),
+        ("resume { ptr, i32 } %ex", "resume { ptr, i32 } %other"),
+        (
+            "@__cxa_allocate_exception(i64 4)",
+            "@__cxa_allocate_exception(i64 8)",
+        ),
+        (
+            "call void @__cxa_end_catch()",
+            "call void @__cxa_begin_catch()",
+        ),
+    ] {
+        let bad = ir.replace(from, to);
+        assert_ne!(bad, ir);
+        assert!(parser::parse(&bad).is_err(), "{to}");
+    }
+    let bad_use = ir
+        .replace("define void @throw_int()", "define i8 @throw_int()")
+        .replace(
+            "invoke void @throw_int()",
+            "%result = invoke i8 @throw_int()",
+        )
+        .replace("store i8 5, ptr @seen", "store i8 %result, ptr @seen");
+    assert!(parser::parse(&bad_use).unwrap_err().contains("dominate"));
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn unchanged_cpp_unwinds_through_a_cleanup() {
+    use std::{env, fs, path::PathBuf, process::Command};
+    struct Temp(PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let path = env::temp_dir().join(format!("remelt-throws-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let dir = Temp(path);
+    let run = |name: &str, args: &[&str]| {
+        let out = Command::new(name)
+            .args(args)
+            .current_dir(&dir.0)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    };
+    fs::write(
+        dir.0.join("throw.cc"),
+        r#"
+extern "C" __attribute__((noinline)) int leaf(int x) {
+    if (x < 0) throw x;
+    return x + 2;
+}
+extern "C" __attribute__((noinline)) int bridge(int x) {
+    return leaf(x) + 3;
+}
+struct Cleanup {
+    int *a;
+    ~Cleanup() { *a += 11; }
+};
+extern "C" __attribute__((noinline)) int middle(int x, int *a) {
+    Cleanup c{a};
+    return bridge(x) + 1;
+}
+extern "C" int local(int x) {
+    try { if (x < 0) throw x; return x + 8; }
+    catch (int v) { return v + 4; }
+}
+extern "C" int entry(int x) {
+    int a = 5;
+    try { return middle(x, &a); } catch (int v) { return a + v; }
+}
+extern "C" int any(int x) {
+    int a = 5;
+    try { return middle(x, &a); } catch (...) { return a + 10; }
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("driver.cc"),
+        r#"
+#include <stdio.h>
+extern "C" int entry(int);
+extern "C" int local(int);
+extern "C" int any(int);
+int main() {
+    for (int x=-128;x<128;x++) printf("%d %d %d\n",entry(x),any(x),local(x));
+}
+"#,
+    )
+    .unwrap();
+    for level in ["-O0", "-O1", "-O2", "-O3", "-Os", "-Oz"] {
+        run(
+            "clang++",
+            &[level, "-S", "-emit-llvm", "throw.cc", "-o", "throw.ll"],
+        );
+        run(
+            "clang++",
+            &["throw.ll", "driver.cc", "-fuse-ld=mold", "-o", "native"],
+        );
+        let native = run("./native", &[]);
+        let ir = fs::read_to_string(dir.0.join("throw.ll")).unwrap();
+        assert!(ir.contains("landingpad") && ir.contains("resume "));
+        let mut module = parser::parse(&ir).unwrap_or_else(|e| panic!("{level}: {e}"));
+        for optimized in [false, true] {
+            if optimized {
+                opt::promote(&mut module);
+                opt::narrow_unsigned(&mut module);
+                opt::fold(&mut module);
+            }
+            let mut expected = String::new();
+            for x in -128i32..128 {
+                let call =
+                    |name| interpreter::run(&module, name, &[x as u64], 2000).unwrap() as i32;
+                use std::fmt::Write;
+                writeln!(
+                    expected,
+                    "{} {} {}",
+                    call("entry"),
+                    call("any"),
+                    call("local")
+                )
+                .unwrap();
+            }
+            assert_eq!(native, expected.as_bytes(), "{level} interpreter");
+            let mut code = codegen::generate(&module).unwrap();
+            code.push_str(
+                r#"
+fn main() {
+    let mut persistent=Instance::new();
+    for x in -128i32..128 {
+        let mut call=|name|persistent.run(name,&[x as u64],2000).unwrap() as i32;
+        println!("{} {} {}",call("entry"),call("any"),call("local"));
+    }
+    assert_eq!(run("leaf",&[u64::MAX],2000),Err("uncaught exception".into()));
+    assert_eq!(run("entry",&[u64::MAX],1),Err("out of fuel".into()));
+}
+"#,
+            );
+            fs::write(dir.0.join("translated.rs"), code).unwrap();
+            run(
+                "rustc",
+                &[
+                    "--edition=2024",
+                    "-Dwarnings",
+                    "-C",
+                    "link-arg=-fuse-ld=mold",
+                    "translated.rs",
+                    "-o",
+                    "translated",
+                ],
+            );
+            assert_eq!(run("./translated", &[]), native, "{level} generated");
+        }
+    }
+}

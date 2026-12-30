@@ -8,6 +8,7 @@ pub(crate) type Trap<T> = Result<T, &'static str>;
 
 pub(crate) struct Machine {
     installed: bool,
+    pub(crate) exception: Option<u64>,
     fuel: u64,
     next_id: u32,
     // Shared dense storage lets copy borrow disjoint regions without scratch
@@ -28,6 +29,7 @@ impl Machine {
     pub(crate) fn new(fuel: u64) -> Self {
         Self {
             installed: false,
+            exception: None,
             fuel,
             next_id: 0,
             storage: Vec::new(),
@@ -256,6 +258,39 @@ impl Machine {
 impl Machine {
     pub(crate) fn mark(&self) -> usize {
         self.stack.len()
+    }
+
+    pub(crate) fn stack_array(&mut self, bytes: u64, count: u64) -> Trap<u64> {
+        let size = bytes.checked_mul(count).ok_or("allocation overflow")?;
+        self.check_allocation(usize::try_from(size).map_err(|_| "allocation size")?)?;
+        self.new_id()?;
+        self.charge(size)?;
+        self.alloc(size)
+    }
+
+    // Pin the boundary to its allocation ID. Recycling a storage slot
+    // cannot resurrect an older checkpoint at the same depth. The 31-bit
+    // ID and 17-bit depth (0 through 65536) leave a disjoint high tag.
+    fn checkpoint(id: u32, depth: usize) -> u64 {
+        0x9000_0000_0000_0000 + (u64::from(id) << 17) + depth as u64
+    }
+
+    pub(crate) fn stack_save(&self) -> u64 {
+        let id = self.stack.last().map_or(0, |item| item.0);
+        Self::checkpoint(id, self.mark())
+    }
+
+    pub(crate) fn stack_restore(&mut self, token: u64, floor: usize) -> Trap<()> {
+        let depth = (token & 0x1ffff) as usize;
+        if depth < floor || depth > self.mark() {
+            return Err("invalid stack checkpoint");
+        }
+        let id = self.stack[..depth].last().map_or(0, |item| item.0);
+        if token != Self::checkpoint(id, depth) {
+            return Err("invalid stack checkpoint");
+        }
+        self.restore(depth);
+        Ok(())
     }
 
     pub(crate) fn load(&mut self, ptr: u64, width: u32) -> Trap<u64> {
@@ -580,4 +615,60 @@ fn allocation_ids_stop_before_globals() {
     assert_eq!(m.load(p, 8), Ok(0));
     m.heap_free(p).unwrap();
     assert_eq!(m.heap_alloc(1, true), Err("allocation id limit"));
+}
+
+#[cfg(test)]
+#[test]
+fn checkpoint_lifetime_and_frame_floor() {
+    let mut m = Machine::new(64);
+    let initial = m.stack_save();
+    assert_eq!(initial, 0x9000_0000_0000_0000);
+    assert!(m.stack_restore(initial + 1, 0).is_err());
+    let a = m.stack_array(4, 3).unwrap();
+    assert_eq!(a, 1 << 32);
+    assert_eq!((m.live, m.fuel), (12, 52));
+    let saved = m.stack_save();
+    assert_eq!(saved, initial + 131073);
+    assert!(m.stack_restore(saved ^ 0x1000_0000_0000_0000, 0).is_err());
+    assert!(m.stack_restore(initial, 1).is_err());
+    assert!(m.stack_restore(saved, 1).is_ok());
+    let heap = m.heap_alloc(3, true).unwrap();
+    let b = m.stack_array(1, 5).unwrap();
+    m.store(a, 8, 43).unwrap();
+    let stale = m.stack_save();
+    m.stack_restore(saved, 1).unwrap();
+    assert_eq!(m.live, 15);
+    assert_eq!(m.load(a, 8), Ok(43));
+    assert!(m.access(b, 1).is_err());
+    assert_eq!(m.load(heap, 8), Ok(0));
+    let replacement = m.stack_array(1, 5).unwrap();
+    assert_ne!(b, replacement);
+    assert!(m.stack_restore(stale, 1).is_err());
+    assert!(m.stack_restore(0, 0).is_err());
+    m.stack_restore(initial, 0).unwrap();
+    assert_eq!(m.live, 3);
+    assert_eq!(m.load(heap, 8), Ok(0));
+    assert_eq!(
+        Machine::checkpoint(0x7fff_ffff, 65536),
+        0x9000_ffff_ffff_0000
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn stack_array_checks_before_committing() {
+    let mut m = Machine::new(8);
+    assert_eq!(m.stack_array(2, u64::MAX), Err("allocation overflow"));
+    assert_eq!(m.stack_array(4, 3), Err("out of fuel"));
+    assert_eq!(m.stack_array(1, 16_777_217), Err("memory limit"));
+    assert_eq!((m.mark(), m.live, m.fuel, m.next_id), (0, 0, 8, 0));
+    let ptr = m.stack_array(2, 4).unwrap();
+    assert!(m.access(ptr, 8).is_ok());
+    assert!(m.access(ptr, 9).is_err());
+    assert_eq!(m.fuel, 0);
+    assert!(m.stack_array(0, u64::MAX).is_ok());
+    let mut exhausted = Machine::new(1);
+    exhausted.next_id = GLOBAL_BASE - 1;
+    assert_eq!(exhausted.stack_array(1, 1), Err("allocation id limit"));
+    assert_eq!(exhausted.fuel, 1);
 }
