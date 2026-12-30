@@ -189,7 +189,7 @@ covers moved slots, retired IDs and prefix preservation.
 [The import check](../proofs/buffer_import.py) compares the source of
 `with_buffer`, the general allocator and the leaf machine against the
 modeled control flow. It extracts the argument, live-byte, object-count
-and ID limits. Z3 checks six obligations.
+and ID limits. Z3 checks seven obligations.
 
 * For a fresh machine, excess arguments fail first. Insufficient fuel
   fails before the memory check. Otherwise the input charge consumes
@@ -213,6 +213,13 @@ and ID limits. Z3 checks six obligations.
   permits a missing byte to become initialized in the model.
   Same-allocation moves use the existing slice model.
 
+* For a complete tracked source of 9 through 256 bytes, valid bounds
+  and equal lengths force a zero source offset and include every cell.
+  Given the standard ordered `Option` collection contract, a successful
+  conversion preserves the source at an arbitrary index. Relaxing the
+  length or initialization guard, or changing the byte encoding, produces
+  a counterexample.
+
 * When a successful destination lookup and a source pointer carry the
   same allocation ID, the source range check can reuse the destination
   slot. The model checks ID equality, source bounds and accepted end
@@ -226,7 +233,7 @@ and ID limits. Z3 checks six obligations.
   Reading the evolving destination in either order and omitting the
   final store each produce a counterexample.
 
-Seventeen negative controls change snapshot handling, admission boundaries, error precedence,
+Twenty negative controls change snapshot handling, admission boundaries, error precedence,
 ID matching, source overflow detection, end-point inclusion,
 byte selection or initialization. The check models lengths representable
 as u64 and assumes a host slice length fits usize, successful host
@@ -242,7 +249,11 @@ copies from read-only globals and copies from another dense allocation.
 Any request for mutable optional cells converts the destination once by
 mapping every existing byte to `Some`. A tracked source preserves a
 dense destination when the copied range is fully initialized and has
-length 1, 2, 4 or 8. Other nonempty tracked transfers require conversion.
+length 1, 2, 4 or 8. A complete, initialized tracked source of 9 through
+256 bytes also keeps a dense destination by converting the source once.
+This preserves both allocation IDs and keeps the allocations independent.
+A later heap resize restores optional cells before adding an uninitialized
+tail. Other nonempty tracked transfers require destination conversion.
 The conversion preserves the guest allocation ID, byte count and fuel.
 It can temporarily hold both vectors, and a small tracked write may incur
 a full allocation conversion. The guest memory limit counts guest bytes.

@@ -157,3 +157,71 @@ fn short_initialized_copies_preserve_dense_globals() {
         }
     }
 }
+
+#[test]
+fn complete_initialized_transfers_keep_the_source_and_destination_independent() {
+    let base = 0xc000_0000_0000_0000;
+    for n in [8, 9, 64, 255, 256, 257] {
+        for hole in [None, Some(0), Some(n / 2), Some(n - 1)] {
+            let mut m = Machine::new(259 + n);
+            m.install_writable(0, &[0x55; 259]).unwrap();
+            let p = m.alloc(n).unwrap();
+            for i in 0..n {
+                if hole != Some(i) {
+                    m.store(p + i, 8, i ^ 0xce).unwrap();
+                }
+            }
+            m.copy(base + 1, p, n, false).unwrap();
+            assert_eq!(m.charge(1), Err("out of fuel"));
+            let packed = hole.is_none() && (9..=256).contains(&n);
+            assert_eq!(m.dense_buffer(p, n as usize).unwrap().is_some(), packed);
+            assert_eq!(m.load(base, 8), Ok(0x55));
+            assert_eq!(m.load(base + 1 + n, 8), Ok(0x55));
+            for i in 0..n {
+                let expected = if hole == Some(i) {
+                    Err("uninitialized byte")
+                } else {
+                    Ok((i ^ 0xce) & 255)
+                };
+                assert_eq!(m.load(base + i + 1, 8), expected);
+                assert_eq!(m.load(p + i, 8), expected);
+            }
+            m.store(p, 8, 11).unwrap();
+            m.store(base + 1, 8, 12).unwrap();
+            assert_eq!(m.load(p, 8), Ok(11));
+            m.restore(0);
+            assert!(m.load(p, 8).is_err());
+            assert_eq!(m.load(base + 1, 8), Ok(12));
+        }
+    }
+}
+
+#[test]
+fn promoted_heap_prefix_survives_resize_with_fresh_tail() {
+    let mut m = Machine::new(1000);
+    let p = m.heap_alloc(64, true).unwrap();
+    m.store(p + 63, 8, 42).unwrap();
+    let dst = m.alloc_buffer(&[1; 64]).unwrap();
+    m.copy(dst, p, 64, true).unwrap();
+    assert!(m.dense_buffer(p, 64).unwrap().is_some());
+    let q = m.heap_resize(p, 65).unwrap();
+    assert!(m.load(p, 8).is_err());
+    assert_eq!(m.load(q + 63, 8), Ok(42));
+    assert_eq!(m.load(q + 64, 8), Err("uninitialized byte"));
+    m.heap_free(q).unwrap();
+    assert_eq!(m.load(dst + 63, 8), Ok(42));
+}
+
+#[test]
+fn initialized_subrange_does_not_promote_the_source() {
+    for offset in [0, 1] {
+        let mut m = Machine::new(100);
+        let p = m.alloc(10).unwrap();
+        m.fill(p, 0xa5, 10).unwrap();
+        let q = m.alloc_buffer(&[0; 9]).unwrap();
+        m.copy(q, p + offset, 9, false).unwrap();
+        assert_eq!(m.dense_buffer(p, 10), Ok(None));
+        assert_eq!(m.load(q, 8), Ok(0xa5));
+        assert_eq!(m.load(q + 8, 8), Ok(0xa5));
+    }
+}

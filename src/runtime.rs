@@ -389,11 +389,21 @@ impl Machine {
         } else {
             let (to, from) = if d < s {
                 let (left, right) = self.storage.split_at_mut(s);
-                (&mut left[d], &right[0])
+                (&mut left[d], &mut right[0])
             } else {
                 let (left, right) = self.storage.split_at_mut(d);
-                (&mut right[0], &left[s])
+                (&mut right[0], &mut left[s])
             };
+            // A complete, initialized stack or heap object can keep both
+            // allocations dense. Bound the temporary by the copied length.
+            if (9..=256).contains(&n)
+                && matches!(to.bytes, Cells::Dense(_))
+                && let Cells::Tracked(cells) = &from.bytes
+                && n == cells.len()
+                && let Some(bytes) = cells.iter().copied().collect::<Option<Vec<_>>>()
+            {
+                from.bytes = Cells::Dense(bytes);
+            }
             match &from.bytes {
                 Cells::Dense(b) => to.bytes.write(dst, &b[source]),
                 Cells::Tracked(b) => {

@@ -2,7 +2,10 @@
 
 A writable global starts with every byte initialized. Dense storage uses
 one byte per element. A copy from a tracked allocation keeps that storage
-only when its source window contains 1, 2, 4 or 8 initialized cells.
+when its source window contains 1, 2, 4 or 8 initialized cells. A complete
+transfer from a fully initialized tracked allocation of 9 through 256
+bytes converts the source to a separate dense vector once. This bounds
+the size of the temporary and lets later transfers copy bytes directly.
 Other nonempty tracked transfers expand the entire destination into optional
 cells on first use. The conversion may temporarily hold both vectors.
 See [memory checks](proof-memory.md) for the representation assumptions.
@@ -23,7 +26,7 @@ python3 scripts/bench-writable.py 2de45425f49afa3e02de9b76b7c5c0a7a8b520a8
 The recorded run used x86-64 Linux, official rustc 1.100.1, edition 2024,
 `-O` and mold 2.37.1. Both runtimes were compiled into one executable.
 The baseline runtime Git blob was `6ca501fdbdfda86a54ccf7e4f4442b4b84062e0f`
-and the candidate was `def41e1e5f3a63385380364f179c8d28440696bd`.
+and the first candidate was `def41e1e5f3a63385380364f179c8d28440696bd`.
 Use the same compiler for both sides when replaying with Ohm.
 
 Each iteration creates a machine, installs one writable global and checks
@@ -61,3 +64,32 @@ two rows also shows a reversal between paired and unpaired estimates.
 Variation on this shared runner limits the precision of these numbers.
 The measurements isolate runtime operations and do not establish an
 end-to-end speedup, sustained throughput or native C parity.
+
+## Complete source conversion
+
+The earlier regression motivated two experiments. Decoding all 64 cells
+on every transfer made the repeated case more expensive. In two ten-pair
+trials the median paired ratios against the original baseline were 2.36
+and 2.78. Converting the whole initialized source once avoids repeating
+that work. A partial transfer or a missing byte keeps the fallback.
+
+The following sixteen-pair run uses the original baseline and the same
+script with candidate runtime blob `0662dfcbd53ad4a23b0773c43c9ac33e80e8fce6`.
+
+| Global bytes | Copy bytes | Copies | Iterations | Baseline ns | Candidate ns | Paired ratio |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 | 0 | 0 | 200000 | 218.097 | 137.282 | 0.672 |
+| 65536 | 0 | 0 | 6000 | 5705.917 | 2693.083 | 0.479 |
+| 64 | 8 | 1 | 100000 | 581.415 | 445.925 | 1.010 |
+| 65536 | 8 | 1 | 6000 | 17144.917 | 2858.250 | 0.400 |
+| 64 | 8 | 1000 | 1500 | 48060.000 | 47446.000 | 0.849 |
+| 65536 | 8 | 1000 | 1500 | 59926.333 | 46570.000 | 0.908 |
+| 65536 | 64 | 1 | 3000 | 9222.167 | 4537.000 | 0.472 |
+| 65536 | 64 | 1000 | 1000 | 52394.500 | 45658.000 | 0.763 |
+
+In this run both 64-byte cases improved relative to the original baseline.
+The 64-byte global with one eight-byte copy had a 1% higher paired cost.
+Every copy uses an entire initialized source. Repeated transfers reuse
+the same source and destination within one iteration. The tests do not
+measure the fallback cost, allocation on every transfer, subsequent
+resizing or a workload with sparse writes.

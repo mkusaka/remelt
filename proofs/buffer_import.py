@@ -250,6 +250,50 @@ def copy_checks(runtime):
                 "(tracked j)) before))", "(ite (= (tracked j) 0) 1 (tracked j))) before))", 1)]
 
 
+def promotion(runtime):
+    """Check source coordinates and optional cells on a complete transfer."""
+    fragment = """let (to, from) = if d < s {
+        let (left, right) = self.storage.split_at_mut(s);
+        (&mut left[d], &mut right[0])
+    } else {
+        let (left, right) = self.storage.split_at_mut(d);
+        (&mut right[0], &mut left[s])
+    };
+    if (9..=256).contains(&n)
+        && matches!(to.bytes, Cells::Dense(_))
+        && let Cells::Tracked(cells) = &from.bytes
+        && n == cells.len()
+        && let Some(bytes) = cells.iter().copied().collect::<Option<Vec<_>>>()
+    {
+        from.bytes = Cells::Dense(bytes);
+    }
+    match &from.bytes {"""
+    if compact(re.sub(r"//.*", "", runtime)).count(compact(fragment)) != 1:
+        raise ValueError("review the tracked source promotion")
+
+    # A successful Option collection requires an initialized cell at each
+    # index and preserves iteration order. Use the same optional encoding
+    # as copy_checks, which models the subsequent disjoint transfer.
+    check = """(set-logic QF_LIA)
+(declare-const n Int)
+(declare-const size Int)
+(declare-const start Int)
+(declare-const i Int)
+(declare-const cell Int)
+(declare-const complete Bool)
+(assert (and (<= 9 n 256) (<= 0 start) (<= (+ start n) size)
+             (<= 0 i) (< i size) (<= 0 cell 256)))
+(assert (=> complete (> cell 0)))
+(define-fun promote () Bool (and (= n size) complete))
+(define-fun raw () Int (ite (= cell 0) 0 (- cell 1)))
+(assert (and promote (or (distinct start 0) (>= i n)
+                         (distinct (+ raw 1) cell))))
+"""
+    return [check, check.replace("(= n size)", "(<= n size)"),
+            check.replace("(= n size) complete", "(= n size) true"),
+            check.replace("(- cell 1)", "cell")]
+
+
 def same_slot(runtime):
     """The destination was located in a live allocation of at most 16 MiB.
     Prove the reused ID and source range on both 32- and 64-bit hosts.
@@ -340,10 +384,10 @@ if __name__ == "__main__":
     sources = [Path(f"src/{name}.rs").read_text() for name in ("runtime", "leaf", "buffer")]
     tests = queries(*extract(*sources))
     tests += copy_checks(sources[0]) + same_slot(sources[0])
-    tests += snapshot(sources[0])
+    tests += snapshot(sources[0]) + promotion(sources[0])
     script = "".join(q + "\n(check-sat)\n(reset)\n" for q in tests)
     results = subprocess.check_output([sys.argv[1], "-in"], input=script, text=True, timeout=120)
     expected = ["unsat"] * 3 + ["sat"] * 8 + ["unsat", "sat", "sat", "sat"]
-    if results.split() != expected + ["unsat", "sat", "sat", "sat"] * 2:
+    if results.split() != expected + ["unsat", "sat", "sat", "sat"] * 3:
         raise ValueError(f"review buffer import obligations: {results}")
-    print("Buffer admission, allocation, initialization and copying verified with seventeen negative controls")
+    print("Buffer admission, allocation, initialization and copying verified with twenty negative controls")
