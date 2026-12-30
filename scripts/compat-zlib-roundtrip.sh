@@ -5,6 +5,8 @@ cd "$(dirname "$0")/.."
 : "${CLANG:=clang}"
 : "${LLVM_LINK:=llvm-link}"
 case ${1:-} in --interpret|--whole|--opt) ;; *) echo 'Use --interpret, --whole or --opt' >&2; exit 2;; esac
+: "${ZLIB_OPT:=2}"
+case $ZLIB_OPT in 0|1|2|3|s|z) ;; *) echo 'Invalid ZLIB_OPT' >&2; exit 2;; esac
 source scripts/zlib-source.sh
 cargo build --offline --locked --quiet --bin remelt --lib
 remelt=$(realpath "${CARGO_TARGET_DIR:-target}/debug/remelt")
@@ -16,7 +18,7 @@ extract_zlib_source
 cd zlib-1.3.1
 units=(compress uncompr deflate trees inflate inftrees inffast adler32 crc32 zutil)
 for src in "${units[@]}"; do
-    "$CLANG" -O2 -emit-llvm -c "$src.c" -o "$src.bc"
+    "$CLANG" "-O$ZLIB_OPT" -emit-llvm -c "$src.c" -o "$src.bc"
 done
 "$LLVM_LINK" -S "${units[@]/%/.bc}" -o linked.ll
 "$remelt" check linked.ll
@@ -49,7 +51,7 @@ int main(void) {
     return ferror(stdout);
 }
 C
-"$CLANG" -O2 -fuse-ld=mold oracle.c "${units[@]/%/.c}" -o native
+"$CLANG" "-O$ZLIB_OPT" -fuse-ld=mold oracle.c "${units[@]/%/.c}" -o native
 ./native > answers
 args=()
 if [[ $1 == --interpret ]]; then

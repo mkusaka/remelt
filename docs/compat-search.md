@@ -63,13 +63,30 @@ dispatch on a one-byte load. The timings below predate these changes.
 explicit first word. Every load checks that
 the pointer names this allocation before validating the offset and width.
 A different high word, including a global ID, returns `invalid allocation`.
-A valid ID with an invalid range returns `out of bounds`. Each load reads
+A valid ID with an invalid range returns `out of bounds`. The default path reads
 a checked byte slice, zero-pads it, decodes little endian and masks to
-the requested width. GEPs and block fuel checks use the regular helpers
-and lowering. On success the adapter charges the output transfer even
+the requested width. This path uses the regular GEP and fuel checks.
+On success the adapter charges the output transfer even
 though the immutable slice cannot change. Traps leave caller bytes intact.
 
-[Verus](../proofs/borrowed.rs) checked three model obligations for the
+For a counted self-edge with one consecutive load, the emitter can
+check the entire span before entering the loop. The 64-bit counter must
+advance by one to a fixed exclusive limit. The GEP must use an argument
+as its base, index by this counter and step by the full load width
+(1, 2, 4 or 8 bytes). The other operations must pass the total-operation
+check in [the counted-loop emitter](../src/counted.rs). The generated
+view checks the allocation tag, slices from the possibly unaligned base,
+then takes a nonempty range of complete chunks and charges all iterations.
+It decodes each chunk in little-endian order. Peeling the final iteration
+preserves both the current PHIs and their next values at the exit. If
+the range or fuel check fails, the original per-step path determines
+the first trap, including when a GEP overflows before an invalid load.
+
+[Verus](../proofs/borrowed.rs) checked five model functions with
+eight verified obligations. The new
+`stream_range` and `stream_charge` proofs cover address and lane bounds,
+the final counter comparison, the charge product and the residual budget
+at each prefix. The remaining three cover the
 range-test equivalence, correspondence of initialized bytes and unchanged
 copy-back, and accounting of the two transfer charges. The assumptions
 include a single initialized allocation, a successful path's instruction
@@ -154,3 +171,24 @@ helpers the benchmark module produced 44,260 bytes of Rust and a
 457,316-byte archive. GNU size reported 44,133 bytes of text, compared
 with 40,143 for dynamic views alone and 38,017 for the full machine.
 The archive includes compiler metadata in addition to machine code.
+
+## Contiguous read benchmark
+
+Run `python3 scripts/bench-borrowed.py BASELINE CANDIDATE` with two
+remelt binaries, Clang, rustc and mold. The script compiles the same
+unsigned 32-bit reduction directly with Clang 19.1.7 at `-O3` and feeds
+both translators identical `-O1` scalar IR. Ohm 1.100.0-18 compiles both
+generated programs with `-O`. Each process makes 4,096 calls on 64 KiB,
+varying the length with the previous result. The generated calls use
+`buffer_0` with a 300,000-unit budget. Six rounds rotate the order.
+All three programs returned checksum 1407610891.
+
+| CPU milliseconds per process | Minimum | Median | Maximum |
+| --- | ---: | ---: | ---: |
+| Clang | 4.576 | 7.887 | 17.528 |
+| Per-step checks | 76.837 | 119.897 | 402.503 |
+| Checked chunks | 7.054 | 12.517 | 14.984 |
+
+These measurements include startup and initialization on a shared host.
+They measure one reduction shape. They do not cover vectorized input IR,
+arbitrary memory access patterns or the cost of reading a writable region.

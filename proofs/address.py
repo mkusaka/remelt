@@ -87,6 +87,36 @@ fn project_pair(ptr: u64, count: usize, stride: usize, row: i64, col: i64) -> (r
     let start = if row == 0 { ptr } else { calculate(ptr, span, row)? };
     calculate(start, stride, col)
 }
+
+// A flattened path is in evaluation order, after type and layout resolution.
+spec fn displacement(path: Seq<(usize, i64)>, n: nat) -> int
+    decreases n
+{
+    if n == 0 { 0 } else {
+        displacement(path, (n-1) as nat) + path[n-1].0 * path[n-1].1
+    }
+}
+
+spec fn valid_prefixes(ptr: u64, path: Seq<(usize, i64)>, n: nat) -> bool
+    decreases n
+{
+    n == 0 || (valid_prefixes(ptr, path, (n-1) as nat)
+        && fits((ptr as i32) as int + displacement(path, n)))
+}
+
+fn project_path(ptr: u64, path: &[(usize, i64)], n: usize) -> (r: Trap<u64>)
+    requires n <= path.len(),
+    ensures r is Ok <==> valid_prefixes(ptr, path@, n as nat),
+        r is Ok ==> r->Ok_0 >> 32 == ptr >> 32,
+        r is Ok ==> r->Ok_0 as i32 == (ptr as i32) as int + displacement(path@, n as nat),
+    decreases n
+{
+    if n == 0 { return Ok(ptr); }
+    let start = project_path(ptr, path, n-1)?;
+    let (stride, index) = path[n-1];
+    calculate(start, stride, index)
+}
+
 }
 fn main() {}
 """.replace("SPAN", span_body.strip()).replace("PACK", pack.strip()).replace("BODY", body))

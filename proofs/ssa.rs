@@ -54,6 +54,73 @@ proof fn parallel_phi(ds: Seq<int>, old: File, rhs: Rhs, r: int)
     staged_suffix(ds, old, rhs, old, r);
 }
 
+// Each PHI owns an ordered sequence of predecessor labels. A negative
+// slot models the match default, which traps before any register write.
+type Labels = spec_fn(int) -> Seq<int>;
+type Operand = spec_fn(int, int, File) -> u64;
+
+spec fn slot(keys: Seq<int>, prev: int) -> int
+    decreases keys.len()
+{
+    if keys.len() == 0 { -1 }
+    else if keys[0] == prev { 0 }
+    else {
+        let tail = slot(keys.drop_first(), prev);
+        if tail < 0 { -1 } else { 1 + tail }
+    }
+}
+
+spec fn staged_match(ds: Seq<int>, labels: Labels, prev: int, old: File,
+                     read: Operand, r: int) -> Option<u64> {
+    if exists|d: int| ds.contains(d) && slot(labels(d), prev) < 0 {
+        None
+    } else {
+        let rhs = |d: int, f: File| read(d, slot(labels(d), prev), f);
+        Some(drain(stage(ds, old, rhs), old, r))
+    }
+}
+
+spec fn tuple_match(ds: Seq<int>, keys: Seq<int>, prev: int, old: File,
+                    read: Operand, r: int) -> Option<u64> {
+    let k = slot(keys, prev);
+    if k < 0 { None }
+    else {
+        let values = Seq::new(ds.len(), |i: int| read(ds[i], k, old));
+        let writes = Seq::new(ds.len(), |i: int| (ds[i], values[i]));
+        Some(drain(writes, old, r))
+    }
+}
+
+proof fn tuple_phi(ds: Seq<int>, labels: Labels, prev: int, old: File,
+                   read: Operand, r: int)
+    requires
+        ds.len() > 0,
+        forall|d: int| ds.contains(d) ==> #[trigger] labels(d) == labels(ds[0]),
+    ensures
+        tuple_match(ds, labels(ds[0]), prev, old, read, r) ==
+            staged_match(ds, labels, prev, old, read, r),
+        tuple_match(ds, labels(ds[0]), prev, old, read, r) ==
+            if slot(labels(ds[0]), prev) < 0 { None }
+            else if ds.contains(r) { Some(read(r, slot(labels(ds[0]), prev), old)) }
+            else { Some(old(r)) },
+{
+    let k = slot(labels(ds[0]), prev);
+    assert(ds.contains(ds[0]));
+    if k >= 0 {
+        assert forall|d: int| ds.contains(d) implies slot(labels(d), prev) >= 0 by {}
+        let rhs = |d: int, f: File| read(d, slot(labels(d), prev), f);
+        let values = Seq::new(ds.len(), |i: int| read(ds[i], k, old));
+        let writes = Seq::new(ds.len(), |i: int| (ds[i], values[i]));
+        assert(writes =~= stage(ds, old, rhs)) by {
+            assert forall|i: int| 0 <= i < ds.len() implies
+                #[trigger] writes[i] == stage(ds, old, rhs)[i] by {
+                assert(ds.contains(ds[i]));
+            }
+        }
+        parallel_phi(ds, old, rhs, r);
+    }
+}
+
 // Branch chains for switch lowering. A table need only agree with the
 // listed cases. Multiple keys may point at one destination.
 spec fn chain(keys: Seq<u64>, target: spec_fn(u64) -> int, x: u64, fallback: int) -> int

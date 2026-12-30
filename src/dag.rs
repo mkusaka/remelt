@@ -240,6 +240,9 @@ pub(super) fn emit(out: &mut String, module: &Module) -> Result<Backend, String>
                 }
                 continue;
             }
+            if plan.borrowed && plan.cyclic {
+                counted::emit_stream(out, f, b)?;
+            }
             writeln!(
                 out,
                 "*fuel=fuel.checked_sub({}).ok_or(\"out of fuel\")?;",

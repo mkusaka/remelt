@@ -1,7 +1,7 @@
 # Finite traces and local rewrites
 
 Run `verus proofs/translation.rs` from the repository root. Verus
-`0.2026.12.27.fb52791` reported **10 verified, 0 errors** for
+`0.2026.12.27.fb52791` reported **11 verified, 0 errors** for
 [the model](../proofs/translation.rs), including termination checks.
 
 The premise-free `pipeline_witness` uses three different state encodings,
@@ -31,6 +31,12 @@ charge and an abstract observation chosen by the simulation.
 - `pc_group` proves a valid block index selects an existing 32-block group
   containing that index, including the partial last group. The inner match
   still needs the original function, block and continuation IDs.
+- `local_dispatch` compares calling the outer dispatcher at every charged
+  entry with reusing a helper whenever both the function and group match.
+  For any current helper, the selected body receives the same full program
+  counter and state. Applying `finite_trace` gives identical observations,
+  remaining fuel and terminal outcomes. The model assumes each helper
+  implements the same step, including any uncharged call continuations.
 
 ## Optimizer
 

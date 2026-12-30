@@ -57,9 +57,37 @@ timings, see the [musl experiment](compat.md).
 The 0.2 Ohm measurement of the same fixture produced 45,171 bytes of Rust
 and a 117,024-byte archive. Translation took 11.17 ms at 10,880 KiB peak
 RSS and compilation took 2,626.65 ms at 132,896 KiB. Concurrent proof and
-test workers were active. CI reports time as an observation because shared
-runner load varies. The guardrails are 128 KiB generated source, 512 KiB
+test workers were active. CI reports wall time separately because shared
+runner load varies. The median process CPU budgets over three cold
+processes are 100 ms for Remelt and 12,000 ms for rustc. These are
+coarse regression limits. A Linux Ohm development run at the time of
+introduction used 3.78 and 2,816.35 ms of CPU respectively, versus
+8.75 and 6,570.52 ms of elapsed time. The guardrails are 128 KiB generated source, 512 KiB
 archive, 128 MiB translator RSS and 768 MiB compiler RSS. These engineering
 limits allow toolchain variance while detecting a return to the larger
 dispatcher archive. They apply only to the 32-function fixture. The runner
 writes numeric results to its job summary.
+
+## Split dispatch
+
+For groups of up to 16 PHIs with matching predecessor order, the emitter
+selects the incoming tuple once. On the 77-function zlib module at -O2
+with zeroed malloc and Remelt optimization, this removed 1,414 queue
+insertions and reduced Rust source from 1,087,689 to 978,604 bytes.
+This is source size before the separate dispatch change below.
+
+Split functions now continue locally while the next program counter
+selects the same helper. To isolate this change, compare a compiler with
+the tuple change alone against one with both changes using
+`python3 scripts/bench-dispatch.py BASELINE CANDIDATE`. A Linux x86-64
+run with Ohm 1.100.0-18 and mold gave the following median process CPU
+times over five alternating pairs, checking both results each time.
+
+| Synthetic workload | Tuple only | With local dispatch |
+| --- | ---: | ---: |
+| Five million sum loop iterations | 161.0 ms | 30.5 ms |
+| Repeated 257-block chain, about five million blocks | 225.0 ms | 69.2 ms |
+
+Generated source grew from 51,702 to 52,062 bytes on this fixture.
+These timings cover dispatcher overhead on synthetic control flow.
+They do not measure end-to-end zlib throughput or native parity.

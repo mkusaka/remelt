@@ -20,11 +20,25 @@ optimization passes disabled and enabled respectively.
 
 ## Strict decoder
 
-[Seven units](../scripts/compat-zlib-inflate.sh) provide 40 functions.
+[Seven zlib units](../scripts/compat-zlib-inflate.sh) provide 40 functions.
+A separate C driver adds one streaming entry point.
 For 78 inputs the uncompress2 driver compares status, lengths and the
 staged bytes with native C. Cases include truncated input, trailing
 data, a bad checksum and short output buffers. This path keeps strict
-uninitialized memory checks.
+uninitialized memory checks. Each mode also checks the two fixed
+Huffman tables byte for byte. Python packs 512 length codes and 32
+distance codes from the pinned `inffixed.h` as little-endian records.
+The parser's global data and the generated machine's installed globals
+must contain exactly one copy of each table.
+
+The streaming driver starts a fresh `inflate` session for each test,
+supplies a preset dictionary on request if available and calls
+`inflateEnd` before returning. It exercises three input/output chunk
+sizes (1/7, 11/1 and 512/512 bytes) with six cases each. These cover
+a matching, missing or incorrect dictionary, truncated input, a
+short destination and an ordinary stream without a dictionary.
+The checks compare status and plaintext against the generated cases,
+then compare both counters and the full guarded region with native C.
 
 ## Encoder and decoder with zeroed heap allocations
 
@@ -41,3 +55,23 @@ been initialized. The driver explicitly selects [zeroed malloc](heap.md)
 for this module in both engines. The comparison is conditional on that
 choice. It does not establish equivalence for arbitrary allocator
 contents, streaming APIs, custom allocators or the rest of zlib.
+
+## Compiler settings
+
+Both drivers accept ZLIB_OPT to change the Clang level for
+both the original C oracle and the input bitcode. To replay each
+level with both interpreter configurations, run
+
+```bash
+for level in 0 1 2 3 s z; do
+    ZLIB_OPT="$level" bash scripts/compat-zlib-inflate.sh --interpret
+    ZLIB_OPT="$level" bash scripts/compat-zlib-roundtrip.sh --interpret
+done
+```
+
+For the round-trip module, Clang 19 produced 101, 76, 77, 75, 86 and 88 functions respectively.
+The unoptimized module uses nested constant pointers to select the
+length field of a static code and indices into a table of error strings.
+The default level passed all 144 comparisons per configuration on
+Linux x86-64 with Ohm 1.100.0-18, in both interpreter configurations
+and both standalone Rust configurations.

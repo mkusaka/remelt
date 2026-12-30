@@ -42,7 +42,7 @@ metrics = {}
 
 
 def measure(label, command, output):
-    times, peaks = [], []
+    times, peaks, cpu = [], [], []
     for _ in range(3):
         output.unlink(missing_ok=True)
         start = time.perf_counter_ns()
@@ -53,10 +53,12 @@ def measure(label, command, output):
             sys.exit(f"{label} failed")
         times.append(duration / 1e6)
         peaks.append(usage.ru_maxrss)
+        cpu.append(1000 * (usage.ru_utime + usage.ru_stime))
     metrics[label] = dict(median_ms=round(statistics.median(times), 3),
+                          median_cpu_ms=round(statistics.median(cpu), 3),
                           max_rss_kib=max(peaks), output_bytes=output.stat().st_size)
     print(f"{label}: median {statistics.median(times):.2f} ms, "
-          f"max RSS {max(peaks)} KiB, output {output.stat().st_size} bytes")
+          f"median CPU {statistics.median(cpu):.2f} ms, max RSS {max(peaks)} KiB, output {output.stat().st_size} bytes")
 
 
 if not sys.platform.startswith("linux"):
@@ -70,15 +72,19 @@ with tempfile.TemporaryDirectory() as tmp:
     measure("rustc", ["rustc", "--edition=2024", "--crate-type=lib", "-O",
                       "-C", "link-arg=-fuse-ld=mold", "mix.rs", "-o", "libmix.rlib"],
             Path("libmix.rlib"))
-    # Leave elapsed times descriptive on shared runners. Cap deterministic
-    # growth and process memory separately, with margin for toolchain drift.
-    for tool, max_bytes, max_rss in [("remelt", 128 * 1024, 128 * 1024),
-                                     ("rustc", 512 * 1024, 768 * 1024)]:
-        if metrics[tool]["output_bytes"] > max_bytes or metrics[tool]["max_rss_kib"] > max_rss:
-            sys.exit(f"{tool} exceeded translation budget")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
             print("### Translation cost (32 functions)\n\n```json", file=summary)
             print(json.dumps(metrics, indent=2), file=summary)
             print("```", file=summary)
+    # Detect large CPU regressions independently of queueing on the host.
+    for tool, max_bytes, max_rss, max_cpu in [
+        ("remelt", 128 * 1024, 128 * 1024, 100),
+        ("rustc", 512 * 1024, 768 * 1024, 12000),
+    ]:
+        for field, limit in [("output_bytes", max_bytes), ("max_rss_kib", max_rss),
+                             ("median_cpu_ms", max_cpu)]:
+            value = metrics[tool][field]
+            if value > limit:
+                sys.exit(f"{tool} {field} exceeded translation budget: {value} > {limit}")
 PY

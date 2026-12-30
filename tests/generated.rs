@@ -64,6 +64,8 @@ fn standalone_safe_rust_handles_calls_and_parallel_phi() {
         ],
     };
     let mut code = generate(&m).unwrap();
+    assert!(code.contains("(r[2],r[3],r[4],)=match fr.prev"));
+    assert!(!code.contains("phis.push("));
     code.push_str(
         r#"
 fn main() {
@@ -79,6 +81,16 @@ fn main() {
     );
 
     build_and_run(&code, "dispatcher");
+
+    // The same values in a different predecessor order still swap in parallel.
+    let mut reordered = m;
+    if let Phi(_, edges) = &mut reordered.functions[0].blocks[1][1] {
+        edges.reverse();
+    }
+    let mut fallback = generate(&reordered).unwrap();
+    assert!(fallback.contains("phis.push("));
+    fallback.push_str(r#"fn main(){assert_eq!(run("swap",&[5,41],100),Ok(42));}"#);
+    build_and_run(&fallback, "reordered");
 }
 
 #[test]
@@ -524,15 +536,46 @@ fn large_dispatch_crosses_groups_and_returns_to_continuations() {
         }
     }
     ir.push_str("}\ndefine i32 @plus(i32 %x) {\n %r = add i32 %x, 1\n ret i32 %r\n}\n");
+    ir.push_str(
+        r#"define i64 @sum(i64 %n) {
+entry:
+ br label %loop
+loop:
+ %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+ %a = phi i64 [ 0, %entry ], [ %total, %loop ]
+ %next = add i64 %i, 1
+ %total = add i64 %a, %next
+ %more = icmp ult i64 %next, %n
+ br i1 %more, label %loop, label %exit
+exit:
+ ret i64 %total
+}
+"#,
+    );
     let module = remelt::parser::parse(&ir).unwrap();
     let mut code = generate(&module).unwrap();
     assert!(code.contains("fn step_0_8("));
+    assert!(code.contains("while fr.pc.0==2 && fr.pc.1/32==0"));
+    for n in 1..=48 {
+        let fuel = 6 * n + 2;
+        let expected = remelt::interpreter::run(&module, "sum", &[n], fuel).unwrap();
+        assert_eq!(expected, n * (n + 1) / 2);
+        assert_eq!(
+            remelt::interpreter::run(&module, "sum", &[n], fuel - 1),
+            Err("out of fuel".into())
+        );
+    }
     assert_eq!(
         remelt::interpreter::run(&module, "outer", &[40], 264),
         Ok(42)
     );
     code.push_str(
         r#"fn main(){
+        for n in 1..=48 {
+            let fuel = 6 * n + 2;
+            assert_eq!(dispatch("sum",&[n],fuel),Ok(n*(n+1)/2));
+            assert_eq!(dispatch("sum",&[n],fuel-1),Err("out of fuel".into()));
+        }
         assert_eq!(run("outer",&[40],264),Ok(42));
         assert_eq!(run("outer",&[40],263),Err("out of fuel".into()));
     }"#,
@@ -1200,4 +1243,65 @@ fn main() {
 }
 "#);
     build_and_run(&code, "saturating-lanes");
+}
+
+#[test]
+fn borrowed_streams_match_every_checked_step() {
+    let mut ir = String::new();
+    for width in [8, 16, 32, 64] {
+        ir.push_str(&format!(
+            r#"
+define i{width} @stream{width}(ptr %unused, ptr %base, i64 %start, i64 %end) {{
+entry:
+ br label %loop
+loop:
+ %i = phi i64 [ %start, %entry ], [ %next, %loop ]
+ %a = phi i{width} [ 37, %entry ], [ %sum, %loop ]
+ %p = getelementptr i{width}, ptr %base, i64 %i
+ %x = load i{width}, ptr %p, align 1
+ %sum = xor i{width} %a, %x
+ %next = add i64 %i, 1
+ %done = icmp eq i64 %next, %end
+ br i1 %done, label %exit, label %loop
+exit:
+ %result = add i{width} %sum, %a
+ ret i{width} %result
+}}
+"#
+        ));
+    }
+    let mut code = generate(&remelt::parser::parse(&ir).unwrap()).unwrap();
+    assert_eq!(code.matches("for chunk in rest").count(), 4);
+    for (old, new) in [
+        ("getelementptr i32,", "getelementptr i8,"),
+        ("xor i32", "udiv i32"),
+        ("add i64 %i, 1", "add i64 %i, 2"),
+        ("icmp eq i64 %next, %end", "icmp eq i64 %next, %i"),
+    ] {
+        let other = remelt::parser::parse(&ir.replace(old, new)).unwrap();
+        assert!(!generate(&other).unwrap().contains("view_stream::<4>"));
+    }
+    code.push_str(
+        r#"
+fn main() {
+    let input = std::array::from_fn::<_, 35, _>(|i| (i*113+7) as u8);
+    let mut data=input;
+    for width in [8,16,32,64] {
+        let name=format!("stream{width}");
+        for base in [1<<32,(1<<32)+1,(1<<32)+34,0,2<<32,u64::MAX] {
+            for (start,end) in [(0,1),(1,4),(0,5),(0,36),(2,2),(u64::MAX,2),(1<<40,1)] {
+                let args=[base,start,end];
+                for fuel in (34..=110).chain([350,400]) {
+                    let direct=direct_buffer(&name,&data,&args,fuel).unwrap();
+                    let general=with_buffer(&mut data,&args,fuel,|m,all| execute(&name,all,m));
+                    assert_eq!(direct,general,"{name} {args:?} {fuel}");
+                }
+            }
+        }
+    }
+    assert_eq!(data,input);
+}
+"#,
+    );
+    build_and_run(&code, "stream");
 }

@@ -244,6 +244,46 @@ proof fn pc_group(pc: nat, blocks: nat)
         (pc / 32) * 32 <= pc < (pc / 32 + 1) * 32,
 {}
 
+// A helper sees the full PC, including the continuation, even though the
+// outer key only uses the function and the group. The current helper can
+// be arbitrary, for example after returning to a different caller.
+type Pc = (nat, nat, nat);
+type Group = (nat, nat);
+type Helper = spec_fn(Group, Pc, int) -> Step;
+
+spec fn routed(pc: spec_fn(int) -> Pc, body: Helper) -> Machine {
+    |s: int| body((pc(s).0, pc(s).1 / 32), pc(s), s)
+}
+
+spec fn reused(pc: spec_fn(int) -> Pc, current: spec_fn(int) -> Group,
+               body: Helper) -> Machine {
+    |s: int| {
+        let p = pc(s);
+        let g = current(s);
+        if p.0 == g.0 && p.1 / 32 == g.1 { body(g, p, s) }
+        else { routed(pc, body)(s) }
+    }
+}
+
+proof fn local_dispatch(pc: spec_fn(int) -> Pc, current: spec_fn(int) -> Group,
+                        body: Helper, start: int, fuel: nat)
+    ensures run(routed(pc, body), start, fuel) == run(reused(pc, current, body), start, fuel),
+{
+    let a = routed(pc, body);
+    let b = reused(pc, current, body);
+    let same = |x: int, y: int| x == y;
+    assert forall|x: int, y: int| #[trigger] same(x, y)
+        implies matches_step(a(x), b(y), same) by {
+        assert(a(x) == b(y));
+        match a(x).action {
+            Action::Next(_) => (),
+            Action::Return(_) => (),
+            Action::Trap(_) => (),
+        };
+    }
+    finite_trace(a, b, same, start, start, fuel);
+}
+
 // Two charged entries, with distinct state encodings in each stage.
 spec fn example(base: int, fail: bool) -> Machine {
     |s: int| if s == base {

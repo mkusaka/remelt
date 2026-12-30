@@ -44,7 +44,7 @@ A matching digest alone proves no property.
 
 The [result checker](../scripts/check-proof-results.py) also compares
 the per-unit Verus counts and the names and totals from Kani logs to
-the inventory. This revision expects 259 obligations in 32 units and
+the inventory. This revision expects 270 obligations in 32 units and
 57 Kani harnesses in 63 executions. Three lane proofs run in both
 emission modes and the [parity proof](compat-compiler-rt.md) runs four times. CI requires successful exits and matching logs.
 The parser depends on the pinned tool versions. Review changes to
@@ -203,6 +203,10 @@ accepts precisely the mathematical results in the signed 32-bit range
 and returns that offset with the original allocation ID. This does not
 establish that the allocation is live or that the offset is dereferenceable.
 Kani checks signed index interpretation separately.
+The path lemma composes these steps for arbitrary finite lists of resolved
+strides and signed indices. Every prefix must fit, even when a later
+index cancels an earlier overflow. Parsing and layout selection remain
+separate obligations.
 
 For nested array GEPs, the same proof extracts the parser's checked
 array span calculation. For every count and stride it succeeds exactly

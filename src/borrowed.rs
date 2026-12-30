@@ -17,6 +17,26 @@ fn view_load(bytes: &[u8], ptr: u64, width: u32) -> Trap<u64> {
     Ok(u64::from_le_bytes(word) & mask(width))
 }
 
+// A successful slice bounds every index and signed displacement by the
+// guest memory limit. A miss is not a guest error and leaves fuel intact.
+#[inline(always)]
+fn view_stream<const N: usize>(
+    bytes: &[u8],
+    base: u64,
+    start: u64,
+    end: u64,
+) -> Option<&[[u8; N]]> {
+    if base >> 32 != 1 || start >= end {
+        return None;
+    }
+    let tail = bytes.get(base as u32 as usize..)?;
+    let (chunks, _) = tail.as_chunks::<N>();
+    if end > chunks.len() as u64 {
+        return None;
+    }
+    chunks.get(start as usize..end as usize)
+}
+
 // Retain both transfer charges and their error order, even though all bytes
 // are initialized, cannot be modified and therefore need no physical copy.
 #[inline(always)]

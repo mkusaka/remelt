@@ -76,3 +76,34 @@ fn global_initializer_types_and_addresses_must_resolve() {
         );
     }
 }
+
+#[test]
+fn constant_projections_follow_record_padding_and_pointer_stride() {
+    let ir = TABLES.replace(
+        "getelementptr inbounds (i8, ptr @targets, i64 16)",
+        "getelementptr inbounds ([3 x ptr], ptr @targets, i64 0, i64 2)",
+    ).replace(
+        "load ptr, ptr %p\n  %last",
+        "load ptr, ptr getelementptr inbounds (%Node, ptr getelementptr inbounds ([2 x %Node], ptr @nodes, i64 0, i64 1), i32 0, i32 1)\n  %last",
+    );
+    assert!(ir.contains("getelementptr inbounds (%Node"));
+    let module = parser::parse(&ir).unwrap();
+    assert_eq!(interpreter::run(&module, "read", &[], 128), Ok(42));
+    for invalid in ["i32 2)", "i64 1)", "i32 -1)"] {
+        assert!(parser::parse(&ir.replace("i32 1)", invalid)).is_err());
+    }
+    let nested = |count| {
+        format!(
+            "{}@targets{}",
+            "getelementptr (i8, ptr ".repeat(count),
+            ", i64 0)".repeat(count)
+        )
+    };
+    for count in [16, 17] {
+        let case = ir.replace(
+            "ptr @targets, i64 0",
+            &format!("ptr {}, i64 0", nested(count - 1)),
+        );
+        assert_eq!(parser::parse(&case).is_ok(), count == 16);
+    }
+}

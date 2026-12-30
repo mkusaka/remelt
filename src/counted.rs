@@ -16,11 +16,12 @@ pub(super) struct Counted {
 
 // Only total, side-effect-free operations may move past a fuel check.
 // Also reject any bound defined inside the loop, including other PHIs.
-fn invariant(inst: &Inst, limit: Val) -> bool {
+fn invariant(inst: &Inst, limit: Val, reads: bool) -> bool {
     use Inst::*;
     let dst = match inst {
         Nop => return true,
         Phi(d, _) | Select(d, ..) => d,
+        Gep(d, ..) | Load(d, ..) if reads => d,
         Bin(d, op, ..) if matches!(op.as_str(), "add" | "sub" | "mul" | "and" | "or" | "xor") => d,
         Bin(d, op, w, _, Val::Imm(k))
             if matches!(op.as_str(), "shl" | "lshr" | "ashr") && *k < u64::from(*w) =>
@@ -42,6 +43,10 @@ fn invariant(inst: &Inst, limit: Val) -> bool {
 }
 
 pub(super) fn recognize(b: usize, body: &[Inst]) -> Option<Counted> {
+    analyze(b, body, false)
+}
+
+fn analyze(b: usize, body: &[Inst], reads: bool) -> Option<Counted> {
     use Val::{Imm, Reg};
     // Peel the final iteration so all registers, including PHI sources,
     // keep the values visible on the exit edge. Bound that duplication.
@@ -95,7 +100,9 @@ pub(super) fn recognize(b: usize, body: &[Inst]) -> Option<Counted> {
         for (observed, limit) in [(*x, *y), (*y, *x)] {
             let post = observed == Reg(*step);
             if (post || observed == Reg(*counter))
-                && body[..body.len() - 1].iter().all(|i| invariant(i, limit))
+                && body[..body.len() - 1]
+                    .iter()
+                    .all(|i| invariant(i, limit, reads))
             {
                 return Some(Counted {
                     counter: *counter,
@@ -164,4 +171,70 @@ impl Counted {
         out.push_str(&iteration);
         super::edge(out, f, b, self.exit, plan)
     }
+}
+
+// A speculative path for an immutable, consecutive stream. A failed range
+// or budget guard falls through to the exact original instruction order.
+pub(super) fn emit_stream(out: &mut String, f: &Function, b: usize) -> Result<(), String> {
+    use Val::Reg;
+    let body = &f.blocks[b];
+    let Some(count) = analyze(b, body, true) else {
+        return Ok(());
+    };
+    if count.down || count.shift != 0 || !count.post || count.width != 64 {
+        return Ok(());
+    }
+    let mut memory = body
+        .iter()
+        .filter(|i| matches!(i, Inst::Gep(..) | Inst::Load(..)));
+    let (
+        Some(Inst::Gep(ptr, Reg(base), stride, 64, Reg(index))),
+        Some(Inst::Load(_, width, Reg(addr))),
+        None,
+    ) = (memory.next(), memory.next(), memory.next())
+    else {
+        return Ok(());
+    };
+    if *base >= f.args.len()
+        || *index != count.counter
+        || ptr != addr
+        || !matches!(width, 8 | 16 | 32 | 64)
+        || *stride != (*width / 8) as usize
+    {
+        return Ok(());
+    }
+
+    let cost = body.len();
+    let limit = expr(count.limit);
+    writeln!(out, "if let Some((last,rest))=view_stream::<{stride}>(bytes,r[{base}],r[{index}],{limit}).and_then(|s|s.split_last()) {{").unwrap();
+    // At most MEMORY_LIMIT chunks of at most 64 instructions.
+    writeln!(
+        out,
+        "if let Some(left)=fuel.checked_sub((rest.len() as u64 + 1) * {cost}) {{ *fuel=left;"
+    )
+    .unwrap();
+    let mut iteration = String::new();
+    for op in &body[..cost - 1] {
+        match op {
+            Inst::Phi(..) => (),
+            // The guard proves every displacement stays within this allocation.
+            Inst::Gep(..) => writeln!(
+                iteration,
+                "r[{ptr}]=r[{base}].wrapping_add(r[{index}].wrapping_mul({stride}));"
+            )
+            .unwrap(),
+            Inst::Load(d, ..) => {
+                writeln!(iteration, "r[{d}]=u{width}::from_le_bytes(*chunk) as u64;").unwrap()
+            }
+            _ => scalar(&mut iteration, op).unwrap(),
+        }
+    }
+    out.push_str("for chunk in rest {\n");
+    out.push_str(&iteration);
+    super::assign_phis(out, f, b, b)?;
+    out.push_str("}\nlet chunk=last;\n");
+    out.push_str(&iteration);
+    super::assign_phis(out, f, b, count.exit)?;
+    writeln!(out, "pc={};continue;}}}}", count.exit).unwrap();
+    Ok(())
 }

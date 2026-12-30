@@ -92,3 +92,18 @@ of Rust's integer methods. They do not cover LLVM's true poison flag.
 On a slower machine, REMELT_INTRINSIC_TIMEOUT sets the Z3 wall-clock
 limit in seconds for the batched intrinsic queries. The default is 240.
 All 64 answers must still be unsat.
+
+## Three-way comparisons
+
+Clang 20 can replace a C comparator such as `(a > b) - (a < b)`
+with `llvm.scmp.i32.i32`. The scalar scmp and ucmp decoders accept a
+result of 2 through 64 bits and operands of 1 through 64 bits. Signed
+order uses the input width. A less-than result selects all ones at
+the result width. Otherwise the normalized unequal bit gives 0 or 1.
+
+The [intrinsic harness](../proofs/intrinsics.rs) checks the actual
+register dependencies and widths before and after optimization.
+For every width pair and both orderings, Z3 compares the selected
+value to subtraction of the two opposite greater-than bits for all
+operand pairs. These checks run independently of the funnel shift
+assumptions. They do not establish vector comparison support.

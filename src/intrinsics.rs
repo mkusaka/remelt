@@ -76,6 +76,39 @@ impl Decoder<'_, '_> {
         Ok(Inst::Select(dst, overflow, limit, result))
     }
 
+    pub(super) fn three_way(
+        &mut self,
+        c: &mut Cursor<'_>,
+        dst: Option<usize>,
+        ret: Ty,
+        bits: u32,
+        signed: bool,
+    ) -> Parsed<Inst> {
+        c.expect("(")?;
+        let mut args = [Val::Imm(0); 2];
+        for (idx, arg) in args.iter_mut().enumerate() {
+            if idx != 0 {
+                c.expect(",")?;
+            }
+            if c.ty()? != Ty::Int(bits) {
+                return Err("comparison argument type mismatch".into());
+            }
+            c.attributes()?;
+            *arg = self.value(c, Ty::Int(bits))?;
+        }
+        c.expect(")")?;
+        if c.0.trim_start().starts_with('#') {
+            c.next()?;
+        }
+        c.end()?;
+        let [a, b] = args;
+        let predicate = if signed { "slt" } else { "ult" };
+        let lt = self.scalar_temp(|r| Inst::Cmp(r, predicate.into(), bits, a, b))?;
+        let ne = self.scalar_temp(|r| Inst::Cmp(r, "ne".into(), bits, a, b))?;
+        let negative = Val::Imm(crate::runtime::mask(ret.integer()?));
+        Ok(Inst::Select(self.define(dst, ret)?, lt, negative, ne))
+    }
+
     pub(super) fn integer_intrinsic(
         &mut self,
         c: &mut Cursor<'_>,

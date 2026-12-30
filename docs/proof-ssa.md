@@ -1,16 +1,16 @@
 # SSA and control-flow proof boundary
 
 Run `verus proofs/ssa.rs` from the repository root. Verus
-`0.2026.12.27.fb52791` reported **17 verified, 0 errors** for
+`0.2026.12.27.fb52791` reported **19 verified, 0 errors** for
 [the model](../proofs/ssa.rs), including termination obligations. These are
 proofs over mathematical sequences, register files and normalized payloads.
 The production Rust code is outside the Verus translation unit.
 
 ## Edge substitution
 
-[The interpreter](../src/interpreter.rs) and [the general Rust emitter](../src/codegen.rs)
-read all leading PHIs using the previous block, stage destination/value
-pairs, then drain the pairs into the register file. In `staged_suffix`,
+[The interpreter](../src/interpreter.rs) reads all leading PHIs using the
+previous block, stages destination/value pairs, then drains the pairs into
+the register file. In `staged_suffix`,
 induction over the remaining queue keeps the pre-edge file fixed while
 allowing any partial register state. This proves `parallel_phi` for every
 register. A destination receives its right-hand side evaluated before any
@@ -18,6 +18,16 @@ writes. An unrelated register retains its value. This includes cyclic copies
 and shadow PHIs. A right-hand side is a pure function of destination and
 old file after predecessor selection. Valid register indices, one definition
 per destination and a matching incoming edge are premises.
+
+[The general emitter](../src/codegen.rs) uses tuple assignment for groups
+of up to 16 PHIs with identical ordered predecessor lists. Other groups
+use the staged queue. `tuple_phi` proves that for any nonempty group
+with that shared order, selecting the first matching slot once and
+evaluating a tuple of operands from the old register file agrees with
+matching each PHI separately. Missing predecessors give the same trap
+before any write. The proof models Rust destructuring assignment as
+evaluating all operands before assigning destinations in order. It assumes
+that the emitted arms preserve the operand at each slot.
 
 [Switch lowering](../src/parser.rs) emits a sequence of equality tests.
 `switch_destination` proves by induction that the chain reaches the table

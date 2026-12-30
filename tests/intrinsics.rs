@@ -91,3 +91,38 @@ fn branch_hints_and_rejections() {
         assert!(parser::parse(&bad).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn three_way_comparison_respects_both_widths() {
+    for (input, result) in [(1, 2), (7, 3), (8, 32), (32, 32), (64, 2), (64, 64)] {
+        let top = 1u64 << (input - 1);
+        let mask = u64::MAX >> (64 - result);
+        for kind in ["scmp", "ucmp"] {
+            let ir = format!(
+                "define i{result} @cmp(i{input} %x, i{input} %y) {{\n%r = call i{result} @llvm.{kind}.i{result}.i{input}(i{input} %x, i{input} %y)\nret i{result} %r\n}}"
+            );
+            let mut m = parser::parse(&ir).unwrap();
+            for _ in 0..2 {
+                for a in [0, 1, top - 1, top, top | (top - 1)] {
+                    for b in [0, 1, top - 1, top, top | (top - 1)] {
+                        let bias = if kind == "scmp" { top } else { 0 };
+                        let expected = match (a ^ bias).cmp(&(b ^ bias)) {
+                            std::cmp::Ordering::Less => mask,
+                            std::cmp::Ordering::Equal => 0,
+                            std::cmp::Ordering::Greater => 1,
+                        };
+                        assert_eq!(interpreter::run(&m, "cmp", &[a, b], 64), Ok(expected));
+                    }
+                }
+                opt::narrow_unsigned(&mut m);
+                opt::fold(&mut m);
+            }
+            for bad in [
+                ir.replace(&format!("i{result}.i{input}("), "i1.i0("),
+                ir.replace(&format!(".i{input}("), ".i65("),
+            ] {
+                assert!(parser::parse(&bad).is_err());
+            }
+        }
+    }
+}

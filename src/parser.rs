@@ -1061,6 +1061,51 @@ impl Decoder<'_, '_> {
             .ok_or_else(|| "unknown label".into())
     }
 
+    // A constant projection also works on PHI edges. Resolve from the
+    // innermost global outward, without recursion or extra SSA instructions.
+    fn constant_gep(&self, c: &mut Cursor<'_>) -> Parsed<u64> {
+        let mut path = Vec::new();
+        loop {
+            if path.len() == 16 {
+                return Err("constant GEP nesting limit".into());
+            }
+            c.take("inbounds");
+            c.expect("(")?;
+            path.push(c.resolve_storage(self.layout, self.types)?);
+            c.expect(",")?;
+            c.expect("ptr")?;
+            if !c.take("getelementptr") {
+                break;
+            }
+        }
+        let name = c.name('@')?;
+        let id = *self.globals.get(name).ok_or("unknown constant GEP base")?;
+        let mut p = (0x8000_0000u64 + id as u64) << 32;
+        for storage in path.iter().rev() {
+            c.expect(",")?;
+            let width = c.ty()?.integer()?;
+            p = crate::runtime::gep(p, storage.size, width, int_literal(c.next()?, width)?)?;
+            if c.take(",") {
+                let width = c.ty()?.integer()?;
+                let index = int_literal(c.next()?, width)?;
+                if let Some((stride, _)) = storage.element {
+                    p = crate::runtime::gep(p, stride, width, index)?;
+                } else {
+                    if width != 32 {
+                        return Err("constant record index must be i32".into());
+                    }
+                    let (offset, _) = storage
+                        .fields
+                        .get(index as usize)
+                        .ok_or("constant GEP field")?;
+                    p = crate::runtime::gep(p, 1, 64, *offset as u64)?;
+                }
+            }
+            c.expect(")")?;
+        }
+        Ok(p)
+    }
+
     fn value(&mut self, c: &mut Cursor<'_>, ty: Ty) -> Parsed<Val> {
         if c.0.trim_start().starts_with('%') {
             let reg = self.reg(c)?;
@@ -1075,23 +1120,7 @@ impl Decoder<'_, '_> {
             return Ok(Val::Reg(self.byval.get(&reg).copied().unwrap_or(reg)));
         }
         if ty == Ty::Ptr && c.take("getelementptr") {
-            // A constant byte displacement can be resolved before SSA
-            // evaluation, including in a PHI. No runtime instruction is added.
-            c.take("inbounds");
-            c.expect("(")?;
-            c.expect("i8")?;
-            c.expect(",")?;
-            c.expect("ptr")?;
-            let name = c.name('@')?;
-            let id = *self.globals.get(name).ok_or("unknown constant GEP base")?;
-            c.expect(",")?;
-            let width = c.ty()?.integer()?;
-            let index = int_literal(c.next()?, width)?;
-            c.expect(")")?;
-            let base = (0x8000_0000u64 + id as u64) << 32;
-            return crate::runtime::gep(base, 1, width, index)
-                .map(Val::Imm)
-                .map_err(String::from);
+            return self.constant_gep(c).map(Val::Imm);
         }
         if ty == Ty::Ptr && c.peek() == Some("blockaddress") {
             return block_address(c, self.code).map(Val::Imm);
@@ -2058,6 +2087,23 @@ impl Decoder<'_, '_> {
                         return self.memory_intrinsic(&mut c, op, w);
                     }
                     let w = ret.integer()?;
+                    if matches!(kind, "scmp" | "ucmp") {
+                        let (result, input) =
+                            width.split_once(".i").ok_or("missing comparison width")?;
+                        let bits = input
+                            .parse::<u32>()
+                            .map_err(|_| "invalid comparison width")?;
+                        if fast
+                            || w < 2
+                            || result != w.to_string()
+                            || !(1..=64).contains(&bits)
+                            || input != bits.to_string()
+                            || self.signatures.contains_key(name)
+                        {
+                            return Err("invalid three-way comparison signature".into());
+                        }
+                        return self.three_way(&mut c, dst, ret, bits, kind == "scmp");
+                    }
                     if matches!(
                         kind,
                         "fshl"

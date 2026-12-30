@@ -44,5 +44,42 @@ proof fn budget(fuel:int, len:int, spent:int)
         fuel >= 2*len+spent ==> 0 <= fuel-len-spent-len <= u64::MAX,
         len+spent <= fuel < 2*len+spent ==> fuel-len-spent < len,
 {}
+// A checked tail split into whole chunks covers the same bytes as every
+// guest GEP and load. The increasing 64-bit counter exits on the last chunk.
+proof fn stream_range(off:int, len:int, width:int, start:int, end:int, k:int, lane:int)
+    requires
+        0 <= off <= len <= 16777216,
+        width == 1 || width == 2 || width == 4 || width == 8,
+        0 <= start < end <= (len-off)/width,
+        0 <= k < end-start, 0 <= lane < width,
+    ensures
+        end-start <= 16777216,
+        0 <= start+k < i64::MAX,
+        (start+k+1 == end) == (k == end-start-1),
+        0 <= off+(start+k)*width <= i32::MAX,
+        off+(start+k)*width+width <= len,
+        0 <= off+start*width+k*width+lane < len,
+        off+start*width+k*width+lane == off+(start+k)*width+lane,
+        4294967296+off+(start+k)*width < 8589934592,
+{
+    if width == 1 {} else if width == 2 {} else if width == 4 {} else { assert(width == 8); }
+}
+
+// The accepted fast path has enough fuel for every prefix, with exactly
+// the same residual fuel as charging the first k iterations individually.
+proof fn stream_charge(fuel:int, cost:int, n:int, k:int)
+    requires 0 <= fuel <= u64::MAX, 1 <= cost <= 64,
+        1 <= n <= 16777216, 0 <= k < n,
+    ensures
+        0 < n*cost <= u64::MAX,
+        fuel >= n*cost ==> cost <= fuel-k*cost <= u64::MAX,
+        fuel >= n*cost ==> fuel-k*cost-cost-(n-k-1)*cost == fuel-n*cost,
+{
+    assert(0 < n*cost <= 1073741824) by(nonlinear_arith)
+        requires 1 <= cost <= 64, 1 <= n <= 16777216;
+    assert(0 <= k*cost <= n*cost-cost) by(nonlinear_arith)
+        requires 1 <= cost, 0 <= k < n;
+    assert(k*cost+cost+(n-k-1)*cost == n*cost) by(nonlinear_arith);
+}
 }
 fn main() {}

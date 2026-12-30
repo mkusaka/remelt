@@ -513,7 +513,10 @@ impl Default for Instance { fn default()->Self { Self::new() } }
     for (id, f) in module.functions.iter().enumerate() {
         for (block, insts) in f.blocks.iter().enumerate() {
             if split && block % GROUP == 0 {
-                writeln!(s,"#[inline(never)] fn step_{id}_{}(m:&mut Machine,callers:&mut Vec<Frame>,phis:&mut Vec<(usize,u64)>,mut fr:Frame)->Trap<std::ops::ControlFlow<u64,Frame>>{{let r=&mut fr.regs;match fr.pc {{",block/GROUP).unwrap();
+                // Reuse the current helper while the outer dispatch key is unchanged.
+                // This also covers call continuations, which must skip entry fuel.
+                let group = block / GROUP;
+                writeln!(s,"#[inline(never)] fn step_{id}_{group}(m:&mut Machine,callers:&mut Vec<Frame>,phis:&mut Vec<(usize,u64)>,mut fr:Frame)->Trap<std::ops::ControlFlow<u64,Frame>>{{while fr.pc.0=={id} && fr.pc.1/{GROUP}=={group} {{let r=&mut fr.regs;match fr.pc {{").unwrap();
             }
             writeln!(s, "({id},{block},0) => {{\nm.charge({})?;", insts.len()).unwrap();
             // Read every incoming edge from the old register state before committing any value.
@@ -521,7 +524,7 @@ impl Default for Instance { fn default()->Self { Self::new() } }
                 .iter()
                 .take_while(|i| matches!(i, Inst::Phi(..)))
                 .count();
-            if phis != 0 {
+            if phis != 0 && !emit_phi_tuple(&mut s, &insts[..phis]) {
                 for inst in &insts[..phis] {
                     if let Inst::Phi(dst, edges) = inst {
                         writeln!(s, "phis.push(({dst}usize, match fr.prev {{").unwrap();
@@ -648,7 +651,7 @@ let mut child=Frame::new(id,count,m.mark());
             s.push_str("},\n");
             if split && ((block + 1) % GROUP == 0 || block + 1 == f.blocks.len()) {
                 s.push_str(
-                    r#"_=>return Err("invalid block"),}
+                    r#"_=>return Err("invalid block"),}}
                     Ok(std::ops::ControlFlow::Continue(fr))}
 "#,
                 );
@@ -662,6 +665,41 @@ let mut child=Frame::new(id,count,m.mark());
         return Err("generated source size limit".into());
     }
     Ok(s)
+}
+
+// Rust destructuring assignment evaluates the complete RHS before touching
+// the destinations. Match the predecessor just once for a small parallel
+// copy. Keep the vector path for wide groups or differing edge orders.
+fn emit_phi_tuple(s: &mut String, group: &[Inst]) -> bool {
+    let Some(Inst::Phi(_, first)) = group.first() else {
+        return false;
+    };
+    if group.len() > 16
+        || group.iter().skip(1).any(|inst| {
+            !matches!(inst, Inst::Phi(_, edges) if edges.len() == first.len()
+            && edges.iter().zip(first).all(|(a,b)| a.0 == b.0))
+        })
+    {
+        return false;
+    }
+    s.push('(');
+    for inst in group {
+        if let Inst::Phi(dst, _) = inst {
+            write!(s, "r[{dst}],").unwrap();
+        }
+    }
+    s.push_str(")=match fr.prev {\n");
+    for (i, (from, _)) in first.iter().enumerate() {
+        write!(s, "{from}=>(").unwrap();
+        for inst in group {
+            if let Inst::Phi(_, edges) = inst {
+                write!(s, "{},", expr(edges[i].1)).unwrap();
+            }
+        }
+        s.push_str("),\n");
+    }
+    s.push_str("_=>return Err(\"phi edge\"),};\n");
+    true
 }
 
 fn scalar(s: &mut String, inst: &Inst) -> std::fmt::Result {

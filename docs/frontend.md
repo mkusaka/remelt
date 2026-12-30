@@ -45,7 +45,7 @@ execution model needs. It is not a general replacement for the LLVM verifier.
   phi, alloca, load, store, GEP, direct and local indirect calls, branches, switch, indirectbr and returns. The scalar
   LLVM minimum, maximum, unsigned saturating addition and unsigned saturating
   subtraction intrinsics lower to binary ops. [Funnel shifts, signed
-  saturation and branch hints](intrinsics.md) lower to scalar operations.
+  saturation, three-way comparisons and branch hints](intrinsics.md) lower to scalar operations.
   [Atomic operations](atomics.md)
   assume private single-thread guest memory. Nonvolatile memcpy, memmove and
   memset intrinsics accept default-address-space pointers and integer lengths.
@@ -189,8 +189,10 @@ Supported array elements are i8, i16, i32, i64 and opaque pointers,
 with little-endian storage. Pointer arrays permit null, local function
 symbols, module data symbols and block addresses. Forward references
 are resolved by assigning IDs before decoding any initializer. Constant
-byte GEPs from a global base use the same signed offset check as
-runtime GEPs. Two-dimensional integer tables accept complete typed
+GEPs on a global operand use the same signed offset checks as runtime
+GEPs. At most 16 nested expressions are accepted. Each expression
+can step by the padded size of its source type and optionally select
+one array element or a constant i32 record field. Two-dimensional integer tables accept complete typed
 rows or zero initialization. Other
 relocations and nested pointer arrays are outside this contract.
 Each initializer must match the declared length and element type exactly.

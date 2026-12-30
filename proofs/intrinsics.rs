@@ -209,9 +209,60 @@ fn unary_routes() {
     assert_eq!(checked, 7616);
 }
 
+// Check the exact route separately from the existing residue assumptions.
+// A normalized comparison produces the register value 0 or 1 at every width.
+fn comparisons() {
+    let mut checked = 0;
+    for w in 1..=64 {
+        println!("(push)\n(declare-const x (_ BitVec {w}))\n(declare-const y (_ BitVec {w}))");
+        let mut cases = Vec::new();
+        for (op, prefix) in [("scmp", "s"), ("ucmp", "u")] {
+            for out in 2..=64 {
+                let ir = format!(
+                    "define i{out} @f(i{w} %x, i{w} %y) {{\n%r = call i{out} @llvm.{op}.i{out}.i{w}(i{w} %x, i{w} %y)\nret i{out} %r\n}}"
+                );
+                let mut m = parser::parse(&ir).unwrap();
+                for optimized in [false, true] {
+                    if optimized {
+                        opt::promote(&mut m);
+                        opt::narrow_unsigned(&mut m);
+                        opt::fold(&mut m);
+                    }
+                    let f = &m.functions[0];
+                    assert_eq!(f.args, [w, w]);
+                    assert_eq!(f.ret, out);
+                    assert_eq!(f.blocks.len(), 1);
+                    let [
+                        Cmp(a, lt, n, Reg(0), Reg(1)),
+                        Cmp(b, ne, k, Reg(0), Reg(1)),
+                        Select(r, Reg(c), Imm(mask), Reg(d)),
+                        Ret(Some(Reg(v))),
+                    ] = f.blocks[0].as_slice()
+                    else {
+                        panic!("{:?}", f.blocks)
+                    };
+                    assert_eq!((*n, *k), (w, w));
+                    assert_eq!(lt, &format!("{prefix}lt"));
+                    assert_eq!(ne, "ne");
+                    assert_eq!((a, b, r), (c, d, v));
+                    assert!(a != b && a != r && b != r && *a >= 2 && *b >= 2 && *r >= 2);
+                    let neg = bv(*mask, out);
+                    let zero = bv(0, out);
+                    let one = bv(1, out);
+                    cases.push(format!("(distinct (ite (bv{lt} x y) {neg} (ite (distinct x y) {one} {zero})) (bvsub (ite (bv{prefix}gt x y) {one} {zero}) (ite (bv{prefix}gt y x) {one} {zero})))"));
+                    checked += 1;
+                }
+            }
+        }
+        println!("(assert (or {}))\n(check-sat)\n(pop)", cases.join("\n"));
+    }
+    assert_eq!(checked, 16128);
+}
+
 fn main() {
     unary_routes();
     println!("(set-logic QF_BV)");
+    comparisons();
     let mut total = 0;
     for w in 1u32..=64 {
         println!("(push)");
