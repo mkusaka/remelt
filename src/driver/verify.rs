@@ -15,12 +15,15 @@ impl Drop for Work {
     }
 }
 fn workspace() -> Result<Work, String> {
-    let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let builder = {
         use std::os::unix::fs::DirBuilderExt;
+        let mut builder = fs::DirBuilder::new();
         builder.mode(0o700);
-    }
+        builder
+    };
+    #[cfg(not(unix))]
+    let builder = fs::DirBuilder::new();
     let root =
         fs::canonicalize(env::temp_dir()).map_err(|_| "cannot locate temporary directory")?;
     for n in 0..16 {

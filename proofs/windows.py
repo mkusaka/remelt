@@ -6,12 +6,12 @@ import sys
 
 
 def extract(source):
-    # Start after address and permission checks. Preserve the order of the
-    # slice bindings and checked reads. Reject unrecognized fallback code.
-    def body(signature):
-        start, = re.findall(r"^    pub\(crate\) fn " + signature + r" (\{.*?^    \})",
-                            source, re.M | re.S)
-        return "".join(start.split())
+    # The model starts at a resolved mutable window. Match the load prefix
+    # too, so an early return cannot bypass the modeled reads.
+    def body(signature, indent="    "):
+        start, = re.findall(r"^" + indent + r"pub\(crate\) fn " + signature
+                            + r" (\{.*?^" + indent + r"\})", source, re.M | re.S)
+        return "".join(re.sub(r"^ *//.*$", "", start, flags=re.M).split())
 
     load = body(r"load\(&mut self, ptr: u64, width: u32\) -> Trap<u64>")
     store = body(r"store\(&mut self, ptr: u64, width: u32, value: u64\) -> Trap<\(\)>")
@@ -51,7 +51,17 @@ def extract(source):
             }
             Cells::Tracked(b) => &mut b[range],
         };""".split())
-    _, arms = load.split(read + 'letget=|b:&Option<u8>|b.ok_or("uninitializedbyte");match(width,bytes){')
+    prefix = "".join("""{
+        let mut buf = [0; 8];
+        if readonly_id((ptr >> 32) as u32) {
+            let n = width.div_ceil(8) as usize;
+            let source = Self::global_slice(&self.globals, ptr, n)?;
+            buf.get_mut(..n)
+                .ok_or("invalid load width")?
+                .copy_from_slice(source);
+            return Ok(u64::from_le_bytes(buf) & mask(width));
+        }""".split())
+    before, arms = load.split(read + 'letget=|b:&Option<u8>|b.ok_or("uninitializedbyte");match(width,bytes){')
     writes = "{" + write + "match(width,bytes){"
     orders = {}
     for width in (8, 16, 32, 64):
@@ -81,9 +91,9 @@ def extract(source):
     if store != writes or arms != ("_=>{for(out,byte)inbuf.iter_mut().zip(bytes){*out=get(byte)?;}}}"
                                   "Ok(u64::from_le_bytes(buf)&mask(width))}"):
         raise ValueError("review window store or load fallback")
-    if "letmutbuf=[0;8];" not in load or source.count(
-            "u64::MAX.checked_shr(64u32.saturating_sub(w)).unwrap_or(0)") != 1:
-        raise ValueError("review zero padding and mask")
+    mask = body(r"mask\(w: u32\) -> u64", indent="")
+    if before != prefix or mask != "{u64::MAX.checked_shr(64u32.saturating_sub(w)).unwrap_or(0)}":
+        raise ValueError("review load prefix and mask body")
     return orders
 
 
@@ -131,6 +141,17 @@ def mismatch(width, orders, reverse=False, unmasked=False, skip_last=False, dens
 
 def verify(source, solver):
     orders = extract(source)
+    # Retaining a known expression as a subexpression must not suffice.
+    for old, new in [
+        ("let mut buf = [0; 8];", "let mut buf = [0; 8]; if width == 13 { return Ok(0); }"),
+        ("u64::MAX.checked_shr(64u32.saturating_sub(w)).unwrap_or(0)",
+         "u64::MAX.checked_shr(64u32.saturating_sub(w)).unwrap_or(0) ^ 1"),
+    ]:
+        try:
+            extract(source.replace(old, new, 1))
+        except ValueError:
+            continue
+        raise ValueError("unexpected acceptance of a changed load prefix or mask")
     # Reversed and repeated operands exercise value and initialization checks.
     swapped = extract(source.replace("get(a)?, get(b)?", "get(b)?, get(a)?", 1))
     repeated = extract(source.replace("get(a)?, get(b)?", "get(a)?, get(a)?", 1))
@@ -148,7 +169,7 @@ def verify(source, solver):
     answers = subprocess.check_output([solver, "-in"], input=script, text=True, timeout=120)
     if answers.split() != ["unsat"] * 128 + ["sat"] * 5:
         raise ValueError("review byte windows and negative controls")
-    print("64 widths for dense and tracked byte windows and five negative controls verified")
+    print("64 widths for dense and tracked byte windows, five solver and two source controls verified")
 
 
 if __name__ == "__main__":

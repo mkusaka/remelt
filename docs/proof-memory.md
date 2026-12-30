@@ -50,7 +50,9 @@ evidence.
 [The byte window check](../proofs/windows.py) starts after a successful
 mutable access. It inspects the load arms in order and extracts each
 sequence of checked byte reads. It also checks the store arms, fallback
-loops and mask expression. Z3 compares a lane-by-lane model with a
+loops, the complete mask body and the prefix before the mutable load.
+Two source controls require rejection of an early return for width 13
+and a low-bit flip after the mask computation. Z3 compares a lane-by-lane model with a
 whole-word specification for every integer width from 1 through 64
 in each representation. The original eight bytes and the store value
 are symbolic. Tracked cells have symbolic initialization flags. Dense

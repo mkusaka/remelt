@@ -1173,7 +1173,7 @@
       "tool": "Z3 4.16.0",
       "source": "proofs/windows.py",
       "kind": "predicate",
-      "scope": "Check dense and tracked writable byte windows at widths 1 through 64, including initialized loads, little-endian values, store masks and preserved suffix bytes and flags. Five negative controls."
+      "scope": "Check dense and tracked writable byte windows at widths 1 through 64, including initialized loads, little-endian values, store masks and preserved suffix bytes and flags. Five solver controls and two source controls for the complete load prefix and mask body."
     },
     {
       "tool": "Z3 4.16.0",
@@ -1302,7 +1302,7 @@
     "src/driver/abi_handle.rs": "56427de256b25bcef8f610556185ef6aac6ee0eb2612e42bb00eeb43b7a44903",
     "src/driver/abi_session.rs": "90aeb5349e155736e3913667fd783a4c0a531ffc62576cfafb40cf6b1525dc7f",
     "src/driver/process.rs": "ff873bcc58f5f62a175bf4b07a1fe9ad26de3706f699f1b1cc43fd392ac500bb",
-    "src/driver/verify.rs": "b69e94e2a492ae4d89d82cf378a746500eeea102d63583b83937113e45957cc2",
+    "src/driver/verify.rs": "52bf6a526a8b219301c2b098f1c5f80e2ea0f553616b33f92b972bea91993f4d",
     "src/float_tests.rs": "a34772736dce0475b2666fa4e527eca72b60307034427c29048f798bb3066d01",
     "src/global_tests.rs": "2e8ebac0fa42545fac7bc3fcb8474fdfae66d2ec374a63765b8e9cfad1db4267",
     "src/heap_tests.rs": "cef7c6788bb03d966dee506caf7724192d266dba96abe6880f0d41ab74b2c2e9",
@@ -1434,7 +1434,7 @@
     "proofs/copy_prefix.py": "205362f5f364ee143cbd05a41588fda33e3e62a5f168ef194e0380ae65c2d8d6",
     "src/saved_location.rs": "6e4fa4a65807b2af874b6f7ffd6e57c343b648f71d2d72e413b8ebdfabc6f22e",
     "proofs/saved_location.py": "749fc3c6a38c037657d1ed331556f6498d053043bd85c17e0b9040cf487d66ae",
-    "proofs/windows.py": "0b353b7dd3351c83b455b9565b0b2fe7740913b77a96884bf8515854fe58c3ff",
+    "proofs/windows.py": "737cd9b69788303d153a1420cb2dedc86eb87910cd47119bd8876b3c0e766cb8",
     "proofs/buffer_import.py": "b9986b7e4e9981d92c02a7b9dc02fe58a5e45d07036a2120afea483aa79c2b6f",
     "proofs/saturating_shift.py": "ec3112fff7d1750e233f330d2c419ca35fec5bced2ce87c369880cdc6c182a26",
     "proofs/loop_slots.py": "fca2d1d8af049e145cc927d08cc41b90bc15e86e02a064b0ccb2c1b6a3c0274f",

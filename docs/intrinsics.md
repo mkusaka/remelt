@@ -52,7 +52,18 @@ register, expansion and fuel budgets.
 Run `bash scripts/prove-intrinsics.sh` with Z3 on PATH. The
 [certificate generator](../proofs/intrinsics.rs) invokes the actual
 frontend, including deferred shift guards, before and after optimization.
-It interprets the resulting operations as bit-vector terms and rejects
+It first checks 432 partial two-lane comparison routes through masked
+selection, 10,880 vector three-way comparison routes and 15,232 unary
+routes. The partial comparison checks cover all integer predicates for
+i32 and i64, all floating predicates for float and double, and pointer
+equality and inequality. They check the operation and operands, then
+consider both predicate outcomes for either live lane and
+all extraction indices. They assume scalar predicate semantics.
+
+The generator then emits 128 solver queries. The first 64 cover 16,128
+[scalar three-way comparisons](#three-way-comparisons). The remaining
+64 cover 13,152 lowerings, grouped by operand width. The generator
+interprets the resulting operations as bit-vector terms and rejects
 unrecognized instructions, mismatched widths, undefined registers and
 unexpected control flow. For each width the solver seeks a wrong return,
 a triggered guard or an oversized shift.
@@ -67,8 +78,8 @@ unsigned remainder explicitly. The saturation reference uses an extra
 signed bit and clamps before truncation. The hint cases compare against
 the original input. The probability example uses 0.75.
 
-The 64 solver queries cover 12,064 lowerings across both modes.
-Of these, 2,720 check signed vector saturation. For each integer lane
+The second group includes 9,344 scalar integer lowerings and 2,720
+signed vector saturation lowerings across both modes. For each integer lane
 width and every lane of every supported vector length, the probe inserts
 two arbitrary values into the selected lane of otherwise zero vectors,
 then checks the extracted result against the widened signed clamp.
@@ -79,6 +90,11 @@ produced a counterexample. These are translation checks for the lowered
 instruction sequences. They assume the specified scalar operation
 semantics and do not model rustc or the full runtime.
 
+The other 1,088 lowerings in this group check vector fabs and copysign
+on float and double. The expected result combines the magnitude bits of
+the first operand with a zero sign or the sign bit of the second operand.
+This covers signed zeros and NaN payloads without a floating conversion.
+
 [Interpreter tests](../tests/intrinsics.rs) cover all signed byte pairs,
 distinct funnel inputs at every width and invalid probability and overload
 forms. [Native comparisons](../tests/computed_goto.rs) use Clang's rotate
@@ -86,7 +102,9 @@ and signed saturation builtins in a single C function at -O0, -O1, -O2,
 -O3, -Os and -Oz. Each generated LLVM module runs unchanged under Clang,
 the interpreter and both emitted Rust modes for 256 inputs.
 
-The same runner checks 7,616 unary lane selections structurally. Each
+The structural checks cover 7,616 unary selections in fully defined
+vectors and 7,616 with alternating lanes missing. They also require the
+parser to reject 3,808 constant extractions of missing lanes. Each
 argument is a different SSA input. For each vector length from 1 to 16
 and each extraction position, the result must depend on that input
 through exactly the requested unary operation at the right width.
@@ -110,7 +128,7 @@ of Rust's integer methods. They do not cover LLVM's true poison flag.
 
 On a slower machine, REMELT_INTRINSIC_TIMEOUT sets the Z3 wall-clock
 limit in seconds for the batched intrinsic queries. The default is 240.
-All 64 answers must still be unsat.
+All 128 answers must be unsat.
 
 ## Three-way comparisons
 
