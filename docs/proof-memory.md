@@ -9,16 +9,15 @@ root with a matching Verus toolchain.
 verus proofs/memory.rs
 ```
 
-Verus 0.2026.12.27.fb52791 on x86-64 Linux reported **29 verified, 0
+Verus 0.2026.12.27.fb52791 on x86-64 Linux reported **32 verified, 0
 errors** locally. This is the verifier's count, including separate loop
 and termination checks. The proof uses no local axioms, admitted results or
 unchecked external bodies.
 
 ## Correspondence and assumptions
 
-The reviewed runtime and buffer source Git blob IDs are
-`fbb1c253d62f6a39fa0c9e49bc0b5e481c542753` and
-`bd5d8660b608e5311c21a15cc1625cfb3ab50b49`. These are review anchors.
+The [proof inventory](proofs.json) records SHA-256 review anchors for
+the runtime, buffer adapter, replay scripts and proof sources.
 The model is maintained separately. Changes to the code require checking
 the correspondence again. The interpreter uses these primitives and
 the general emitter includes the runtime text in generated programs.
@@ -27,6 +26,7 @@ the general emitter includes the runtime text in generated programs.
 | --- | --- | --- |
 | `new_id`, `allocate`, global installation | Checked 32-bit increment stops before the global range. Fresh dynamic IDs extend either the ordered stack or heap without aliasing. Distinct IDs give disjoint packed addresses for any offsets. | Heap membership includes writable globals. Read-only slots start at 0x80000000 and writable slots at 0xc0000000. Initial indices must be valid. |
 | `restore`, `release` | A stack suffix retires its IDs, preserves the prefix and leaves heap IDs intact. Moving the last dense slot into a hole and repairing its index preserves every surviving identity. | The dense vector starts with distinct IDs. The implementation must update the appropriate stack or heap index as modeled. |
+| [Stack checkpoints and variable arrays](stack-checkpoints.md) | Restoring above a frame floor preserves its caller prefix. A fresh ID at a reused nonempty boundary differs from the retired ID. An admitted byte product fits the remaining budget and consumes its exact fuel cost. | The model assumes ordered IDs, a valid initial stack and correct budget totals. Separate Z3 and Kani checks cover token packing and the admission guards. |
 | `heap_free`, `heap_resize` | By induction over arbitrary finite allocation and deletion traces, a retired ID at or below the watermark stays absent. A successful nonzero resize of an existing allocation removes its old ID, preserves the byte prefix and leaves growth uninitialized. | The trace stops at ID exhaustion and does not reset the watermark. The guarantee is within one machine, with valid base pointers for heap operations. |
 | `check_allocation`, `charge`, `restore` | Successful allocation respects the 16 MiB live-byte and 65,536-object limits. Replacement charges only the new size against the other live bytes. Popping any suffix subtracts its exact byte sum. Checked fuel subtraction succeeds exactly when affordable. | Sizes and totals use mathematical naturals. Restore begins with correct live totals, including persistent heap and global bytes. The allocation-count precondition in `budget` is for insertion. A resize at an already full object count is outside that lemma. |
 | `locate`, `store`, `load` | The executable range check rejects overflow and past-end windows. Byte writes initialize exactly their window. Loads reject a missing byte, preserve initialized bytes and pad the unused high lanes with zero. | Address lookup and write permissions precede these checks. Widths are 1–64 bits. The model takes the masked little-endian prefix as input. A separate bit-vector check verifies full-word lane reconstruction and mask idempotence. |

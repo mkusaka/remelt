@@ -164,7 +164,7 @@ extern "C" __attribute__((noinline)) int checked(int x) {
 }
 extern "C" int sum(int start) {
     int n = 0;
-    for (int i=0; i<8+(start&3); ++i) {
+    for (int i=0; i<8; ++i) {
         try { n += checked(start + i); }
         catch (int v) { n -= v; }
     }

@@ -179,6 +179,43 @@ impl Decoder<'_, '_> {
         Ok(vec![Some(Val::Reg(result)), Some(Val::Reg(flag))])
     }
 
+    // All fields select the same predecessor. The record marker must
+    // dominate that edge, not the block that merges the incoming values.
+    fn record_phi(&mut self, c: &mut Cursor<'_>, types: &[Ty]) -> Parsed<Vec<Option<Val>>> {
+        let mut components = vec![Vec::new(); types.len()];
+        loop {
+            c.expect("[")?;
+            *self.expansion_budget = self
+                .expansion_budget
+                .checked_sub(types.len() - 1)
+                .ok_or("aggregate phi edge budget exceeded")?;
+            let is_reg = c.0.trim_start().starts_with('%');
+            let fields = self.record_operand(c, types)?;
+            c.expect(",")?;
+            let pred = self.label(c)?;
+            if is_reg {
+                let usage = self.uses.last_mut().ok_or("missing aggregate phi use")?;
+                usage.block = pred;
+                usage.pos = usize::MAX;
+                usage.edge_to = Some(self.block);
+            }
+            for (edges, value) in components.iter_mut().zip(fields) {
+                edges.push((pred, value.ok_or("poison aggregate phi input")?));
+            }
+            c.expect("]")?;
+            if !c.take(",") {
+                break;
+            }
+        }
+        let mut fields = Vec::with_capacity(types.len());
+        for edges in components {
+            let field = self.temp_reg()?;
+            self.lowered_prefix.push(Inst::Phi(field, edges));
+            fields.push(Some(Val::Reg(field)));
+        }
+        Ok(fields)
+    }
+
     pub(super) fn aggregate_inst(
         &mut self,
         op: &str,
@@ -186,7 +223,9 @@ impl Decoder<'_, '_> {
         dst: Option<usize>,
     ) -> Parsed<Inst> {
         let types = c.field_types()?;
-        let fields = if op == "call" {
+        let fields = if op == "phi" {
+            self.record_phi(&mut c, &types)?
+        } else if op == "call" {
             self.overflow_call(&mut c, &types)?
         } else {
             let mut fields = self.record_operand(&mut c, &types)?;

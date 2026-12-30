@@ -18,3 +18,5 @@ bash scripts/prove-intrinsics.sh
 python3 -B proofs/scalar.py "$remelt" "$solver"
 python3 -B proofs/validate.py "$remelt" "$solver"
 python3 -B proofs/stack.py "$solver"
+python3 -B proofs/order.py "$solver"
+python3 -B proofs/heapsort.py "$solver"

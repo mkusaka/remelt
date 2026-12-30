@@ -138,3 +138,47 @@ fn signed_extremes_and_small_widths() {
         }
     }
 }
+
+#[test]
+fn record_phi_selects_every_field_from_the_same_predecessor() {
+    let ir = r#"
+define i32 @choose(i1 %which, i32 %x) {
+entry:
+  %dest = alloca i32
+  br i1 %which, label %yes, label %no
+yes:
+  %a = insertvalue {ptr,i32} poison, ptr %dest, 0
+  %b = insertvalue {ptr,i32} %a, i32 %x, 1
+  br label %join
+no:
+  br label %join
+join:
+  %record = phi {ptr,i32} [ %b, %yes ], [ {ptr null, i32 11}, %no ]
+  %addr = extractvalue {ptr,i32} %record, 0
+  %v = extractvalue {ptr,i32} %record, 1
+  %null = icmp eq ptr %addr, null
+  %extra = zext i1 %null to i32
+  %out = add i32 %extra, %v
+  ret i32 %out
+}"#;
+    let mut m = parser::parse(ir).unwrap();
+    for optimized in [false, true] {
+        if optimized {
+            opt::promote(&mut m);
+            opt::narrow_unsigned(&mut m);
+            opt::fold(&mut m);
+        }
+        codegen::generate(&m).unwrap();
+        assert_eq!(interpreter::run(&m, "choose", &[0, 37], 100), Ok(12));
+        assert_eq!(interpreter::run(&m, "choose", &[1, 37], 100), Ok(37));
+    }
+    for bad in [
+        ir.replace("{ptr null, i32 11}", "%b"),
+        ir.replace("%b, %yes", "%a, %yes"),
+        ir.replace("%b, %yes", "%b, %no"),
+        ir.replace("i32 11", "i64 11"),
+        ir.replace("{ptr null, i32 11}", "poison"),
+    ] {
+        assert!(parser::parse(&bad).is_err());
+    }
+}

@@ -143,3 +143,140 @@ fn last_match_includes_terminator_and_requires_complete_string() {
     assert_eq!(search(&mut [255, 65, 255, 0], u64::MAX), Ok(2));
     assert!(search(&mut [65, 65], 65).is_err());
 }
+
+#[test]
+fn guest_ordering_callbacks_match_native() {
+    let root = env::temp_dir().join(format!("remelt-order-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let w = Work(root);
+    let clang = env::var_os("CLANG").unwrap_or_else(|| "clang".into());
+    fs::write(
+        w.0.join("order.c"),
+        r#"
+#include <stdlib.h>
+static int compare(const void *a, const void *b) {
+    int x = *(const int *)a, y = *(const int *)b;
+    return (x > y) - (x < y);
+}
+static int descending(const void *a, const void *b) {
+    return compare(b, a);
+}
+unsigned long probe(unsigned seed) {
+    int data[17];
+    unsigned n = seed % 18;
+    unsigned state = seed;
+    for (unsigned i = 0; i < n; i++) {
+        state = state * 1103515245u + 12345u;
+        data[i] = (int)((state >> 18) & 15) - 8;
+    }
+    int (*compare_fn)(const void *, const void *) = seed & 2 ? descending : compare;
+    qsort(data, n, sizeof(int), compare_fn);
+    unsigned long hash = 1;
+    for (unsigned i = 0; i < n; i++) hash = hash * 31 + data[i];
+    int key = (int)((seed >> 2) % 21) - 10;
+    int *p = bsearch(&key, data, n, sizeof(int), compare_fn);
+    return hash * 64 + (p ? *p + 10 : 0);
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        w.0.join("driver.c"),
+        r#"
+#include <stdio.h>
+unsigned long probe(unsigned);
+int main(void) { for(unsigned i=0; i<72; i++) printf("%lu\n",probe(i)); }
+"#,
+    )
+    .unwrap();
+    for level in ["-O0", "-O2"] {
+        w.invoke(Command::new(&clang).args([
+            level,
+            "-fno-builtin",
+            "-fno-vectorize",
+            "-fno-slp-vectorize",
+            "-S",
+            "-emit-llvm",
+            "order.c",
+            "-o",
+            "order.ll",
+        ]));
+        w.invoke(Command::new(&clang).args(["order.ll", "driver.c", "-o", "native"]));
+        let expected = w.invoke(&mut Command::new(w.0.join("native")));
+        let mut m = parser::parse(&fs::read_to_string(w.0.join("order.ll")).unwrap()).unwrap();
+        if level == "-O2" {
+            opt::promote(&mut m);
+            opt::narrow_unsigned(&mut m);
+            opt::fold(&mut m);
+        }
+        assert!(interpreter::run(&m, "probe", &[17], 100).is_err());
+        for (x, v) in String::from_utf8_lossy(&expected).lines().enumerate() {
+            assert_eq!(
+                interpreter::run(&m, "probe", &[x as u64], 100000).unwrap(),
+                v.parse::<u64>().unwrap(),
+                "{level} seed {x}"
+            );
+        }
+        let mut src = codegen::generate(&m).unwrap();
+        src.push_str(r#"fn main(){assert!(run("probe",&[17],100).is_err());for x in 0..72 {println!("{}",run("probe",&[x],100000).unwrap());}}"#);
+        fs::write(w.0.join("client.rs"), src).unwrap();
+        w.invoke(Command::new("rustc").args([
+            "--edition=2024",
+            "-Funsafe-code",
+            "-C",
+            "link-arg=-fuse-ld=mold",
+            "client.rs",
+        ]));
+        assert_eq!(w.invoke(&mut Command::new(w.0.join("client"))), expected);
+    }
+}
+
+#[test]
+fn ordering_checks_ranges_comparators_and_records() {
+    let source = r#"
+declare void @qsort(ptr, i64, i64, ptr)
+declare ptr @bsearch(ptr, ptr, i64, i64, ptr)
+define i32 @cmp(ptr %a, ptr %b) {
+  %a8 = load i8, ptr %a
+  %b8 = load i8, ptr %b
+  %x = zext i8 %a8 to i32
+  %y = zext i8 %b8 to i32
+  %v = sub i32 %x, %y
+  ret i32 %v
+}
+define i64 @ordered(ptr %array, i64 %n, i64 %width) {
+  call void @qsort(ptr %array, i64 %n, i64 %width, ptr @cmp)
+  %key = alloca i8
+  store i8 200, ptr %key
+  %p = call ptr @bsearch(ptr %key, ptr %array, i64 %n, i64 %width, ptr @cmp)
+  %missing = icmp eq ptr %p, null
+  %a = ptrtoint ptr %array to i64
+  %b = ptrtoint ptr %p to i64
+  %dist = sub i64 %b, %a
+  %result = select i1 %missing, i64 -1, i64 %dist
+  ret i64 %result
+}
+"#;
+    for bad in [
+        source.replace(
+            "declare void @qsort(ptr, i64",
+            "declare void @qsort(ptr, i32",
+        ),
+        source.replace("declare ptr @bsearch", "declare i64 @bsearch"),
+    ] {
+        assert!(parser::parse(&bad).is_err());
+    }
+    let m = parser::parse(source).unwrap();
+    let mut data = [255, 8, 9, 200, 5, 6, 1, 2, 3];
+    let run =
+        |bytes: &mut [u8], n, w| interpreter::run_with_buffer(&m, "ordered", bytes, &[n, w], 10000);
+    assert_eq!(run(&mut data, 0, 3), Ok(u64::MAX));
+    assert_eq!(run(&mut data, 1, 3), Ok(u64::MAX));
+    assert_eq!(run(&mut data, 3, 3), Ok(3));
+    assert_eq!(data, [1, 2, 3, 200, 5, 6, 255, 8, 9]);
+    for (n, w) in [(3, 0), (2, u64::MAX), (u64::MAX, 1), (4, 3)] {
+        assert!(run(&mut data, n, w).is_err());
+    }
+    assert!(interpreter::run(&m, "qsort", &[0, 2, 1, 0], 1000).is_err());
+    assert!(interpreter::run(&m, "bsearch", &[0, 0, 1, 1, 0], 1000).is_err());
+}

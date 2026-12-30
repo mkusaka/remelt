@@ -933,3 +933,79 @@ define ptr @new_object() {
     );
     build_and_run(&code, "stable_session_tokens");
 }
+
+#[test]
+fn split_dispatch_unwinds_to_the_saved_group_at_the_depth_boundary() {
+    use std::fmt::Write;
+    let mut ir = String::from(
+        r#"
+@_ZTIi = external constant ptr
+declare i32 @__gxx_personality_v0(...)
+declare ptr @__cxa_allocate_exception(i64)
+declare void @__cxa_throw(ptr, ptr, ptr)
+declare ptr @__cxa_begin_catch(ptr)
+declare void @__cxa_end_catch()
+
+define i32 @outer(i8 %depth) personality ptr @__gxx_personality_v0 {
+entry:
+  %result = invoke i32 @descend(i8 %depth) to label %b0 unwind label %caught
+b0:
+  %normal = phi i32 [ %result, %entry ]
+"#,
+    );
+    for i in 1..=256 {
+        writeln!(ir, "  br label %b{i}\nb{i}:").unwrap();
+    }
+    ir.push_str(
+        r#"
+  ret i32 %normal
+caught:
+  %pad = landingpad { ptr, i32 } catch ptr null
+  %obj = extractvalue { ptr, i32 } %pad, 0
+  %p = call ptr @__cxa_begin_catch(ptr %obj)
+  %value = load i32, ptr %p
+  call void @__cxa_end_catch()
+  ret i32 %value
+}
+
+define i32 @descend(i8 %n) {
+entry:
+  %slot = alloca i8
+  store i8 %n, ptr %slot
+  %skip = icmp eq i8 %n, 255
+  br i1 %skip, label %ok, label %test
+ok:
+  ret i32 7
+test:
+  %last = icmp eq i8 %n, 0
+  br i1 %last, label %throw, label %next
+next:
+  %less = sub i8 %n, 1
+  %answer = call i32 @descend(i8 %less)
+  ret i32 %answer
+throw:
+  %exception = call ptr @__cxa_allocate_exception(i64 4)
+  store i32 42, ptr %exception
+  call void @__cxa_throw(ptr %exception, ptr @_ZTIi, ptr null)
+  unreachable
+}
+"#,
+    );
+    let m = remelt::parser::parse(&ir).unwrap();
+    let mut code = generate(&m).unwrap();
+    assert!(code.contains("fn step_0_8("));
+    code.push_str("fn main() { let mut instance = Instance::new();\n");
+    for (depth, expected) in [
+        (255, Ok(7)),
+        (0, Ok(42)),
+        (62, Ok(42)),
+        (255, Ok(7)),
+        (63, Err("call depth".to_string())),
+    ] {
+        let actual = remelt::interpreter::run(&m, "outer", &[depth], 10000);
+        assert_eq!(actual, expected);
+        writeln!(code,"assert_eq!(instance.run(\"outer\",&[{depth}],10000).as_ref().map_err(String::as_str).copied(),{expected:?});").unwrap();
+    }
+    code.push('}');
+    build_and_run(&code, "unwind-groups");
+}

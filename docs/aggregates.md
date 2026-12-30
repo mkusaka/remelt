@@ -9,8 +9,15 @@ constant list, `zeroinitializer` or a `poison` seed. An insertion creates a
 new value. It leaves all other fields and the original record unchanged.
 An explicit poison field may be overwritten, but extracting it is rejected.
 
+A record `phi` accepts earlier record definitions, constant records and
+`zeroinitializer` with fully initialized fields. Each incoming definition
+must dominate the corresponding predecessor edge. Lowering creates one
+scalar PHI for each field and charges the extra incoming edges to the
+expansion budget. The [exception test](../tests/exceptions.rs) exercises
+merged `{ ptr, i32 }` records from several landing pads in optimized code.
+
 This is an SSA representation with no byte layout. Named aggregates,
-nested fields, arrays, aggregate loads and stores, aggregate PHIs, and
+nested fields, arrays, aggregate loads and stores, forward record references and
 general record parameters and returns remain unsupported. Records and
 vectors share the module budget of 65,536 additional scalar instructions
 and the per-function limit of 16,384 registers.

@@ -34,6 +34,8 @@ fn link_libc(input: &str, bodies: &mut Vec<Body<'_>>) -> Parsed<()> {
                 | "memchr"
                 | "strchr"
                 | "strrchr"
+                | "bsearch"
+                | "qsort"
         ) && needed.insert(name, line).is_some()
         {
             return Err("duplicate C library declaration".into());
@@ -42,7 +44,8 @@ fn link_libc(input: &str, bodies: &mut Vec<Body<'_>>) -> Parsed<()> {
     if needed.is_empty() {
         return Ok(());
     }
-    for source in include_str!("libc.ll").split_terminator("\n}") {
+    for source in [include_str!("libc.ll"), include_str!("libc-order.ll")]
+        .into_iter().flat_map(|s| s.split_terminator("\n}")) {
         let mut lines = source.trim_start().lines();
         let Some(first) = lines.next().filter(|s| s.starts_with("define ")) else {
             continue;

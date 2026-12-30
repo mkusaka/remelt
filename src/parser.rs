@@ -1307,7 +1307,9 @@ impl Decoder<'_, '_> {
             }
             return self.vector_inst(op, c, dst);
         }
-        if matches!(op, "insertvalue" | "extractvalue") || (op == "call" && c.peek() == Some("{")) {
+        if matches!(op, "insertvalue" | "extractvalue")
+            || (matches!(op, "call" | "phi") && c.peek() == Some("{"))
+        {
             return self.aggregate_inst(op, c, dst);
         }
         let ins = match op {
