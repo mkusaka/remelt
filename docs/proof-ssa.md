@@ -128,3 +128,23 @@ lemma proves that a poisoned input or a match with the exceptional
 bit pattern makes the lane poison. Otherwise it preserves the unary
 result. The payload operation is total, including on the exceptional
 input. The proof is independent of the other lanes.
+
+## Block-local registers
+
+For large split dispatchers, [the emitter](../src/block_locals.rs)
+classifies each virtual register by a scan of the function. A read
+precedes the destination write of its own instruction. Arguments are
+shared from the start. A read before definition, a second definition
+or a read from another block makes the register permanently shared.
+Only scalar, freeze, load and GEP definitions in blocks without PHIs,
+calls, landing pads or unwind transfers qualify for a Rust binding.
+
+The `block_lifetime` lemma proves that every accepted slot begins with
+one eligible definition and all subsequent accesses are reads in that
+same block. The `split_register_write` lemma shows that updating the
+selected storage preserves the logical register file and that writing a
+local leaves the frame unchanged. These are models. They assume complete
+enumeration of the instruction operands, correct eligibility decisions
+and the same expression values on both paths. The [dispatch regression
+test](../tests/generated.rs) compares generated code with interpretation
+across fuel limits, including a trapping division and a live-out value.

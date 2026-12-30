@@ -725,7 +725,7 @@
       "kind": "model",
       "source": "proofs/ssa.rs",
       "contract": "docs/proof-ssa.md",
-      "verified_obligations": 19,
+      "verified_obligations": 22,
       "functions": [
         "staged_suffix",
         "parallel_phi",
@@ -741,7 +741,9 @@
         "freeze_refines",
         "masked_conversion",
         "exceptional_unary",
-        "guarded_count"
+        "guarded_count",
+        "block_lifetime",
+        "split_register_write"
       ]
     },
     {
@@ -1082,6 +1084,12 @@
       "source": "proofs/byte_fields.py",
       "kind": "symbolic_execution",
       "scope": "Check generated single-block integer insert and extract arms for b8, b16, b32 and b64, all fitting integer widths and i32 offsets. Verify result bits, poison and shift bounds against fixed slices. Include mutated bounds and shifts."
+    },
+    {
+      "tool": "Z3 4.16.0",
+      "source": "proofs/relative.py",
+      "kind": "symbolic_execution",
+      "scope": "Check private relative tables by prefix induction over up to 256 entries and compare the generated three-entry example in both modes. Include stride, tag, lookup and guard mutations."
     }
   ],
   "reviewed_sources": {
@@ -1092,7 +1100,7 @@
     "src/buffer.rs": "50f243c974f6642201fada62b63899a8e42582dbc3b21a3229ea8fbe59525fc6",
     "src/buffer_position.rs": "691df9b2715254677621de9126154f063a62e43c94eea2891e4a4e69c8efffbf",
     "src/cleanup.rs": "83962d558b118842d8f57d5839bc8b9ae14651629ccb1a50331cbbb7ca311e2b",
-    "src/codegen.rs": "d5e37d13f2a9ab1e49c3ba89ba93520a71df5d9e70a05c9a479eea495267ae5f",
+    "src/codegen.rs": "d950d280f0337928f9c6a1878012982444432afb3a315a06b6744e1bf8e3a04c",
     "src/counted.rs": "356e0e1edee619d7760e3b2b008ce344b9412a70e047ee7a1fb7f9a2f3168a0d",
     "src/dag.rs": "a2817f8b9d861ec5b412b24e90c0f38e4cf9838c7f2579c2c64f14dc35db3ef7",
     "src/dominance.rs": "db12e57a2764e8913b2a93f3d9afe5ea130974900fdcb799588932ebdbaa735c",
@@ -1141,7 +1149,7 @@
     "proofs/overflow.rs": "f2ad8084f7b93e5b752d4d32aa7f7f450cceedccefcabdfe0a25071da78790c7",
     "proofs/session.rs": "7d036fa0efaf2131459a5b50accb494bc8059d9764c5955a1ef1486c0c68651e",
     "proofs/slots.rs": "b88cd73c37e0e53cf5d2662f24cd4a02da983aa38b85402968ceb494ac3170d2",
-    "proofs/ssa.rs": "c6080b10186fccf1f86e7aecea2beeab95eba49cfa25085d5bb25622515a0d4c",
+    "proofs/ssa.rs": "265a6dbf9ed8cd69144e0efb7c5639e5b166510f46554b372b3fedcca08b9524",
     "proofs/translation.rs": "2fcde9b1f7f6fd15ac4a7b4cf1b42538044cc03a274147f334748c489bdac88f",
     "proofs/worklist.rs": "a37f49242bb8fb75c08aae33dc79ed23e0dc0390c706c2a803c420ce05aafedd",
     "proofs/address.py": "a522edb4e98f4c643e1267d6b394e4dc292d884a6421fd223c54e825b87fc25a",
@@ -1186,7 +1194,7 @@
     "scripts/prove-promotion.sh": "1b3c2d78e4fb5bb84cf3347b37b51bf6ee2189ae46685a90cf60d7f85f92435a",
     "scripts/prove-scalar-buffer.sh": "a369ca27bd5989de32a33bf71aedda4cb2c73cfd79e9b6c0cd91b873d74d7e6a",
     "scripts/prove-shift.sh": "5072fbe10806a33022bbb556f12c072c0a1f549625eab2423af8b5b98f5c4e3e",
-    "scripts/prove-symbolic.sh": "13e7170a5471f0cec8052121a34a6816b5732241182f7c946bc2eee4589c374c",
+    "scripts/prove-symbolic.sh": "bf61c81d50497ad2f5a6075ec7f1cac2c11f31de0b2414b5d5e246f56ad66261",
     "scripts/prove-vector.sh": "82d5b952c823c80a5376f2166b498eb96318b54fb9323d848c2d7f070e78f937",
     "src/callbr.rs": "171dc9d3e542b0b7f19b1a829beeeca43d735fc02cdd2ce4bdd4917d8bbb3547",
     "proofs/validate.py": "5966c8392b3e5fa8cc4b7e92387a6256e8eb3f20fd4289fe23c02c1c07b449f3",
@@ -1226,7 +1234,9 @@
     "src/class_tables.rs": "f836939e78ac314e2350ecdd1bc005cc77808427878eafe5cf561f584ac5e1fb",
     "proofs/pointer_mask.py": "90d8a2ad6a67cf76c446fe5ae7650f1615ae174d98cb6edae334de6d6118f7e2",
     "proofs/byte_fields.py": "da26ab36db829005d9e75bf05c380ebdbf6dc43cfa9bc07219f6eaf693a3ce52",
-    "src/relative.rs": "3c5bd6bb6073a5da7198e8f16903eaff9a756b76124c61fb73eb194334019597"
+    "src/relative.rs": "3c5bd6bb6073a5da7198e8f16903eaff9a756b76124c61fb73eb194334019597",
+    "src/block_locals.rs": "d15666bfd665813b0a3294c7c6c34e742dbdc41ee171a73a7d7baa165d0a676a",
+    "proofs/relative.py": "20d08f7c10c4ddd1aefdaca0b2edbd546eb85fe9f2fcf87fdfcbfd346238ce7a"
   },
   "not_proven": [
     "Universal correctness of arbitrary LLVM input, parsing, code generation or lowering.",

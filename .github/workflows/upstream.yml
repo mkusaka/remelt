@@ -98,3 +98,5 @@ jobs:
         run: bash scripts/compat-expected.sh --all
       - name: Compare Itanium virtual and direct calls
         run: bash scripts/compat-virtual.sh --all
+      - name: Compare QOI memory encoding and decoding
+        run: bash scripts/compat-qoi.sh --all

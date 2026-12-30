@@ -3,7 +3,7 @@ name = "remelt"
 version = "0.2.0"
 edition = "2024"
 license = "MIT"
-description = "Translate integer LLVM IR to standalone safe Rust"
+description = "Translate a checked subset of LLVM IR to standalone safe Rust"
 repository = "https://github.com/mkusaka/remelt"
 
 [lints.rust]

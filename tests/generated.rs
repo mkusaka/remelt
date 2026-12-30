@@ -550,12 +550,37 @@ loop:
 exit:
  ret i64 %total
 }
+define i32 @scratch(i32 %value, i32 %den) {
+entry:
+ %slot = alloca i32
+ store i32 %value, ptr %slot
+ %p = getelementptr i8, ptr %slot, i64 0
+ %n = load i32, ptr %p
+ %q = udiv i32 %n, %den
+ %live = add i32 %q, 3
+ br label %next
+next:
+ %sum = add i32 %live, 9
+ ret i32 %sum
+}
 "#,
     );
     let module = remelt::parser::parse(&ir).unwrap();
     let mut code = generate(&module).unwrap();
     assert!(code.contains("fn step_0_8("));
     assert!(code.contains("while fr.pc.0==2 && fr.pc.1/32==0"));
+    let scratch = code.split_once("fn step_3_0(").unwrap().1;
+    assert!(scratch.contains("let _t3 = gep("));
+    assert!(scratch.contains("let _t4 = m.load(_t3, 32)?;"));
+    assert!(scratch.contains("r[6] = _t5.wrapping_add("));
+    let loop_body = code
+        .split_once("fn step_2_0(")
+        .unwrap()
+        .1
+        .split_once("fn step_3_0(")
+        .unwrap()
+        .0;
+    assert!(!loop_body.contains("let _t"));
     for f in &module.functions {
         assert!(code.contains(&format!("fr.regs.first_chunk_mut::<{}>()", f.regs)));
     }
@@ -572,8 +597,19 @@ exit:
         remelt::interpreter::run(&module, "outer", &[40], 264),
         Ok(42)
     );
+    // Compare local load and divide traps with the interpreter at each
+    // instruction budget, including the transition to the next block.
+    code.push_str("fn check_scratch(){\n");
+    for den in [0, 1, 7] {
+        for fuel in 0..=16 {
+            let expected = remelt::interpreter::run(&module, "scratch", &[91, den], fuel);
+            writeln!(code, "assert_eq!(dispatch(\"scratch\",&[91,{den}],{fuel}),Result::<u64,&str>::from({expected:?}).map_err(String::from));").unwrap();
+        }
+    }
+    code.push_str("}\n");
     code.push_str(
         r#"fn main(){
+        check_scratch();
         let mut m=Machine::new(100);
         let short=Frame::new(0,0,m.mark());
         assert!(matches!(step_0_0(&mut m,&mut vec![],&mut vec![],short),Err("invalid register count")));

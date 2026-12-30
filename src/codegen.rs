@@ -1,5 +1,7 @@
 //! Rust source lowering. Only numeric IDs and escaped literals cross into Rust syntax.
 use crate::{Inst, Module, Val};
+#[path = "block_locals.rs"]
+mod block_locals;
 #[path = "dag.rs"]
 mod dag;
 #[path = "direct_core.rs"]
@@ -517,6 +519,13 @@ impl Default for Instance { fn default()->Self { Self::new() } }
         s.push_str(LOOP);
     }
     for (id, f) in module.functions.iter().enumerate() {
+        let locals = if split {
+            block_locals::analyze(f)
+        } else {
+            Vec::new()
+        };
+        let expr = |v| block_locals::source(v, &locals);
+        let dest = |d| block_locals::destination(d, &locals);
         let mut paired = false;
         for (block, insts) in f.blocks.iter().enumerate() {
             if split && block % GROUP == 0 {
@@ -574,14 +583,14 @@ impl Default for Instance { fn default()->Self { Self::new() } }
                 use Inst::*;
                 match *inst {
                     Nop | Fma(..) | Unary(..) | Bin(..) | Cmp(..) | Cast(..) | Select(..) => {
-                        scalar(&mut s, inst)
+                        scalar_in(&mut s, inst, &locals)
                     }
                     Copy(d, a, n, mv) => {
                         writeln!(s, "m.copy({}, {}, {}, {mv})?;", expr(d), expr(a), expr(n))
                     }
                     Fill(d, v, n) => writeln!(s, "m.fill({}, {}, {})?;", expr(d), expr(v), expr(n)),
                     Unreachable => writeln!(s, r#"return Err("reached unreachable");"#),
-                    Freeze(d, v) => writeln!(s, "r[{d}]={};", expr(v)),
+                    Freeze(d, v) => writeln!(s, "{}={};", dest(d), expr(v)),
                     Guard(v) => {
                         writeln!(s, r#"if {}!=0{{return Err("poison consumed")}}"#, expr(v))
                     }
@@ -593,10 +602,10 @@ impl Default for Instance { fn default()->Self { Self::new() } }
                     StackArray(d, bytes, n) => writeln!(s, "r[{d}] = m.stack_array({bytes},{})?;", expr(n)),
                     StackSave(d) => writeln!(s, "r[{d}] = m.stack_save();"),
                     StackRestore(t) => writeln!(s, "m.stack_restore({},fr.mark)?;", expr(t)),
-                    Load(d, w, p) => writeln!(s, "r[{d}] = m.load({}, {w})?;", expr(p)),
+                    Load(d, w, p) => writeln!(s, "{} = m.load({}, {w})?;", dest(d), expr(p)),
                     Store(w, v, p) => writeln!(s, "m.store({}, {w}, {})?;", expr(p), expr(v)),
                     Gep(d, p, stride, w, i) => {
-                        writeln!(s, "r[{d}] = gep({}, {stride}, {w}, {})?;", expr(p), expr(i))
+                        writeln!(s, "{} = gep({}, {stride}, {w}, {})?;", dest(d), expr(p), expr(i))
                     }
                     Br(to) => writeln!(s, "fr.prev = {block}; fr.pc = ({id},{to},0);"),
                     Cond(c, a, b) => writeln!(
@@ -770,15 +779,28 @@ fn emit_phi_tuple(s: &mut String, group: &[Inst]) -> bool {
 }
 
 fn scalar(s: &mut String, inst: &Inst) -> std::fmt::Result {
+    scalar_in(s, inst, &[])
+}
+
+fn scalar_in(s: &mut String, inst: &Inst, locals: &[bool]) -> std::fmt::Result {
     use Inst::*;
+    let expr = |v| block_locals::source(v, locals);
+    let dest = |d| block_locals::destination(d, locals);
     match *inst {
         Nop => Ok(()),
         Fma(d, w, a, b, c) => {
-            writeln!(s, "r[{d}] = fma({w},{},{},{})?;", expr(a), expr(b), expr(c))
+            writeln!(
+                s,
+                "{} = fma({w},{},{},{})?;",
+                dest(d),
+                expr(a),
+                expr(b),
+                expr(c)
+            )
         }
         Unary(d, ref op, w @ (32 | 64), a) if op == "fneg" => {
             let sign = 1u64 << (w - 1);
-            writeln!(s, "r[{d}] = ({} & mask({w})) ^ {sign}u64;", expr(a))
+            writeln!(s, "{} = ({} & mask({w})) ^ {sign}u64;", dest(d), expr(a))
         }
         Unary(d, ref op, w @ 1..=64, a)
             if matches!(op.as_str(), "ctpop" | "ctlz" | "cttz" | "bitreverse")
@@ -795,7 +817,7 @@ fn scalar(s: &mut String, inst: &Inst) -> std::fmt::Result {
                 _ => "swap_bytes",
             };
             if matches!(w, 8 | 16 | 32 | 64) {
-                return writeln!(s, "r[{d}] = u64::from(({value} as u{w}).{method}());");
+                return writeln!(s, "{} = u64::from(({value} as u{w}).{method}());", dest(d));
             }
             let adjust = match op.as_str() {
                 "ctpop" => String::new(),
@@ -805,10 +827,11 @@ fn scalar(s: &mut String, inst: &Inst) -> std::fmt::Result {
             };
             writeln!(
                 s,
-                "r[{d}] = u64::from(({value} & mask({w})).{method}(){adjust});"
+                "{} = u64::from(({value} & mask({w})).{method}(){adjust});",
+                dest(d)
             )
         }
-        Unary(d, ref op, w, a) => writeln!(s, "r[{d}] = unary({op:?}, {w}, {})?;", expr(a)),
+        Unary(d, ref op, w, a) => writeln!(s, "{} = unary({op:?}, {w}, {})?;", dest(d), expr(a)),
         // Preserve the original precision and evaluation order, including the
         // explicit seed and every rounding step of ordered vector reductions.
         Bin(d, ref op, w @ (32 | 64), a, b)
@@ -826,19 +849,22 @@ fn scalar(s: &mut String, inst: &Inst) -> std::fmt::Result {
             if w == 32 {
                 writeln!(
                     s,
-                    "r[{d}] = u64::from((f32::from_bits({lhs} as u32) {symbol} f32::from_bits({rhs} as u32)).to_bits());"
+                    "{} = u64::from((f32::from_bits({lhs} as u32) {symbol} f32::from_bits({rhs} as u32)).to_bits());",
+                    dest(d)
                 )
             } else {
                 writeln!(
                     s,
-                    "r[{d}] = (f64::from_bits({lhs}) {symbol} f64::from_bits({rhs})).to_bits();"
+                    "{} = (f64::from_bits({lhs}) {symbol} f64::from_bits({rhs})).to_bits();",
+                    dest(d)
                 )
             }
         }
         Bin(d, ref op, w, a, b) if matches!(op.as_str(), "add" | "sub" | "mul") => {
             writeln!(
                 s,
-                "r[{d}] = {}.wrapping_{op}({}) & mask({w});",
+                "{} = {}.wrapping_{op}({}) & mask({w});",
+                dest(d),
                 expr(a),
                 expr(b)
             )
@@ -851,7 +877,8 @@ fn scalar(s: &mut String, inst: &Inst) -> std::fmt::Result {
             };
             writeln!(
                 s,
-                "r[{d}] = ({} {symbol} {}) & mask({w});",
+                "{} = ({} {symbol} {}) & mask({w});",
+                dest(d),
                 expr(a),
                 expr(b)
             )
@@ -876,12 +903,13 @@ fn scalar(s: &mut String, inst: &Inst) -> std::fmt::Result {
                 "fule" => "!(x > y)",
                 "fugt" => "!(x <= y)",
                 "fuge" => "!(x < y)",
-                _ => return writeln!(s, "r[{d}]=cmp({op:?},{w},{},{})?;", expr(a), expr(b)),
+                _ => return writeln!(s, "{}=cmp({op:?},{w},{},{})?;", dest(d), expr(a), expr(b)),
             };
             let bits = if w == 32 { " as u32" } else { "" };
             writeln!(
                 s,
-                "r[{d}] = {{let x=f{w}::from_bits({}{bits});let y=f{w}::from_bits({}{bits});u64::from({predicate})}};",
+                "{} = {{let x=f{w}::from_bits({}{bits});let y=f{w}::from_bits({}{bits});u64::from({predicate})}};",
+                dest(d),
                 expr(a),
                 expr(b)
             )
@@ -894,7 +922,7 @@ fn scalar(s: &mut String, inst: &Inst) -> std::fmt::Result {
                 "uge" | "sge" => ">=",
                 "ult" | "slt" => "<",
                 "ule" | "sle" => "<=",
-                _ => return writeln!(s, "r[{d}]=cmp({op:?},{w},{},{})?;", expr(a), expr(b)),
+                _ => return writeln!(s, "{}=cmp({op:?},{w},{},{})?;", dest(d), expr(a), expr(b)),
             };
             let value = |v| {
                 if op.starts_with('s') {
@@ -903,21 +931,29 @@ fn scalar(s: &mut String, inst: &Inst) -> std::fmt::Result {
                     format!("({} & mask({w}))", expr(v))
                 }
             };
-            writeln!(s, "r[{d}] = u64::from({} {symbol} {});", value(a), value(b))
+            writeln!(
+                s,
+                "{} = u64::from({} {symbol} {});",
+                dest(d),
+                value(a),
+                value(b)
+            )
         }
         Bin(d, ref op, w, a, b) if matches!(op.as_str(), "smin" | "smax" | "umin" | "umax") => {
             let method = if op.ends_with("min") { "min" } else { "max" };
             if op.starts_with('s') {
                 writeln!(
                     s,
-                    "r[{d}] = (signed({}, {w}).{method}(signed({}, {w})) as u64) & mask({w});",
+                    "{} = (signed({}, {w}).{method}(signed({}, {w})) as u64) & mask({w});",
+                    dest(d),
                     expr(a),
                     expr(b)
                 )
             } else {
                 writeln!(
                     s,
-                    "r[{d}] = ({} & mask({w})).{method}({} & mask({w}));",
+                    "{} = ({} & mask({w})).{method}({} & mask({w}));",
+                    dest(d),
                     expr(a),
                     expr(b)
                 )
@@ -931,12 +967,14 @@ fn scalar(s: &mut String, inst: &Inst) -> std::fmt::Result {
             if op == "uadd.sat" {
                 writeln!(
                     s,
-                    "r[{d}] = ({lhs} & mask({w})).saturating_add({rhs} & mask({w})).min(mask({w}));"
+                    "{} = ({lhs} & mask({w})).saturating_add({rhs} & mask({w})).min(mask({w}));",
+                    dest(d)
                 )
             } else {
                 writeln!(
                     s,
-                    "r[{d}] = ({lhs} & mask({w})).saturating_sub({rhs} & mask({w}));"
+                    "{} = ({lhs} & mask({w})).saturating_sub({rhs} & mask({w}));",
+                    dest(d)
                 )
             }
         }
@@ -948,7 +986,8 @@ fn scalar(s: &mut String, inst: &Inst) -> std::fmt::Result {
             };
             writeln!(
                 s,
-                "r[{d}] = ({} & mask({w})).{method}({} & mask({w})).ok_or(\"division by zero\")?;",
+                "{} = ({} & mask({w})).{method}({} & mask({w})).ok_or(\"division by zero\")?;",
+                dest(d),
                 expr(a),
                 expr(b)
             )
@@ -960,7 +999,8 @@ fn scalar(s: &mut String, inst: &Inst) -> std::fmt::Result {
             let denominator = crate::runtime::signed(b, w);
             writeln!(
                 s,
-                "r[{d}] = ((signed({}, {w}) {symbol} {denominator}i64) as u64) & mask({w});",
+                "{} = ((signed({}, {w}) {symbol} {denominator}i64) as u64) & mask({w});",
+                dest(d),
                 expr(a)
             )
         }
@@ -970,30 +1010,39 @@ fn scalar(s: &mut String, inst: &Inst) -> std::fmt::Result {
             match op.as_str() {
                 "ashr" => writeln!(
                     s,
-                    "r[{d}] = ((signed({}, {w}) >> {b}) as u64) & mask({w});",
+                    "{} = ((signed({}, {w}) >> {b}) as u64) & mask({w});",
+                    dest(d),
                     expr(a)
                 ),
-                "lshr" => writeln!(s, "r[{d}] = ({} & mask({w})) >> {b};", expr(a)),
-                _ => writeln!(s, "r[{d}] = ({} << {b}) & mask({w});", expr(a)),
+                "lshr" => writeln!(s, "{} = ({} & mask({w})) >> {b};", dest(d), expr(a)),
+                _ => writeln!(s, "{} = ({} << {b}) & mask({w});", dest(d), expr(a)),
             }
         }
         Cast(d, ref op, w, a, out) if op == "sext" => writeln!(
             s,
-            "r[{d}] = (signed({}, {w}) as u64) & mask({out});",
+            "{} = (signed({}, {w}) as u64) & mask({out});",
+            dest(d),
             expr(a)
         ),
         Cast(d, ref op, w, a, out) if op == "zext" || op == "trunc" => {
-            writeln!(s, "r[{d}] = {} & mask({});", expr(a), w.min(out))
+            writeln!(s, "{} = {} & mask({});", dest(d), expr(a), w.min(out))
         }
         Bin(d, ref op, w, a, b) => {
-            writeln!(s, "r[{d}] = bin({op:?}, {w}, {}, {})?;", expr(a), expr(b))
+            writeln!(
+                s,
+                "{} = bin({op:?}, {w}, {}, {})?;",
+                dest(d),
+                expr(a),
+                expr(b)
+            )
         }
         Cast(d, ref op, w, a, out) => {
-            writeln!(s, "r[{d}] = cast({op:?}, {w}, {}, {out})?;", expr(a))
+            writeln!(s, "{} = cast({op:?}, {w}, {}, {out})?;", dest(d), expr(a))
         }
         Select(d, c, a, b) => writeln!(
             s,
-            "r[{d}] = if {} != 0 {{ {} }} else {{ {} }};",
+            "{} = if {} != 0 {{ {} }} else {{ {} }};",
+            dest(d),
             expr(c),
             expr(a),
             expr(b)

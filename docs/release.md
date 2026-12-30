@@ -116,3 +116,18 @@ and writable globals. It is not a signature for later commits.
 The [0.2.0 development snapshot](consumer-check.md#local-020-development-snapshot)
 also passed the external Rust and C checks locally. Historical results
 apply only to the named artifacts.
+
+## Offline source package
+
+On a clean Linux checkout with Python 3.11 or later, mold and the selected
+Rust toolchain, run `bash scripts/check-crate.sh`. Use `--allow-dirty` only
+to test local edits. The check runs Cargo's packaging and build verification
+in a temporary target directory, then compares the archived Rust, LLVM and
+Python sources with the checkout along with the license, security policy,
+README and example. It builds the CLI from the extracted package and runs
+the triangular input through both the interpreter and a compiled Rust client.
+Each must return 5050. CI uses the clean checkout path.
+
+The printed archive digest identifies this local package. It can vary with
+Cargo and the recorded Git revision. The check does not reserve a registry
+name, upload a crate or establish release provenance.

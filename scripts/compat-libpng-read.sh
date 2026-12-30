@@ -2,12 +2,17 @@
 # Compare libpng in-memory reads with both native C and the original sample bytes.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+case ${LIBPNG_PROFILE:-default} in
+    default) config=;;
+    small) config="-DPNG_NO_READ_ANCILLARY_CHUNKS -DPNG_NO_PROGRESSIVE_READ -DPNG_NO_READ_QUANTIZE";;
+    *) echo 'Invalid LIBPNG_PROFILE' >&2; exit 2;;
+esac
 source scripts/libpng-source.sh
 png=$PWD/libpng-1.6.55
 zlib=$PWD/zlib-1.3.1
 # Generate the official read-only configuration out of tree.
 make -s -f "$png/scripts/pnglibconf.mak" srcdir="$png" CC="$CLANG" \
-    CPPFLAGS="-I$png -I$zlib -DPNG_NO_STDIO -DPNG_NO_SETJMP -DPNG_NO_FLOATING_ARITHMETIC -DPNG_NO_FLOATING_POINT -DPNG_NO_WRITE -DPNG_NO_READ_TRANSFORMS" pnglibconf.h
+    CPPFLAGS="-I$png -I$zlib $config -DPNG_NO_STDIO -DPNG_NO_SETJMP -DPNG_NO_FLOATING_ARITHMETIC -DPNG_NO_FLOATING_POINT -DPNG_NO_WRITE -DPNG_NO_READ_TRANSFORMS" pnglibconf.h
 cat > read.c <<'C'
 #include <png.h>
 #include <string.h>

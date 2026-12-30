@@ -295,5 +295,65 @@ proof fn guarded_count(a: Cell, b: Cell, w: u64)
     }),
 {}
 
+// Project the register walk onto one slot. Reads precede a destination
+// write of the same instruction. A write is eligible only in a block
+// without PHIs, unwind edges or call continuations.
+enum Slot { Unseen, Defined(int), Shared }
+struct Access { block: int, write: bool, eligible: bool }
+
+spec fn scan_slot(events: Seq<Access>, n: int, argument: bool) -> Slot
+    recommends 0 <= n <= events.len(),
+    decreases n,
+{
+    if n <= 0 {
+        if argument { Slot::Shared } else { Slot::Unseen }
+    } else {
+        let state = scan_slot(events, n-1, argument);
+        let a = events[n-1];
+        if a.write {
+            if a.eligible && state == Slot::Unseen { Slot::Defined(a.block) }
+            else { Slot::Shared }
+        } else if state == Slot::Defined(a.block) { state }
+        else { Slot::Shared }
+    }
+}
+
+proof fn block_lifetime(events: Seq<Access>, n: int, argument: bool, block: int)
+    requires 0 <= n <= events.len(),
+    ensures
+        scan_slot(events,n,argument) == Slot::Unseen ==> n == 0 && !argument,
+        scan_slot(events,n,argument) == Slot::Defined(block) ==> (
+            n > 0 && !argument && events[0].write && events[0].eligible
+            && events[0].block == block
+            && forall|i:int| 1 <= i < n ==>
+                !events[i].write && events[i].block == block
+        ),
+    decreases n,
+{
+    if n > 0 {
+        block_lifetime(events,n-1,argument,block);
+        if scan_slot(events,n,argument) == Slot::Defined(block) {
+            assert forall|i:int| 1 <= i < n implies
+                !events[i].write && events[i].block == block by {
+                if i != n-1 { assert(i < n-1); }
+            }
+        }
+    }
+}
+
+// A split register file retrieves locals from bindings and live-outs
+// from the frame. Updating just the selected side preserves every read.
+proof fn split_register_write(full: File, frame: File, bindings: File,
+    local: spec_fn(int) -> bool, d: int, value: u64, i: int)
+    requires full(i) == if local(i) { bindings(i) } else { frame(i) },
+    ensures ({
+        let next_frame = if i == d && !local(d) { value } else { frame(i) };
+        let next_binding = if i == d && local(d) { value } else { bindings(i) };
+        (if local(i) { next_binding } else { next_frame }) ==
+            if i == d { value } else { full(i) }
+        && (local(d) ==> next_frame == frame(i))
+    }),
+{}
+
 }
 fn main() {}

@@ -1,0 +1,160 @@
+// Split dispatch keeps the frame alive across blocks. A temporary may
+// instead live in the Rust arm if every read follows its only definition
+// in the same arm, with no continuation, PHI or unwind boundary.
+use crate::{Function, Inst, InvokeTarget, Val};
+
+#[derive(Clone, Copy)]
+enum Lifetime {
+    Unseen,
+    Defined(usize),
+    Shared,
+}
+
+pub(super) fn analyze(f: &Function) -> Vec<bool> {
+    use Inst::*;
+    use Lifetime::*;
+
+    let mut slots = vec![Unseen; f.regs];
+    slots[..f.args.len()].fill(Shared);
+    for (block, instructions) in f.blocks.iter().enumerate() {
+        let plain = !instructions.iter().any(|i| {
+            matches!(
+                i,
+                Phi(..)
+                    | Call(..)
+                    | Indirect(..)
+                    | Invoke(..)
+                    | Raise(..)
+                    | RaiseTo(..)
+                    | Landing(..)
+            )
+        });
+        for inst in instructions {
+            let dest = operands(inst, |v| {
+                if let Val::Reg(i) = v
+                    && let Some(slot) = slots.get_mut(i)
+                    && !matches!(*slot, Defined(b) if b == block)
+                {
+                    *slot = Shared;
+                }
+            });
+            if let Some(slot) = dest.and_then(|d| slots.get_mut(d)) {
+                *slot = if plain
+                    && matches!(*slot, Unseen)
+                    && matches!(
+                        inst,
+                        Fma(..)
+                            | Unary(..)
+                            | Bin(..)
+                            | Cmp(..)
+                            | Cast(..)
+                            | Select(..)
+                            | Load(..)
+                            | Gep(..)
+                            | Freeze(..)
+                    ) {
+                    Defined(block)
+                } else {
+                    Shared
+                };
+            }
+        }
+    }
+    slots.into_iter().map(|s| matches!(s, Defined(_))).collect()
+}
+
+// Visit reads before the destination. This also keeps hand-built modules
+// with a read before definition or repeated writes on the frame path.
+fn operands(inst: &Inst, mut read: impl FnMut(Val)) -> Option<usize> {
+    use Inst::*;
+    match *inst {
+        Nop | Unreachable | Br(_) | Ret(None) => None,
+        Guard(x)
+        | Free(x)
+        | StackRestore(x)
+        | ExceptionTag(x, ..)
+        | Raise(x)
+        | RaiseTo(x, ..)
+        | Cond(x, ..)
+        | Ret(Some(x)) => {
+            read(x);
+            None
+        }
+        Store(_, x, y) => {
+            read(x);
+            read(y);
+            None
+        }
+        Copy(x, y, z, _) | Fill(x, y, z) => {
+            read(x);
+            read(y);
+            read(z);
+            None
+        }
+        Alloca(d, _) | StackSave(d) => Some(d),
+        Freeze(d, x)
+        | Unary(d, _, _, x)
+        | Cast(d, _, _, x, _)
+        | Load(d, _, x)
+        | Malloc(d, x)
+        | CatchValue(d, x)
+        | NumberLiteral(d, x, _)
+        | StackArray(d, _, x) => {
+            read(x);
+            Some(d)
+        }
+        Bin(d, _, _, x, y)
+        | Cmp(d, _, _, x, y)
+        | Gep(d, x, _, _, y)
+        | Calloc(d, x, y)
+        | Realloc(d, x, y)
+        | Strtod(d, x, y)
+        | NumberIo(d, _, x, y) => {
+            read(x);
+            read(y);
+            Some(d)
+        }
+        Select(d, x, y, z) | Fma(d, _, x, y, z) => {
+            read(x);
+            read(y);
+            read(z);
+            Some(d)
+        }
+        Phi(d, ref edges) => {
+            for &(_, v) in edges {
+                read(v);
+            }
+            Some(d)
+        }
+        Landing(d, selector, ..) => {
+            // Both destinations must be shared in this nonlocal block.
+            read(Val::Reg(selector));
+            Some(d)
+        }
+        Call(d, _, ref args) | Indirect(d, _, _, ref args) | Invoke(d, _, ref args, _, _) => {
+            if let Indirect(_, target, ..) | Invoke(_, InvokeTarget::Callback(target, _), ..) = inst
+            {
+                read(*target);
+            }
+            args.iter().copied().for_each(read);
+            d
+        }
+    }
+}
+
+pub(super) fn source(v: Val, locals: &[bool]) -> String {
+    if let Val::Reg(i) = v
+        && locals.get(i) == Some(&true)
+    {
+        return format!("_t{i}");
+    }
+    super::expr(v)
+}
+
+pub(super) fn destination(d: usize, locals: &[bool]) -> String {
+    if locals.get(d) == Some(&true) {
+        format!("let _t{d}")
+    } else {
+        format!("r[{d}]")
+    }
+}

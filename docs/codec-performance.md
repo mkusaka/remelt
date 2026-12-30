@@ -181,3 +181,32 @@ The longer compression runs ranged from 180.89 to 1,325.08 µs before
 and 161.40 to 832.19 µs after. The expansion medians changed direction
 between trials. The measurements establish a smaller executable and
 fewer call sites but leave the overall speed impact uncertain.
+
+## Keeping short-lived values inside a dispatch arm
+
+The split dispatcher now uses Rust bindings for registers defined and
+read entirely in an eligible block. It preserves the original expression
+order, branch targets, fuel charges and frame size. Calls, PHIs and
+unwind transitions stay on the frame path. See the
+[register model](proof-ssa.md#block-local-registers).
+
+On the reachable LZ4 fixture above, 597 local bindings reduced literal
+`r[index]` references in the generated source from 4,147 to 2,880. The
+Rust text before adding the driver grew from 141,178 to 142,299 bytes.
+The counts describe static source expressions, including destinations.
+
+Repeat the `--builds` comparison above with binaries built immediately
+before and after the local-binding change. This trial reused the same
+LZ4 IR and native fixture for both binaries and used the same driver and
+one-thread compilation settings as the register-prefix experiment.
+
+| Rust build | Bindings | CPU s | Peak KiB | File bytes |
+| --- | --- | ---: | ---: | ---: |
+| Default | Frame only | 11.631 | 210,132 | 1,080,384 |
+| Default | Block locals | 8.573 | 194,980 | 1,069,680 |
+| `-O` | Frame only | 22.492 | 215,172 | 589,248 |
+| `-O` | Block locals | 16.833 | 207,952 | 584,480 |
+
+All four executables matched native output for both operations. Each
+row is a single compiler run on a busy host. These figures describe
+build cost and file size. They do not measure codec throughput.

@@ -59,6 +59,11 @@ relative error-message table in `png.c`. The `pngrutil.c` unit uses
 `-fno-vectorize` to avoid comparing addresses across allocations in
 vector loop alias checks.
 
+Set `LIBPNG_PROFILE=small` to reduce the generated source size. This
+variant disables built-in ancillary chunk readers, progressive reading
+and quantization. It retains the application's unknown-chunk callback
+and uses the same 90 images and checks as the default read build.
+
 The client installs an in-memory reader, an unknown-chunk callback and a
 row status callback. It reads the header, all passes and the end of each
 image before releasing the decoder. Every image contains one custom
