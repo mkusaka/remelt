@@ -80,3 +80,78 @@ fn byte_fields_keep_distinct_types() {
         assert!(parse(&bad).is_err());
     }
 }
+
+#[test]
+fn address_reads_reject_negative_offsets_but_gep_can_recover() {
+    let mut ir = IR.to_owned();
+    ir.push_str(
+        r#"
+define i64 @cross(ptr %p, i32 %n) {
+  %q = getelementptr i8, ptr %p, i32 %n
+  %r = addrspacecast ptr %q to ptr addrspace(1)
+  %b = ptrtoaddr ptr addrspace(1) %r to i64
+  ret i64 %b
+}
+define i64 @back(ptr %p) {
+  %q = getelementptr i8, ptr %p, i32 -1
+  %r = addrspacecast ptr %q to ptr addrspace(1)
+  %s = getelementptr i8, ptr addrspace(1) %r, i32 1
+  %b = ptrtoaddr ptr addrspace(1) %s to i64
+  ret i64 %b
+}
+"#,
+    );
+    let mut m = parse(&ir).unwrap();
+    for _ in 0..2 {
+        for id in [0, 1, 0x8000_0000, u32::MAX] {
+            let base = u64::from(id) << 32;
+            let minus_one = u64::from(u32::MAX);
+            let minimum = 1 << 31;
+            let maximum = minimum - 1;
+            for args in [[base, minus_one], [base, minimum]] {
+                for name in ["distance", "cross"] {
+                    assert_eq!(
+                        run(&m, name, &args, 100),
+                        Err("negative address offset".into())
+                    );
+                }
+            }
+            assert_eq!(
+                run(&m, "distance", &[base | minus_one, 1], 100),
+                Err("negative address offset".into())
+            );
+            assert_eq!(
+                run(&m, "distance", &[base + 1, minus_one], 100),
+                Ok(u64::MAX)
+            );
+            assert_eq!(run(&m, "cross", &[base, maximum], 100), Ok(base + maximum));
+            assert_eq!(run(&m, "back", &[base], 100), Ok(base));
+        }
+        let emitted = generate(&m).unwrap();
+        assert!(emitted.contains("cast(\"ptrtoaddr\", 64,"));
+        opt::promote(&mut m);
+        opt::narrow_unsigned(&mut m);
+        opt::fold(&mut m);
+    }
+}
+
+#[test]
+fn poison_address_is_checked_only_when_consumed() {
+    let source = format!(
+        "{IR}\ndefine i64 @choose(i1 %bad, i1 %read, ptr %p) {{\n\
+         %q = select i1 %bad, ptr poison, ptr %p\n\
+         %n = ptrtoaddr ptr %q to i64\n\
+         %v = select i1 %read, i64 %n, i64 7\n\
+         ret i64 %v\n}}"
+    );
+    let mut m = parse(&source).unwrap();
+    for _ in 0..2 {
+        assert_eq!(run(&m, "choose", &[1, 0, 42], 100), Ok(7));
+        assert_eq!(run(&m, "choose", &[0, 1, 42], 100), Ok(42));
+        assert_eq!(
+            run(&m, "choose", &[1, 1, 42], 100),
+            Err("poison consumed".into())
+        );
+        opt::fold(&mut m);
+    }
+}

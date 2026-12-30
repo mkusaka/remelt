@@ -758,6 +758,14 @@ pub(crate) fn cast(op: &str, w: u32, a: u64, out: u32) -> Trap<u64> {
     let v = match op {
         "bitcast" if w == out && (1..=64).contains(&w) => a,
         "ptrtoint" | "inttoptr" if w == 64 && out == 64 => a,
+        "ptrtoaddr" if w == 64 && out == 64 => {
+            // The packed low word wraps at zero without borrowing from the
+            // allocation ID. Exposing it would bias a distance by 2^32.
+            if (a as i32) < 0 {
+                return Err("negative address offset");
+            }
+            a
+        }
         "fptrunc" if w == 64 && out == 32 => u64::from((f64::from_bits(a) as f32).to_bits()),
         "fpext" if w == 32 && out == 64 => f64::from(f32::from_bits(a as u32)).to_bits(),
         "sitofp" | "uitofp" if (1..=64).contains(&w) => match (op, out) {
@@ -1112,3 +1120,7 @@ fn catch_adjustment_uses_the_dynamic_type_even_for_equal_widths() {
     }
     assert_eq!(m.live, 0);
 }
+
+#[cfg(test)]
+#[path = "template_tests.rs"]
+mod template_tests;

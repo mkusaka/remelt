@@ -16,8 +16,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: portability-${{ github.sha }}
-  cancel-in-progress: true
+  group: remelt-portability-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   native:

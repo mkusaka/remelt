@@ -291,7 +291,7 @@ fn guest_tokens_and_bitcast_widths() {
             if same {
                 assert_eq!(bits.unwrap(), mask(w));
             }
-            for op in ["ptrtoint", "inttoptr"] {
+            for op in ["ptrtoint", "inttoptr", "ptrtoaddr"] {
                 let token = 0x8000_0003_0000_00abu64;
                 let result = cast(op, w, token, out);
                 assert_eq!(result.is_ok(), w == 64 && out == 64);
@@ -299,6 +299,23 @@ fn guest_tokens_and_bitcast_widths() {
                     assert_eq!(actual, token);
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn address_index_requires_a_representable_offset() {
+    for allocation in [0, 1, 0x8000_0001, u32::MAX] {
+        let base = u64::from(allocation) << 32;
+        for low in [0, 1, i32::MAX as u32, 1 << 31, u32::MAX] {
+            let word = base | u64::from(low);
+            let expected = if low > i32::MAX as u32 {
+                Err("negative address offset")
+            } else {
+                Ok(word)
+            };
+            assert_eq!(cast("ptrtoaddr", 64, word, 64), expected);
+            assert_eq!(cast("ptrtoint", 64, word, 64), Ok(word));
         }
     }
 }

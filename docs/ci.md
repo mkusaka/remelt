@@ -32,8 +32,12 @@ Each runs on pushes to main that change its workflow file. Drift also
 runs when its checker changes. Extended verification calls upstream
 compatibility once, including on changes to its workflow file or
 `scripts/compat*.sh`.
-These workflows use separate concurrency groups from regular CI or no
-concurrency limit.
+For pushes, the seven additional release workflows each keep one running
+and one pending run per ref. A newer push can replace the pending run
+without interrupting an active proof or build. Manual and scheduled
+runs use their run ID. Regular CI still cancels superseded work on the
+same ref. A queued or superseded check contributes no release evidence.
+Use the same candidate SHA for all required results.
 
 ### Verified hosted runs
 

@@ -184,3 +184,43 @@ fn typeid_reads_checked_name_and_parent_but_not_abi_tables() {
         assert!(parser::parse(&modified).is_err(), "{operation}");
     }
 }
+
+#[test]
+fn dynamic_typeid_requires_matching_pointer_paths() {
+    let obj = CLASS.split_once("  %address =").unwrap().0;
+    let setup = r#"
+  %a = getelementptr inbounds i8, ptr %vptr, i64 -8
+  %ta = load ptr, ptr %a, align 8
+  %other = load ptr, ptr %obj
+  %b = getelementptr inbounds i8, ptr %other, i64 -8
+  %tb = load ptr, ptr %b, align 8
+"#;
+    let names = r#"
+  %pa = getelementptr inbounds i8, ptr %ta, i64 8
+  %na = load ptr, ptr %pa
+  %pb = getelementptr inbounds i8, ptr %tb, i64 8
+  %nb = load ptr, ptr %pb
+"#;
+    let compare = |fields: &str, op: &str, a: &str, b: &str| {
+        let ir = format!(
+            "{obj}{setup}{fields}  %equal = icmp {op} ptr %{a}, %{b}\n  %result = zext i1 %equal to i32\n  ret i32 %result\n}}"
+        );
+        let mut m = parser::parse(&ir).unwrap();
+        let result = interpreter::run(&m, "call", &[0], 1000);
+        opt::promote(&mut m);
+        opt::fold(&mut m);
+        assert_eq!(interpreter::run(&m, "call", &[0], 1000), result);
+        result
+    };
+    assert_eq!(compare("", "eq", "ta", "tb"), Ok(1));
+    assert_eq!(compare(names, "ne", "na", "nb"), Ok(0));
+    // Comparing vptrs or mixing name and descriptor addresses cannot
+    // enable an otherwise inaccessible negative table slot.
+    for (a, b) in [("vptr", "other"), ("ta", "nb"), ("na", "tb")] {
+        assert!(
+            compare(names, "eq", a, b)
+                .unwrap_err()
+                .contains("out of bounds")
+        );
+    }
+}

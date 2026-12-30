@@ -1209,6 +1209,12 @@
       "source": "proofs/decimal_prefix.py",
       "kind": "predicate",
       "scope": "Check C-locale whitespace, unsupported prefixes, mantissa and exponent length and range rejection. Assume maximal digit runs and the host float class. Six negative controls."
+    },
+    {
+      "tool": "Z3 4.16.0",
+      "source": "proofs/address_index.py",
+      "kind": "symbolic_execution",
+      "scope": "Check emitted flat address differences and rejection of negative offsets in both spaces and both optimization modes for any pointer word and i32 displacement. Eight negative controls."
     }
   ],
   "reviewed_sources": {
@@ -1241,12 +1247,12 @@
     "src/libc.rs": "b567bc2880f96c3ba1d30df8b7b32d9a585f782d94703b2a0b2bf10a425a9a42",
     "src/main.rs": "e3c851d3a838eda0a8a7e0b358470eb40e176296e406df78b9863426fe2ca4af",
     "src/opt.rs": "319d4bf498e60623d340f00d27efc33a3f35ec36db5a68d5e178f6ab142eeb75",
-    "src/parser.rs": "d3badd9056132e41611db00adc1bbd5d29996339b64b956b980ccdbfe5f05661",
-    "src/poison.rs": "6ed4b203e9c64a5ad8acb049d8d964e6b9b9cb100fc61eed7f0271b46efa5fff",
+    "src/parser.rs": "544296fb2634edcb8a3d48442ce9d2548085a3ff89ecbd3bbda31e16737ad373",
+    "src/poison.rs": "e8bcf5bfdd7dd5bd2f7a8ab87cf7cc3fcffd23e51e45e0820e777163c08b5cc0",
     "src/proofs.rs": "6d2b009a736cf2f6fad45798cb750cbc2cac8f3c9dcac1ef50b1032c4b4c5814",
-    "src/properties.rs": "7cdda968eb6b5ae07b0f0e7f18233cfd3fe14a11512426dad597a82c437ed8c3",
+    "src/properties.rs": "1f6afb4650ebb23b54476a6b550535cde7f5aa8375366727a44ee2b00243dbdf",
     "src/region.rs": "6169cc1361b730258cf1e49fcd2e6e8166a51040698b36c19faa13556c20a916",
-    "src/runtime.rs": "19d8bdf05680708d2a5f13abb6566a29ba89047eab4059d737df53b873a7fe7a",
+    "src/runtime.rs": "21b1114538e8a118e978a7abeae2b16f946271384109df18016a2ed5ba28e35b",
     "src/session.rs": "4993388763397caeef1d7b8c05783d09afd1cc52d6143d9ea1fd67750901455d",
     "src/variadic.rs": "dc2025320fb85a96f1296ae5e70293837e326b18e9c4ac0844e131a57fc13d87",
     "src/vector.rs": "bbbec88fb62bca7114b3d5bb41bb051f292574fbbef7d4d0eab555a2557ff74f",
@@ -1286,7 +1292,7 @@
     "proofs/optimize.py": "437d97e984b3720fdb2b9f039db41b3f5e005292df4878c5882e18f27c5500fc",
     "proofs/pack.py": "ed4428e37051f4122a3f604abfd4afa877c0847ec9e050924b03bcc98960c01c",
     "proofs/pair_steps.py": "dca2c3be94fd52edc4518e6fa7081d99b6c762ec6301dc7e1bbdd99684015319",
-    "proofs/parser.py": "640815862cb767c1e420343e6fdeab38d9ad02e54ed6043af7515f9411d0c297",
+    "proofs/parser.py": "0d97d0bd349cd7769126428f30a1bfa70500d960dbf18fcf346e46372f3ff2a3",
     "proofs/position.py": "5a0453ceadfc4a3db14f59d00e994842ab123625a600a06f987c19ded6172d64",
     "proofs/recursive.py": "7aeeee43a35359a7882f6843e5733585eb8e28d3fc27da52405903a95ce20022",
     "proofs/roundtrip.py": "9188dd520cd55fa1cd6460db48594de078489fe4c48dc3787fc1c87a51a581ea",
@@ -1313,7 +1319,7 @@
     "scripts/prove-promotion.sh": "1b3c2d78e4fb5bb84cf3347b37b51bf6ee2189ae46685a90cf60d7f85f92435a",
     "scripts/prove-scalar-buffer.sh": "a369ca27bd5989de32a33bf71aedda4cb2c73cfd79e9b6c0cd91b873d74d7e6a",
     "scripts/prove-shift.sh": "5072fbe10806a33022bbb556f12c072c0a1f549625eab2423af8b5b98f5c4e3e",
-    "scripts/prove-symbolic.sh": "ea08fb1be223fb75657184b2f1907bdbf9e9ca9bde4070a8c010d076f1e8ebc0",
+    "scripts/prove-symbolic.sh": "8ed618a151af813a2c303bc21f1d4ac9738a7f48ca4065323d4fb30fe9079cae",
     "scripts/prove-vector.sh": "82d5b952c823c80a5376f2166b498eb96318b54fb9323d848c2d7f070e78f937",
     "src/callbr.rs": "171dc9d3e542b0b7f19b1a829beeeca43d735fc02cdd2ce4bdd4917d8bbb3547",
     "proofs/validate.py": "5966c8392b3e5fa8cc4b7e92387a6256e8eb3f20fd4289fe23c02c1c07b449f3",
@@ -1350,7 +1356,7 @@
     "proofs/vector_phi.py": "2de500e06f20c1c3d3fcea36bacb7dcc9fbc496b92d0cd5c477f46fe94f97a1c",
     "proofs/span.rs": "cb3254367559edb523cb89ae2d6271141106f1ad46d8f97059935e0632205ccd",
     "src/byte_fields.rs": "7e3f7dd845742624aae973c19deff33a445e060d07a7dd78083c62d9f6af95ee",
-    "src/class_tables.rs": "4ae2810577f115806f66fa458a3fa90d110a7bfc3cd16392d4c41b62502d1491",
+    "src/class_tables.rs": "4c2f717f4eb8d842d2eb1a6a23130f5d7ce4be0ec77e773201a8ab1c3c5e49f2",
     "proofs/pointer_mask.py": "8aff23a089c789119aa0344d1d68ddb4e5462ac8902b360043deec032eec554b",
     "proofs/byte_fields.py": "da26ab36db829005d9e75bf05c380ebdbf6dc43cfa9bc07219f6eaf693a3ce52",
     "src/relative.rs": "3c5bd6bb6073a5da7198e8f16903eaff9a756b76124c61fb73eb194334019597",
@@ -1368,7 +1374,9 @@
     "proofs/region.py": "5ae5f1d9c26329f0e7922514712dc0b5e69b1d367690d4a07ab74f4e2066e68b",
     "proofs/heap_resize.py": "7eb48eb56b94ae69947249f8a6c57754641ec02286fd9e60c9a99376f48a3cfe",
     "proofs/decimal_prefix.py": "8517df1dd73b80727c026e83d3d47c51b5c2f049941c8c4f965ba383dfc1d888",
-    "src/loop_load.rs": "ae6684d8cc3377de41cc3425143d0bdc3dcf129c12fa03dfcfcbf43757cbe225"
+    "src/loop_load.rs": "ae6684d8cc3377de41cc3425143d0bdc3dcf129c12fa03dfcfcbf43757cbe225",
+    "src/template_tests.rs": "57e1033e68cea04d453a3dd841b1f0f610fca26f4f59dfb678c15481997ce688",
+    "proofs/address_index.py": "23ad18e79e5d399e3b27fc0a4162c6a8e6b8560f94ec62a09cee3c3b68b5f280"
   },
   "not_proven": [
     "Universal correctness of arbitrary LLVM input, parsing, code generation or lowering.",

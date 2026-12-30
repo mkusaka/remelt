@@ -24,8 +24,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: extended-${{ github.sha }}
-  cancel-in-progress: true
+  group: remelt-verification-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   verify:

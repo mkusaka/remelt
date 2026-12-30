@@ -28,6 +28,7 @@ fn class_tables(input: &str) -> Parsed<std::borrow::Cow<'_, str>> {
     let mut methods = BTreeSet::new();
     let mut linux = false;
     let mut inspect = false;
+    let mut class_values = BTreeMap::new();
     for line in lines() {
         if line.len() > 65536 {
             return Err(fail());
@@ -44,6 +45,9 @@ fn class_tables(input: &str) -> Parsed<std::borrow::Cow<'_, str>> {
             && name.starts_with("_ZN")
         {
             methods.insert(name);
+        }
+        if !inspect && dynamic_type_comparison(line, &mut class_values) {
+            inspect = true;
         }
         if !line.starts_with("@_ZT") {
             if line.contains("@_ZTI") || line.contains("@_ZTS") {
@@ -219,4 +223,62 @@ fn class_tables(input: &str) -> Parsed<std::borrow::Cow<'_, str>> {
         }
     }
     Ok(Cow::Owned(out))
+}
+
+// A comparison of two dynamic types has no reference to a named
+// descriptor. Track Clang's pointer loads within each function. These
+// facts only select the table representation. Every instruction is still
+// parsed, validated and executed with its original pointer and fuel checks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClassPointer {
+    Vptr,
+    InfoSlot,
+    Info,
+    NameSlot,
+    Name,
+}
+
+fn dynamic_type_comparison<'a>(
+    line: &'a str,
+    values: &mut BTreeMap<&'a str, ClassPointer>,
+) -> bool {
+    use ClassPointer::*;
+    if line.starts_with("define ") || line == "}" {
+        values.clear();
+    }
+    let Some((dst, rhs)) = line.split_once(" = ") else {
+        return false;
+    };
+    if !dst.starts_with('%') || values.len() >= FUNCTION_LINES {
+        return false;
+    }
+    let first = |s: &'a str| s.split(',').next().unwrap_or_default();
+    if let Some(src) = rhs.strip_prefix("load ptr, ptr ") {
+        let kind = match values.get(first(src)) {
+            Some(InfoSlot) => Info,
+            Some(NameSlot) => Name,
+            _ => Vptr,
+        };
+        values.insert(dst, kind);
+    } else if let Some(args) = rhs.strip_prefix("getelementptr inbounds i8, ptr ")
+        && let Some((base, offset)) = args.split_once(", i64 ")
+    {
+        match (values.get(base), first(offset)) {
+            (Some(Vptr), "-8") => {
+                values.insert(dst, InfoSlot);
+            }
+            (Some(Info), "8") => {
+                values.insert(dst, NameSlot);
+            }
+            _ => {}
+        }
+    } else if let Some(args) = rhs
+        .strip_prefix("icmp eq ptr ")
+        .or_else(|| rhs.strip_prefix("icmp ne ptr "))
+        && let Some((left, right)) = args.split_once(", ")
+    {
+        let kind = values.get(left);
+        return matches!(kind, Some(Info | Name)) && kind == values.get(first(right));
+    }
+    false
 }

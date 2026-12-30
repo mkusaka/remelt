@@ -435,7 +435,17 @@ A non-inbounds GEP may temporarily move before the allocation and a
 later GEP may move back. Arithmetic checks the signed displacement before
 packing the low word. Negative offsets cannot pass a memory access or
 a checked region return. Comparisons and integer casts still use the
-encoded bits. Only use a negative intermediate for further GEP arithmetic.
+encoded bits for `ptrtoint` and `inttoptr`. Only use a negative
+intermediate for further GEP arithmetic.
+
+For the flat layout above, `ptrtoaddr` reads the i64 address of a
+pointer in space zero or one. It preserves the token for nonnegative
+offsets and traps on a negative offset. For example, stepping back one
+byte from the base produces a low word of `0xffffffff` without borrowing
+from the allocation ID. Subtraction after an unchecked conversion would
+give 4,294,967,295 instead of −1. A later GEP can still restore the base
+before the address is read. No check for dereferenceability is implied.
+
 The input must obey LLVM's inbounds preconditions wherever asserted.
 Equality and inequality compare all bits. Unsigned pointer ordering requires
 matching high halves and rejects literal null operands. Signed pointer

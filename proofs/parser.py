@@ -15,8 +15,8 @@ parser = Path("src/parser.rs").read_text(encoding="utf-8")
 dominance = Path("src/dominance.rs").read_text(encoding="utf-8")
 ty = capture(parser, r"^(enum Ty \{.*?^\})")
 pair = capture(parser, r"^fn address_pair\(from: Ty, to: Ty\) -> bool (\{.*?^\})")
-# Both instructions preserve a 64-bit representation. Check the complete
-# arm for each, so a matching cast in the other arm cannot hide a change.
+# Only a space change may erase the operation. An address read must
+# reach the runtime offset check, including after an address-space cast.
 for opcode, guard, message in (
     ("addrspacecast", "!address_pair(from, to)",
      "expected distinct compatible pointer address spaces"),
@@ -24,13 +24,14 @@ for opcode, guard, message in (
      "expected flat pointer and i64 address index"),
 ):
     arm = capture(parser, rf'^            "{opcode}" => \{{\n(.*?)^            \}}$')
+    lowered = '"bitcast"' if opcode == "addrspacecast" else "op"
     expected = f"""let (from, x) = self.typed(&mut c)?;
         c.expect("to")?;
         let to = c.ty()?;
         if {guard} {{
             return Err("{message}".into());
         }}
-        Inst::Cast(self.define(dst, to)?, "bitcast".into(), 64, x, 64)"""
+        Inst::Cast(self.define(dst, to)?, {lowered}.into(), 64, x, 64)"""
     statements = [line.strip() for line in arm.splitlines() if not line.strip().startswith("//")]
     if statements != [line.strip() for line in expected.splitlines()]:
         raise SystemExit(f"Review the {opcode} guard and representation")

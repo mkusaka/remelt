@@ -42,18 +42,29 @@ __attribute__((noinline)) int dispatch(Base& r,int n) {
     int start=r.eval(n);
     int next=r.bump(n);
     int result=start+next+r.eval(2);
-#ifdef __GXX_RTTI
+#if defined(__GXX_RTTI) && !defined(DYNAMIC_TYPES)
     if (typeid(r)==typeid(Sum)) result+=301;
     if (typeid(r)!=typeid(Product)) result-=73;
     if (&typeid(r)==&typeid(Product)) result+=907;
 #endif
     return result;
 }
+#ifdef DYNAMIC_TYPES
+__attribute__((noinline)) int compare_types(Base& a, Base& b) {
+    int value=typeid(a)==typeid(b) ? 41 : 17;
+    return value+(&typeid(a)==&typeid(b) ? 300 : 90);
+}
+#endif
 extern "C" int probe(unsigned char* p,int x,int n) {
     Sum a(x);
     Product b(x);
     Base& r=p[0]?static_cast<Base&>(a):static_cast<Base&>(b);
     int y=dispatch(r,n);
+#ifdef DYNAMIC_TYPES
+    // The second reference can have the same type without aliasing r.
+    Sum c(n);
+    y+=compare_types(r,c);
+#endif
     p[1]=static_cast<unsigned char>(a.x);
     p[2]=static_cast<unsigned char>(b.x);
     return y+a.eval(n)-b.eval(n);
@@ -85,12 +96,17 @@ fn compare(run: impl Fn(&str, &mut [u8], &[u64], u64) -> Result<u64,String>) {
     println!("306 direct and virtual dispatch cases matched native C++");
 }
 RS
-for rtti in -fno-rtti -frtti; do
+for rtti in -fno-rtti -frtti dynamic; do
     echo "Testing $rtti"
     mkdir "case$rtti"
     cd "case$rtti"
     cp ../compare.rs .
-    flags=(-std=c++17 -O2 "$rtti")
+    flags=(-std=c++17 -O2)
+    if [[ $rtti == dynamic ]]; then
+        flags+=(-frtti -DDYNAMIC_TYPES)
+    else
+        flags+=("$rtti")
+    fi
     "$CLANGXX" "${flags[@]}" -fuse-ld=mold ../client.cpp ../native.cpp -o native
     ./native >answers
     "$CLANGXX" "${flags[@]}" -S -emit-llvm ../client.cpp -o linked.ll
@@ -107,6 +123,10 @@ for rtti in -fno-rtti -frtti; do
         grep -q '^@_ZTI3Sum =' linked.ll
         grep -q '^@_ZTI7Product = .*ptr @_ZTI6Middle }' linked.ll
         grep -q '^@_ZTI6Middle = .*ptr @_ZTI4Base }' linked.ll
+    elif [[ $rtti == dynamic ]]; then
+        grep -q 'call i32 @strcmp(' linked.ll
+        grep -Eq 'icmp (eq|ne) ptr %[0-9]+, %[0-9]+' linked.ll
+        if grep -Eq '^ +%.*@_ZT[IS]' linked.ll; then exit 1; fi
     fi
     run_comparisons
     cd ..

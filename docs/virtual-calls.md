@@ -8,9 +8,10 @@ compiler.
 scripts/compat-virtual.sh --all
 ```
 
-Clang compiles one C++17 client at `-O2`, once with `-fno-rtti` and
-once with `-frtti`, for native execution and to textual LLVM IR. The test passes the compiler's output
-directly to Remelt. It checks that both concrete virtual tables, indirect
+Clang compiles one C++17 client at `-O2` for native execution and textual
+LLVM IR. The three configurations disable RTTI, compare a dynamic type
+with named classes, and compare two dynamic types. The test passes the
+compiler's output directly to Remelt. It checks that both concrete virtual tables, indirect
 calls and direct calls to both overrides are present in that IR.
 
 An abstract base stores a signed long and exposes two virtual methods.
@@ -40,11 +41,11 @@ root and acyclic single-inheritance descriptors using simple or nested
 source names. It checks the name strings, parent links, slot counts,
 method definitions and the exact address-point stores.
 
-Without a static descriptor or name comparison, the guest exposes only the method
-slots as a read-only array. The address point is byte zero and a
+Without a recognized descriptor or name comparison, the guest exposes
+only the method slots as a read-only array. The address point is byte zero and a
 negative-slot read traps.
 
-The RTTI-enabled test also compares `typeid(r)` with two concrete types
+The named comparison test compares `typeid(r)` with two concrete types
 using equality, inequality and descriptor address identity. When Clang compares
 a descriptor or name pointer with a named class, the frontend retains the complete
 read-only table, including the zero offset-to-top and descriptor pointer.
@@ -59,8 +60,16 @@ vtables, dynamic casts and explicit pointer/integer conversions. The
 comparison checks class identities within a closed guest module and does
 not expose the host ABI or native addresses.
 
-A module that compares only dynamically loaded types, without any named
-class comparison, still traps on a negative slot read. These cases use
-natural object layout. They exclude class exceptions,
+The dynamic comparison test uses two independent base references.
+The selected objects have equal or different concrete types and always
+occupy different storage. Within a function the frontend recognizes
+Clang's loads from the address point minus eight and, for name access,
+from the descriptor plus eight. A pointer equality or inequality on two
+such descriptors or two such names retains the table headers even without
+a named reference. A comparison of ordinary vptrs or a descriptor with
+a name does not enable this behavior. The original loads and comparisons
+still execute under the guest memory and fuel checks.
+
+These cases use natural object layout. They exclude class exceptions,
 virtual destructors, packed base subobjects, multiple inheritance and
 virtual inheritance.

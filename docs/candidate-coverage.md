@@ -240,3 +240,28 @@ LLVM_BIN="$(rustc +ohm --print sysroot)/lib/rustlib/$(rustc +ohm -vV | sed -n 's
 
 If the toolchain does not bundle llvm-profdata and llvm-cov, set LLVM_BIN
 to the matching external LLVM tools directory instead.
+
+## Generated memory helpers
+
+The host test build includes the actual sources of the forward-copy,
+saved-location and loop-load helpers through
+[template_tests.rs](../src/template_tests.rs). These tests exercise both
+overlap directions, uninitialized and read-only storage, cached and
+uncached loads, fuel and deferred errors. The separate generated-program
+tests exercise how the compiler selects and invokes the helpers.
+
+A focused Ohm 1.100.0-18 run on x86-64 Linux passed all 12 standalone
+runtime tests. LLVM reported 97/97 lines, 38/38 branch outcomes and
+116/124 regions for the three helper files. The numbers do not include
+the rest of the compiler. To reproduce with a matching LLVM_BIN, run
+the following from the project root.
+
+```bash
+out=$(mktemp -d)
+rustc +ohm --test --edition=2024 -A dead_code -C instrument-coverage \
+  -Zcoverage-options=branch -C link-arg=-fuse-ld=mold src/runtime.rs -o "$out/run"
+LLVM_PROFILE_FILE="$out/run.profraw" "$out/run" --test-threads=1
+"$LLVM_BIN/llvm-profdata" merge -sparse "$out/run.profraw" -o "$out/profile"
+"$LLVM_BIN/llvm-cov" report "$out/run" -instr-profile="$out/profile" \
+  src/copy_prefix.rs src/saved_location.rs src/loop_load.rs
+```

@@ -118,6 +118,7 @@ pub(crate) fn lower(blocks: &mut [Vec<Inst>], mut regs: usize) -> Result<usize, 
                         | "zext"
                         | "sext"
                         | "bitcast"
+                        | "ptrtoaddr"
                         | "ptrtoint"
                         | "inttoptr"
                         | "uitofp"
@@ -214,6 +215,16 @@ pub(crate) fn lower(blocks: &mut [Vec<Inst>], mut regs: usize) -> Result<usize, 
                 Bin(d, _, _, a, b) | Cmp(d, _, _, a, b) if flags[*d] != Imm(0) => {
                     if let Reg(shadow) = flags[*d] {
                         body.push(Bin(shadow, "or".into(), 1, flag(*a), flag(*b)));
+                    }
+                }
+                Cast(d, op, _, a, _) if op == "ptrtoaddr" && flags[*d] != Imm(0) => {
+                    // A discarded poison address has no offset to validate.
+                    // Preserve its flag and feed the checked cast a safe word.
+                    if let Reg(shadow) = flags[*d] {
+                        body.push(Select(shadow, Imm(1), flag(*a), Imm(0)));
+                        body.push(Select(regs, Reg(shadow), Imm(0), *a));
+                        *a = Reg(regs);
+                        regs += 1;
                     }
                 }
                 Unary(d, _, _, a) | Cast(d, _, _, a, _) if flags[*d] != Imm(0) => {

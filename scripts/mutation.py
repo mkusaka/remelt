@@ -12,8 +12,8 @@ mutations = [
     ('magnitude >= normal {', 'magnitude > normal {'),
     ('magnitude & (normal >> 1)', 'magnitude & (normal >> 2)'),
     ('flag & classes != 0', 'flag | classes != 0'),
-    ("b'0' <= bytes[i]", "b'0' < bytes[i]"),
-    ("bytes[i] <= b'9'", "bytes[i] < b'9'"),
+    ("!byte.is_ascii_digit()", "!byte.is_ascii_digit() || *byte == b'0'"),
+    ("!byte.is_ascii_digit()", "!byte.is_ascii_digit() || *byte == b'9'"),
     ('if end == start { mark } else { end }', 'if end == start { end } else { mark }'),
     ('self.store(end, 64, gep(src, 1, 64, used as u64)?)?', 'self.store(end, 64, src)?'),
     ('if exp < -4 || exp >= precision as i32', 'if exp <= -4 || exp >= precision as i32'),
@@ -77,7 +77,8 @@ mutations = [
 
 with tempfile.TemporaryDirectory() as tmp:
     work = Path(tmp)
-    for name in ["properties.rs", "global_tests.rs", "float_tests.rs"]:
+    for name in ["properties.rs", "global_tests.rs", "float_tests.rs",
+                 "template_tests.rs", "copy_prefix.rs", "saved_location.rs", "loop_load.rs"]:
         (work / name).write_bytes((root / "src" / name).read_bytes())
     (work / "suite.rs").write_text("#![forbid(unsafe_code)]\nmod runtime; mod properties; mod global_tests; mod float_tests;\n")
     def run(text):

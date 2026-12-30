@@ -16,8 +16,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: llvm-versions-${{ github.sha }}
-  cancel-in-progress: true
+  group: remelt-llvm-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   frontend:

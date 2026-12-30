@@ -1849,9 +1849,9 @@ impl Decoder<'_, '_> {
                 if !matches!(from, Ty::Ptr | Ty::Addr1) || to != Ty::Int(64) {
                     return Err("expected flat pointer and i64 address index".into());
                 }
-                // Both index widths equal the representation width here.
-                // This reads the integer address without a memory access.
-                Inst::Cast(self.define(dst, to)?, "bitcast".into(), 64, x, 64)
+                // Keep the address conversion distinct from a space change.
+                // Negative intermediate offsets may still be used by GEP.
+                Inst::Cast(self.define(dst, to)?, op.into(), 64, x, 64)
             }
             "addrspacecast" => {
                 let (from, x) = self.typed(&mut c)?;

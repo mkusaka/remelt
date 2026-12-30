@@ -207,6 +207,22 @@ as u64 and assumes a host slice length fits usize, successful host
 allocation, and the standard iterator and container semantics. It stops
 before argument staging, guest execution and copy-out.
 
+## Address index subtraction
+
+[The address-index check](../proofs/address_index.py) uses
+[the distance fixture](../tests/new_ir/address.ll) and a second version
+that changes address spaces before reading the result address. It checks
+the emitted entry in both optimization modes. For every 64-bit guest
+pointer and signed i32 displacement, Z3 compares the checked GEP and
+both address reads with a widened sum. Given enough fuel, success
+requires and suffices that the input and resulting offsets each lie
+in the range 0 through 2,147,483,647. Subtracting the two addresses
+then gives the sign-extended displacement modulo 2^64.
+
+The check assumes the admitted integral 64-bit layout. Neither address
+needs to be dereferenceable. Replacing either checked read with a bitcast
+must yield a counterexample in every variant.
+
 ## Extracted range checks
 
 [The range extractor](../proofs/locate.py) copies the production
