@@ -726,6 +726,62 @@ impl Decoder<'_, '_> {
                 }
                 shape.n = mask.n;
             }
+            "call"
+                if matches!(
+                    c.peek(),
+                    Some("@llvm.x86.sse2.pslli.q" | "@llvm.x86.sse2.psrli.q")
+                ) =>
+            {
+                let name = c.name('@')?;
+                c.expect("(")?;
+                if !self.sysv
+                    || self.signatures.contains_key(name)
+                    || shape != Shape::new(2, Ty::Int(64))?
+                    || c.shape()? != shape
+                {
+                    return Err("invalid SSE2 shift signature".into());
+                }
+                c.attributes()?;
+                let values = self.vector_operand(&mut c, shape)?;
+                c.expect(",")?;
+                c.expect("i32")?;
+                c.attributes()?;
+                let count = self.value(&mut c, Ty::Int(32))?;
+                c.expect(")")?;
+                if c.0.trim_start().starts_with('#') {
+                    c.name('#')?
+                        .parse::<u32>()
+                        .map_err(|_| "invalid attribute group")?;
+                }
+                // SSE2 produces zero for every count >= 64. Mask the internal
+                // shift count so even the discarded intermediate stays defined.
+                let valid = self.temp_reg()?;
+                let amount = self.temp_reg()?;
+                self.lowered_prefix.extend([
+                    Inst::Cmp(valid, "ult".into(), 32, count, Val::Imm(64)),
+                    Inst::Bin(amount, "and".into(), 32, count, Val::Imm(63)),
+                ]);
+                let shift = if name == "llvm.x86.sse2.pslli.q" {
+                    "shl"
+                } else {
+                    "lshr"
+                };
+                for value in values {
+                    let shifted = self.temp_reg()?;
+                    let lane = self.temp_reg()?;
+                    self.lowered_prefix.extend([
+                        Inst::Bin(
+                            shifted,
+                            shift.into(),
+                            64,
+                            concrete(value)?,
+                            Val::Reg(amount),
+                        ),
+                        Inst::Select(lane, Val::Reg(valid), Val::Reg(shifted), Val::Imm(0)),
+                    ]);
+                    lanes.push(Some(Val::Reg(lane)));
+                }
+            }
             "call" if shape.float => {
                 let name = c.name('@')?;
                 let (kind, suffix) = name
@@ -928,3 +984,5 @@ impl Decoder<'_, '_> {
         Ok(self.lowered_prefix.pop().unwrap_or(Inst::Nop))
     }
 }
+
+include!("wide.rs");

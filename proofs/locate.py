@@ -25,6 +25,9 @@ locate = extract(
     runtime,
 )
 offset = extract("        let offset =", "\n        let index =", locate)
+dense = extract("        let index = (id as usize).wrapping_sub(1);", "\n        } else {", locate)
+if not dense.endswith("\n            index"):
+    raise SystemExit("Review the direct slot selection")
 resolved = locate.partition("\n        };\n")
 if not resolved[1] or locate.count("\n        };\n") != 1:
     raise SystemExit("Review the index resolution boundary")
@@ -39,6 +42,19 @@ type Trap<T> = Result<T, &'static str>;
 struct Machine { storage: Vec<Allocation> }
 
 impl Machine {
+    // The stack and heap maps supply the fallback index (or a sentinel
+    // such as storage.len() on lookup failure). A live ID has a unique slot.
+    // Even a stale, null or compacted ID must agree with fallback.
+    fn direct_slot(&self, id:u32, fallback:usize) -> (r:usize)
+        requires forall|i:int| 0 <= i < self.storage.len() &&
+            #[trigger] self.storage@[i].id == id ==> i == fallback,
+        ensures r == fallback,
+    {
+""" + dense + """
+        } else { fallback };
+        index
+    }
+
     fn locate_resolved(&self, ptr: u64, n: usize, index: usize)
         -> (r: Trap<(usize, std::ops::Range<usize>)>)
         requires index < self.storage.len(),

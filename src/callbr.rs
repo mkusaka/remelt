@@ -1,6 +1,46 @@
 // Never pass guest assembly to the host. Recognize only complete templates
-// whose observable result is a branch with no output operands or memory effects.
+// with no memory effects. The empty tied operand form returns the original bits.
+fn asm_string<'a>(c: &mut Cursor<'a>) -> Parsed<&'a str> {
+    let (value, rest) =
+        c.0.trim_start()
+            .strip_prefix('"')
+            .and_then(|s| s.split_once('"'))
+            .ok_or("expected quoted asm")?;
+    c.0 = rest;
+    Ok(value)
+}
+
 impl Decoder<'_, '_> {
+    fn tied_register(&mut self, mut c: Cursor<'_>, dst: Option<usize>, ret: Ty) -> Parsed<Inst> {
+        if !self.sysv || !matches!(ret, Ty::Ptr | Ty::Int(64)) || !asm_string(&mut c)?.is_empty() {
+            return Err("unsupported register template".into());
+        }
+        c.expect(",")?;
+        if asm_string(&mut c)? != "=r,0,~{dirflag},~{fpsr},~{flags}" {
+            return Err("unsupported register constraints".into());
+        }
+        c.expect("(")?;
+        if c.ty()? != ret {
+            return Err("tied register type mismatch".into());
+        }
+        c.attributes()?;
+        let value = self.value(&mut c, ret)?;
+        c.expect(")")?;
+        if c.0.trim_start().starts_with('#') {
+            c.name('#')?
+                .parse::<u32>()
+                .map_err(|_| "invalid attribute group")?;
+        }
+        c.end()?;
+        Ok(Inst::Cast(
+            self.define(dst, ret)?,
+            "bitcast".into(),
+            64,
+            value,
+            64,
+        ))
+    }
+
     fn call_branch(&mut self, lines: &[Source<'_>]) -> Parsed<Switch> {
         if !self.sysv {
             return Err("callbr requires x86-64 Linux".into());
@@ -10,18 +50,9 @@ impl Decoder<'_, '_> {
         for word in ["callbr", "void", "asm", "sideeffect"] {
             c.expect(word)?;
         }
-        fn quoted<'a>(c: &mut Cursor<'a>) -> Parsed<&'a str> {
-            let (value, rest) =
-                c.0.trim_start()
-                    .strip_prefix('"')
-                    .and_then(|s| s.split_once('"'))
-                    .ok_or("expected quoted asm")?;
-            c.0 = rest;
-            Ok(value)
-        }
-        let template = quoted(&mut c)?;
+        let template = asm_string(&mut c)?;
         c.expect(",")?;
-        let constraints = quoted(&mut c)?;
+        let constraints = asm_string(&mut c)?;
         let stripped = constraints
             .strip_suffix(",~{dirflag},~{fpsr},~{flags}")
             .unwrap_or(constraints);

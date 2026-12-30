@@ -221,6 +221,7 @@ impl Decoder<'_, '_> {
         op: &str,
         mut c: Cursor<'_>,
         dst: Option<usize>,
+        fast: bool,
     ) -> Parsed<Inst> {
         let types = c.field_types()?;
         let fields = if op == "phi" {
@@ -234,9 +235,12 @@ impl Decoder<'_, '_> {
             return self.write_pair(&mut c, &types, op == "ret");
         } else if op == "call" {
             if c.0.trim_start().starts_with("@llvm.") {
+                if fast {
+                    return Err("invalid overflow intrinsic calling convention".into());
+                }
                 self.overflow_call(&mut c, &types)?
             } else {
-                let fields = self.call_pair(&mut c, &types)?;
+                let fields = self.call_pair(&mut c, &types, fast)?;
                 if dst.is_none() {
                     c.end()?;
                     return Ok(self.lowered_prefix.pop().unwrap_or(Inst::Nop));

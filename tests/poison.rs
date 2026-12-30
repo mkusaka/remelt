@@ -419,3 +419,54 @@ define i32 @main() {
         assert_eq!(interpreter::run(&m, "main", &[], 100), Ok(native as u64));
     }
 }
+
+#[test]
+fn only_unreferenced_plain_internal_integer_formals_can_discard_poison() {
+    let ir = r#"target triple = "x86_64-pc-linux-gnu"
+define internal i64 @scalar(i64 %v, i64 %unused) {
+    ret i64 %v
+}
+define private { i64, i64 } @pair(i64 %unused, i64 %x) {
+    %r = insertvalue { i64, i64 } { i64 0, i64 7 }, i64 %x, 0
+    ret { i64, i64 } %r
+}
+define i64 @probe(i64 %a) {
+    %v = call i64 @scalar(i64 %a, i64 poison)
+    %pair = call { i64, i64 } @pair(i64 poison, i64 %v)
+    %first = extractvalue { i64, i64 } %pair, 0
+    ret i64 %first
+}"#;
+    let m = parser::parse(ir).unwrap();
+    assert_eq!(interpreter::run(&m, "probe", &[71], 500), Ok(71));
+    for (direct, indirect) in [
+        (
+            "%v = call i64 @scalar",
+            "%f = select i1 true, ptr @scalar, ptr null\n    %v = call i64 %f",
+        ),
+        (
+            "%pair = call { i64, i64 } @pair",
+            "%f = select i1 true, ptr @pair, ptr null\n    %pair = call { i64, i64 } %f",
+        ),
+    ] {
+        let via_register = ir.replace(direct, indirect);
+        assert!(parser::parse(&via_register).is_err());
+        let concrete = parser::parse(&via_register.replace("i64 poison", "i64 0")).unwrap();
+        assert_eq!(interpreter::run(&concrete, "probe", &[71], 500), Ok(71));
+    }
+    for (from, to) in [
+        ("internal ", ""),
+        ("private ", ""),
+        ("ret i64 %v", "ret i64 %unused"),
+        ("i64 %x, 0", "i64 %unused, 0"),
+        ("i64 %unused", "i64 noundef %unused"),
+        ("i64 poison", "i64 noundef poison"),
+        ("i64 poison", "i64 undef"),
+        ("i64 %a, i64 poison", "i64 poison, i64 %a"),
+        ("i64 poison, i64 %v", "i64 %v, i64 poison"),
+    ] {
+        assert!(
+            parser::parse(&ir.replace(from, to)).is_err(),
+            "{from} => {to}"
+        );
+    }
+}

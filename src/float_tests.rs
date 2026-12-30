@@ -182,3 +182,135 @@ fn rounding_ties_domains_and_signed_zero() {
     assert!(f64::from_bits(unary("sqrt", 64, (-1.0f64).to_bits()).unwrap()).is_nan());
     assert!(f32::from_bits(unary("sqrt", 32, bits(-1.0)).unwrap() as u32).is_nan());
 }
+
+#[test]
+fn raw_classification_masks_distinguish_every_category() {
+    let single = [
+        0x7f800001, 0xffc00000, 0xff800000, 0x80800000, 0x807fffff, 0x80000000, 0, 1, 0x800000,
+        0x7f800000,
+    ];
+    let double = [
+        0x7ff0000000000001,
+        0xfff8000000000000,
+        0xfff0000000000000,
+        0x8010000000000000,
+        0x8000000000000001,
+        0x8000000000000000,
+        0,
+        0xfffffffffffff,
+        0x10000000000000,
+        0x7ff0000000000000,
+    ];
+    for (width, values) in [(32, single), (64, double)] {
+        for (i, value) in values.into_iter().enumerate() {
+            for mask in 0..1024u64 {
+                assert_eq!(cmp("is.fpclass", width, value, mask), Ok(mask >> i & 1));
+            }
+        }
+    }
+}
+
+#[test]
+fn full_word_product_matches_split_arithmetic() {
+    assert!(bin("mulhi", 63, 1, 2).is_err());
+    for a in [0u64, 1, u32::MAX as u64, 1 << 32, 1 << 63, u64::MAX] {
+        for b in [0, 1, 2, 3, 1 << 32, u64::MAX] {
+            let (x, y) = (a >> 32, a & 0xffffffff);
+            let (u, v) = (b >> 32, b & 0xffffffff);
+            let middle = ((y * v) >> 32) + ((x * v) & 0xffffffff) + ((y * u) & 0xffffffff);
+            let high = x * u + ((x * v) >> 32) + ((y * u) >> 32) + (middle >> 32);
+            assert_eq!(bin("mulhi", 64, a, b), Ok(high));
+        }
+    }
+}
+
+#[test]
+fn decimal_conversion_uses_the_exact_end_pointer_and_fuel() {
+    use crate::runtime::Machine;
+    for (src, value, used) in [
+        ("", 0.0f64, 0),
+        ("  \t", 0.0, 0),
+        ("\r\n +.", 0.0, 0),
+        ("-0.", -0.0, 3),
+        (" \t-90.0125E+1#", -900.125, 13),
+        (".5e-1", 0.05, 5),
+        ("09e-", 9.0, 2),
+        ("09E+z", 9.0, 2),
+        ("+1.E9x", 1e9, 5),
+        ("1e-320", 1e-320, 6),
+        ("0.000e-999", 0.0, 10),
+        ("-0.0000e-999", -0.0, 12),
+        ("9e0", 9.0, 3),
+        ("99e90", 99e90, 5),
+    ] {
+        let mut m = Machine::new(1000);
+        let p = m.alloc(src.len() as u64 + 1).unwrap();
+        let end = m.alloc(8).unwrap();
+        for (i, b) in src.bytes().chain([0]).enumerate() {
+            m.store(p + i as u64, 8, b.into()).unwrap();
+        }
+        m.refuel(src.len() as u64);
+        assert!(m.strtod(p, end).is_err());
+        m.refuel(src.len() as u64 + 1);
+        assert_eq!(m.strtod(p, end), Ok(value.to_bits()), "{src}");
+        assert_eq!(m.load(end, 64), Ok(p + used), "{src}");
+        m.refuel(100);
+        assert_eq!(
+            m.number_io("%lg", p, end),
+            Ok(if used != 0 {
+                1
+            } else if src.trim().is_empty() {
+                u32::MAX as u64
+            } else {
+                0
+            })
+        );
+        assert_eq!(
+            m.load(end, 64),
+            Ok(if used != 0 { value.to_bits() } else { p })
+        );
+    }
+    for src in ["0x1", "NaN", "-Infinity", "1e309", "1e-999", ".1e-999"] {
+        let mut m = Machine::new(100);
+        let p = m.alloc(src.len() as u64 + 1).unwrap();
+        for (i, b) in src.bytes().chain([0]).enumerate() {
+            m.store(p + i as u64, 8, b.into()).unwrap();
+        }
+        assert!(m.strtod(p, 0).is_err());
+    }
+}
+
+#[test]
+fn decimal_render_uses_rounded_exponent_and_checks_nul_space() {
+    use crate::runtime::Machine;
+    for (fmt, arg, text) in [
+        ("%d", u64::MAX, "-1"),
+        ("u%04x", 15, "u000f"),
+        ("%1.15g", 1e-4f64.to_bits(), "0.0001"),
+        ("%1.15g", 1e-5f64.to_bits(), "1e-05"),
+        ("%1.15g", 1e14f64.to_bits(), "100000000000000"),
+        ("%1.15g", 1e15f64.to_bits(), "1e+15"),
+        ("%1.17g", 1e16f64.to_bits(), "10000000000000000"),
+        ("%1.17g", 1e17f64.to_bits(), "1e+17"),
+        ("%1.17g", 0.1f64.to_bits(), "0.10000000000000001"),
+        ("%1.15g", (-0.0f64).to_bits(), "-0"),
+        ("%1.15g", 999999999999999.9f64.to_bits(), "1e+15"),
+    ] {
+        let mut m = Machine::new(500);
+        let n = text.len() as u64;
+        let p = m.alloc(n + 1).unwrap();
+        assert!(m.number_io(fmt, p + 1, arg).is_err());
+        m.refuel(n);
+        assert!(m.number_io(fmt, p, arg).is_err());
+        m.refuel(n + 1);
+        assert_eq!(m.number_io(fmt, p, arg), Ok(n), "{fmt} {text}");
+        for (i, b) in text.bytes().chain([0]).enumerate() {
+            assert_eq!(m.load(p + i as u64, 8), Ok(b.into()), "{fmt} {text}");
+        }
+    }
+    for x in [f64::NAN, f64::NEG_INFINITY, f64::INFINITY] {
+        let mut m = Machine::new(500);
+        let p = m.alloc(32).unwrap();
+        assert!(m.number_io("%1.15g", p, x.to_bits()).is_err());
+    }
+}

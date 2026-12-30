@@ -38,11 +38,12 @@ jobs:
         run: bash scripts/compat-search.sh --bench
       - name: Compare compiler-rt parity with bit counts
         run: bash scripts/compat-compiler-rt.sh
-      - name: Check cJSON trees and upstream XXH32 and XXH64 vectors
+      - name: Compare upstream cJSON and one-shot and streaming xxHash APIs
         run: |
           for mode in --interpret --whole --opt; do
             bash scripts/compat-cjson.sh "$mode"
             bash scripts/compat-xxhash.sh "$mode"
+            bash scripts/compat-xxhash-stream.sh "$mode"
           done
       - name: Compare zlib Adler-32 with native C and Rust
         run: bash scripts/compat-zlib.sh

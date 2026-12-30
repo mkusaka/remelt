@@ -243,9 +243,17 @@ impl Machine {
             return Err("read-only global");
         }
         let offset = ptr as u32 as usize;
-        let index = match self.stack.binary_search_by_key(&id, |item| item.0) {
-            Ok(i) => self.stack[i].1,
-            Err(_) => *self.heap.get(&id).ok_or("invalid allocation")?,
+        // In fresh frames, guest IDs often follow the dense storage order.
+        // Compaction, resize and writable globals can break that correspondence.
+        // A slot is usable only when it still owns this exact allocation ID.
+        let index = (id as usize).wrapping_sub(1);
+        let index = if index < self.storage.len() && self.storage[index].id == id {
+            index
+        } else {
+            match self.stack.binary_search_by_key(&id, |item| item.0) {
+                Ok(i) => self.stack[i].1,
+                Err(_) => *self.heap.get(&id).ok_or("invalid allocation")?,
+            }
         };
         let end = offset.checked_add(n).ok_or("out of bounds")?;
         if end > self.storage[index].bytes.len() {
@@ -585,6 +593,7 @@ pub(crate) fn bin(op: &str, w: u32, a: u64, b: u64) -> Trap<u64> {
         "uadd.sat" => a.saturating_add(b).min(m),
         "sub" => a.wrapping_sub(b),
         "mul" => a.wrapping_mul(b),
+        "mulhi" if w == 64 => ((u128::from(a) * u128::from(b)) >> 64) as u64,
         "and" => a & b,
         "or" => a | b,
         "xor" => a ^ b,
@@ -812,6 +821,30 @@ pub(crate) fn fma(w: u32, a: u64, b: u64, c: u64) -> Trap<u64> {
             .to_bits()),
         _ => Err("invalid floating width"),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn dense_hint_never_accepts_a_retired_id() {
+    let mut m = Machine::new(1_000);
+    let first = m.heap_alloc(4, true).unwrap();
+    let second = m.alloc(4).unwrap();
+    let moved = m.heap_alloc(4, true).unwrap();
+    m.store(moved, 32, 0x12345678).unwrap();
+    m.heap_free(first).unwrap();
+    // The moved heap allocation now occupies the first allocation's slot.
+    assert_eq!(m.load(first, 8), Err("invalid allocation"));
+    assert_eq!(m.load(moved, 32), Ok(0x12345678));
+    m.restore(0);
+    let new = m.alloc(4).unwrap();
+    m.store(new, 8, 73).unwrap();
+    // Reusing a dense slot must not make a restored stack address valid.
+    assert_eq!(m.store(second, 8, 9), Err("invalid allocation"));
+    assert_eq!(m.load(new, 8), Ok(73));
+    let resized = m.heap_resize(moved, 8).unwrap();
+    assert_eq!(m.load(moved, 8), Err("invalid allocation"));
+    assert_eq!(m.load(resized, 32), Ok(0x12345678));
+    assert_eq!(m.load(0, 8), Err("invalid allocation"));
 }
 
 #[cfg(test)]

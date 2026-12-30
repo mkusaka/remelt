@@ -377,3 +377,87 @@ fn main(){
         scratch.run(&mut Command::new(scratch.0.join("translated.exe")));
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn sse2_quadword_shifts_match_native_for_large_counts() {
+    let ir = r#"target triple = "x86_64-pc-linux-gnu"
+declare <2 x i64> @llvm.x86.sse2.pslli.q(<2 x i64>, i32)
+declare <2 x i64> @llvm.x86.sse2.psrli.q(<2 x i64>, i32)
+define void @shift(ptr %out, i32 %n) {
+    %l = call <2 x i64> @llvm.x86.sse2.pslli.q(<2 x i64> <i64 -1, i64 1>, i32 %n)
+    %r = call <2 x i64> @llvm.x86.sse2.psrli.q(<2 x i64> <i64 -1, i64 -9223372036854775808>, i32 %n)
+    %p = getelementptr i8, ptr %out, i64 16
+    store <2 x i64> %l, ptr %out, align 1
+    store <2 x i64> %r, ptr %p, align 1
+    ret void
+}"#;
+    let w = Scratch(env::temp_dir().join(format!("remelt-sse2-{}", std::process::id())));
+    fs::create_dir(&w.0).unwrap();
+    fs::write(w.0.join("shift.ll"), ir).unwrap();
+    fs::write(
+        w.0.join("driver.c"),
+        r#"
+#include <stdio.h>
+void shift(unsigned char *, unsigned);
+int main(void) {
+    unsigned char output[32];
+    for (unsigned n=0; n<=257; ++n) {
+        shift(output, n==257 ? ~0u : n);
+        if (fwrite(output, 1, 32, stdout) != 32) return 1;
+    }
+}
+"#,
+    )
+    .unwrap();
+    let clang = env::var_os("CLANG").unwrap_or_else(|| "clang".into());
+    w.run(Command::new(clang).args(["-O2", "shift.ll", "driver.c", "-o", "native"]));
+    let native = Command::new(w.0.join("native")).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(native.stdout.len(), 258 * 32);
+    fs::write(w.0.join("answers"), &native.stdout).unwrap();
+    let mut m = parser::parse(ir).unwrap();
+    for optimized in [false, true] {
+        if optimized {
+            opt::promote(&mut m);
+            opt::narrow_unsigned(&mut m);
+            opt::fold(&mut m);
+        }
+        for (n, bytes) in (0..=256u64)
+            .chain([u32::MAX as u64])
+            .zip(native.stdout.as_chunks::<32>().0)
+        {
+            let mut buf = [0xcc; 32];
+            interpreter::run_with_buffer(&m, "shift", &mut buf, &[n], 500).unwrap();
+            assert_eq!(&buf, bytes, "count {n}");
+            if n >= 64 {
+                assert_eq!(buf, [0; 32]);
+            }
+        }
+        let mut code = codegen::generate(&m).unwrap();
+        code.push_str(r#"fn main() {
+            for (n,bytes) in (0..=256u64).chain([u32::MAX as u64]).zip(include_bytes!("answers").as_chunks::<32>().0) {
+                let mut buf=[0xcc;32];
+                run_with_buffer("shift",&mut buf,&[n],500).unwrap();
+                assert_eq!(&buf,bytes,"count {n}");
+            }
+        }"#);
+        fs::write(w.0.join("check.rs"), code).unwrap();
+        w.run(Command::new("rustc").args([
+            "--edition=2024",
+            "-Funsafe-code",
+            "-C",
+            "link-arg=-fuse-ld=mold",
+            "check.rs",
+        ]));
+        w.run(&mut Command::new(w.0.join("check")));
+    }
+    for (from, to) in [
+        ("x86_64-", "aarch64-"),
+        ("<2 x i64>", "<2 x i32>"),
+        ("pslli.q", "psrai.q"),
+        ("i32 %n", "i64 %n"),
+    ] {
+        assert!(parser::parse(&ir.replace(from, to)).is_err(), "{to}");
+    }
+}

@@ -1,31 +1,11 @@
 #!/usr/bin/env bash
-# Verify every upstream XXH32 and XXH64 one-shot vector against native C and Remelt.
+# Verify every upstream one-shot vector for XXH32, XXH64 and seeded XXH3 against native C and Remelt.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${CLANG:=clang}"
 case ${1:-} in --interpret|--whole|--opt) ;; *) echo 'Use --interpret, --whole or --opt' >&2; exit 2;; esac
-if [[ -n ${XXHASH_ARCHIVE:-} ]]; then XXHASH_ARCHIVE=$(realpath "$XXHASH_ARCHIVE"); fi
-cargo build --offline --locked --quiet --bin remelt --lib
-remelt=$(realpath "${CARGO_TARGET_DIR:-target}/debug/remelt")
-library=$(realpath "${CARGO_TARGET_DIR:-target}/debug/libremelt.rlib")
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-cd "$work"
-if [[ -n ${XXHASH_ARCHIVE:-} ]]; then
-    cp "$XXHASH_ARCHIVE" source.tar.gz
-else
-    curl -fsSL --retry 2 --max-time 60 \
-        https://codeload.github.com/Cyan4973/xxHash/tar.gz/refs/tags/v0.8.3 -o source.tar.gz
-fi
-echo 'aae608dfe8213dfd05d909a57718ef82f30722c392344583d3f39050c7f29a80  source.tar.gz' | sha256sum -c --status
-tar -xzf source.tar.gz
-cd xxHash-0.8.3
-"$CLANG" -O2 -DXXH_NO_XXH3 -S -emit-llvm xxhash.c -o linked.ll
-"$remelt" check linked.ll
-"$CLANG" -O2 -DXXH_NO_XXH3 -c xxhash.c -o native.o
+source scripts/xxhash-source.sh
 
-# The vector header also declares 128-bit records, so keep their type
-# declarations visible only in this separate native driver.
 cat > oracle.c <<'C'
 #include "cli/xsum_config.h"
 #include "xxhash.h"
@@ -34,6 +14,8 @@ cat > oracle.c <<'C'
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
 _Static_assert(COUNT(XSUM_XXH32_testdata) == 8322, "XXH32 vector count");
 _Static_assert(COUNT(XSUM_XXH64_testdata) == 8322, "XXH64 vector count");
+_Static_assert(COUNT(XSUM_XXH3_testdata) == 8322, "XXH3 vector count");
+_Static_assert(COUNT(XSUM_XXH128_testdata) == 12483, "XXH128 vector count");
 int main(void) {
     unsigned char bytes[4161];
     XSUM_U64 state = 2654435761U;
@@ -55,36 +37,25 @@ int main(void) {
         printf("%u %u %u %llu %llu\n", a.len, a.seed, h32,
                (unsigned long long)b.seed, (unsigned long long)h64);
     }
+    for (unsigned i=0; i<COUNT(XSUM_XXH3_testdata); ++i) {
+        XSUM_testdata64_t a=XSUM_XXH3_testdata[i];
+        if (a.len!=i/2) return 3;
+        XXH64_hash_t h=XXH3_64bits_withSeed(a.len?bytes:NULL,a.len,a.seed);
+        if (h!=a.Nresult) return 4;
+        printf("%u %llu %llu\n", a.len, (unsigned long long)a.seed, (unsigned long long)h);
+    }
+    for (unsigned i=0; i<COUNT(XSUM_XXH128_testdata); ++i) {
+        XSUM_testdata128_t a=XSUM_XXH128_testdata[i];
+        if (a.len!=i/3) return 5;
+        XXH128_hash_t h=XXH3_128bits_withSeed(a.len?bytes:NULL,a.len,a.seed);
+        if (h.low64!=a.Nresult.low64 || h.high64!=a.Nresult.high64) return 6;
+        printf("%u %llu %llu %llu\n", a.len, (unsigned long long)a.seed,
+               (unsigned long long)h.low64, (unsigned long long)h.high64);
+    }
     return ferror(stdout);
 }
 C
-"$CLANG" -O2 -fuse-ld=mold oracle.c native.o -o native
-./native > answers
-args=()
-if [[ $1 == --interpret ]]; then
-    args=(--extern "remelt=$library")
-    cat > probe.rs <<'RS'
-#![forbid(unsafe_code)]
-use remelt::interpreter::RegionArg;
-fn main() {
-    let mut m = remelt::parser::parse(&std::fs::read_to_string("linked.ll").unwrap()).unwrap();
-    for optimized in [false, true] {
-        if optimized {
-            remelt::opt::promote(&mut m);
-            remelt::opt::narrow_unsigned(&mut m);
-            remelt::opt::fold(&mut m);
-        }
-        compare(|name, data, args, fuel| remelt::interpreter::run_with_region(&m, name, data, args, fuel));
-    }
-}
-RS
-else
-    if [[ $1 == --opt ]]; then args=(--opt); fi
-    "$remelt" emit linked.ll "${args[@]}" -o probe.rs
-    echo 'fn main() { compare(run_with_region); }' >> probe.rs
-    args=()
-fi
-cat >>probe.rs <<'RS'
+run_xxhash "$1" <<'RS'
 fn compare(run: impl Fn(&str, &mut [u8], &[RegionArg], u64) -> Result<u64, String>) {
     use RegionArg::{Null, Offset, Scalar};
     // Reconstruct tests/sanity_test.c's input independently in Rust.
@@ -111,9 +82,33 @@ fn compare(run: impl Fn(&str, &mut [u8], &[RegionArg], u64) -> Result<u64, Strin
             assert!(data == bytes, "{name} changed the input at index {index}");
         }
     }
+    for index in 0..8322 {
+        let mut row = answers.next().unwrap().split_ascii_whitespace();
+        let [len,seed,expected] = std::array::from_fn(|_| row.next().unwrap().parse::<u64>().unwrap());
+        assert!(row.next().is_none());
+        assert_eq!(len,index/2);
+        let mut data=original[..len as usize].to_vec();
+        let ptr=if len==0 {Null} else {Offset(0)};
+        let actual=run("XXH3_64bits_withSeed",&mut data,&[ptr,Scalar(len),Scalar(seed)],1_000_000);
+        assert_eq!(actual,Ok(expected),"XXH3-64 index {index}");
+        assert!(data==original[..len as usize]);
+    }
+    for index in 0..12483 {
+        let mut row=answers.next().unwrap().split_ascii_whitespace();
+        let [len,seed,lo,hi] = std::array::from_fn(|_| row.next().unwrap().parse::<u64>().unwrap());
+        assert!(row.next().is_none());
+        assert_eq!(len,index/3);
+        let mut data=vec![0xcc;24];
+        data.extend_from_slice(&original[..len as usize]);
+        let ptr=if len==0 {Null} else {Offset(24)};
+        let actual=run("XXH3_128bits_withSeed",&mut data,&[Offset(0),ptr,Scalar(len),Scalar(seed)],1_000_000);
+        assert_eq!(actual,Ok(0),"XXH3-128 index {index}");
+        assert_eq!(data[..8],lo.to_le_bytes(),"low word {index}");
+        assert_eq!(data[8..16],hi.to_le_bytes(),"high word {index}");
+        assert_eq!(data[16..24],[0xcc;8]);
+        assert!(data[24..]==original[..len as usize]);
+    }
     assert!(answers.next().is_none());
-    println!("8322 XXH32 and 8322 XXH64 vectors matched");
+    println!("8322 XXH32, 8322 XXH64, 8322 XXH3-64 and 12483 XXH3-128 vectors matched");
 }
 RS
-rustc --edition=2024 -Dwarnings -C codegen-units=1 -C link-arg=-fuse-ld=mold "${args[@]}" probe.rs -o probe
-./probe

@@ -187,26 +187,44 @@ pub(super) fn emit_stream(out: &mut String, f: &Function, b: usize) -> Result<()
     let mut memory = body
         .iter()
         .filter(|i| matches!(i, Inst::Gep(..) | Inst::Load(..)));
-    let (
-        Some(Inst::Gep(ptr, Reg(base), stride, 64, Reg(index))),
-        Some(Inst::Load(_, width, Reg(addr))),
-        None,
-    ) = (memory.next(), memory.next(), memory.next())
-    else {
+    // Both streams must use the same induction variable, but may have
+    // different widths and overlapping or identical immutable base ranges.
+    let pair = |address: &Inst, load: &Inst| {
+        let (Inst::Gep(ptr, Reg(base), stride, 64, Reg(index)), Inst::Load(_, width, Reg(addr))) =
+            (address, load)
+        else {
+            return None;
+        };
+        (*base < f.args.len()
+            && *index == count.counter
+            && ptr == addr
+            && matches!(width, 8 | 16 | 32 | 64)
+            && *stride == (*width / 8) as usize)
+            .then_some((*ptr, *base, *stride))
+    };
+    let (Some(a), Some(x)) = (memory.next(), memory.next()) else {
         return Ok(());
     };
-    if *base >= f.args.len()
-        || *index != count.counter
-        || ptr != addr
-        || !matches!(width, 8 | 16 | 32 | 64)
-        || *stride != (*width / 8) as usize
-    {
+    let Some((ptr, base, stride)) = pair(a, x) else {
         return Ok(());
-    }
-
+    };
+    let second = match (memory.next(), memory.next(), memory.next()) {
+        (None, None, None) => None,
+        (Some(b), Some(y), None) => {
+            let Some(stream) = pair(b, y) else {
+                return Ok(());
+            };
+            Some(stream)
+        }
+        _ => return Ok(()),
+    };
     let cost = body.len();
     let limit = expr(count.limit);
-    writeln!(out, "if let Some((last,rest))=view_stream::<{stride}>(bytes,r[{base}],r[{index}],{limit}).and_then(|s|s.split_last()) {{").unwrap();
+    let index = count.counter;
+    writeln!(out,"if let Some((last,rest))=view_stream::<{stride}>(bytes,r[{base}],r[{index}],{limit}).and_then(|s|s.split_last()) {{").unwrap();
+    if let Some((_, base, stride)) = second {
+        writeln!(out,"if let Some((last2,rest2))=view_stream::<{stride}>(bytes,r[{base}],r[{index}],{limit}).and_then(|s|s.split_last()) {{").unwrap();
+    }
     // At most MEMORY_LIMIT chunks of at most 64 instructions.
     writeln!(
         out,
@@ -218,24 +236,40 @@ pub(super) fn emit_stream(out: &mut String, f: &Function, b: usize) -> Result<()
         match op {
             Inst::Phi(..) => (),
             // The guard proves every displacement stays within this allocation.
-            Inst::Gep(..) => writeln!(
+            Inst::Gep(ptr, Reg(base), stride, ..) => writeln!(
                 iteration,
                 "r[{ptr}]=r[{base}].wrapping_add(r[{index}].wrapping_mul({stride}));"
             )
             .unwrap(),
-            Inst::Load(d, ..) => {
-                writeln!(iteration, "r[{d}]=u{width}::from_le_bytes(*chunk) as u64;").unwrap()
+            Inst::Load(d, width, Reg(addr)) => {
+                let chunk = if *addr == ptr { "chunk" } else { "chunk2" };
+                writeln!(
+                    iteration,
+                    "r[{d}]=u{width}::from_le_bytes(*{chunk}) as u64;"
+                )
+                .unwrap()
             }
             _ => scalar(&mut iteration, op).unwrap(),
         }
     }
-    out.push_str("for chunk in rest {\n");
+    if second.is_some() {
+        // Both split_last calls use [index, limit); zip cannot truncate.
+        out.push_str("for (chunk,chunk2) in rest.iter().zip(rest2) {\n");
+    } else {
+        out.push_str("for chunk in rest {\n");
+    }
     out.push_str(&iteration);
     super::assign_phis(out, f, b, b)?;
     out.push_str("}\nlet chunk=last;\n");
+    if second.is_some() {
+        out.push_str("let chunk2=last2;\n");
+    }
     out.push_str(&iteration);
     super::assign_phis(out, f, b, count.exit)?;
     writeln!(out, "pc={};continue;}}}}", count.exit).unwrap();
+    if second.is_some() {
+        out.push_str("}\n");
+    }
     Ok(())
 }
 

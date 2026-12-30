@@ -612,3 +612,118 @@ fn main() {
     ]));
     w.run(&mut Command::new(w.0.join("ordinary")));
 }
+
+#[test]
+fn fast_pair_calling_conventions_match_native_llvm() {
+    let ir = r#"target triple = "x86_64-pc-linux-gnu"
+define fastcc { i64, i64 } @split(i64 %x) {
+    %hi = xor i64 %x, -1
+    %a = insertvalue { i64, i64 } poison, i64 %x, 0
+    %b = insertvalue { i64, i64 } %a, i64 %hi, 1
+    ret { i64, i64 } %b
+}
+define { i64, i64 } @plain(i64 %x) {
+    %r = tail call fastcc { i64, i64 } @split(i64 %x)
+    ret { i64, i64 } %r
+}
+define i64 @probe(i64 %x) {
+    %fn = select i1 true, ptr @split, ptr @plain
+    %a = call ccc { i64, i64 } @plain(i64 %x)
+    %b = call fastcc { i64, i64 } %fn(i64 13)
+    %u = extractvalue { i64, i64 } %a, 1
+    %v = extractvalue { i64, i64 } %b, 0
+    %r = add i64 %u, %v
+    ret i64 %r
+}"#;
+    let exports = parser::abi_signatures(ir).unwrap();
+    assert!(exports[0].is_none());
+    assert_eq!(exports[1].as_ref().unwrap().pointers, [0]);
+    assert!(exports[2].as_ref().unwrap().pointers.is_empty());
+
+    let w = Scratch(env::temp_dir().join(format!("remelt-fast-pair-{}", std::process::id())));
+    fs::create_dir(&w.0).unwrap();
+    fs::write(w.0.join("pair.ll"), ir).unwrap();
+    fs::write(
+        w.0.join("driver.c"),
+        r#"
+#include <inttypes.h>
+#include <stdio.h>
+uint64_t probe(uint64_t);
+int main(void) {
+    for (int i=-16; i<=16; i++) printf("%" PRIu64 "\n",probe((uint64_t)i));
+}
+"#,
+    )
+    .unwrap();
+    let clang = env::var_os("CLANG").unwrap_or_else(|| "clang".into());
+    w.run(Command::new(clang).args(["pair.ll", "driver.c", "-o", "native"]));
+    let expected = w.run(&mut Command::new(w.0.join("native")));
+    let mut m = parser::parse(ir).unwrap();
+    for optimized in [false, true] {
+        if optimized {
+            opt::promote(&mut m);
+            opt::narrow_unsigned(&mut m);
+            opt::fold(&mut m);
+        }
+        for (n, line) in (-16i64..=16).zip(std::str::from_utf8(&expected).unwrap().lines()) {
+            assert_eq!(
+                interpreter::run(&m, "probe", &[n as u64], 500),
+                Ok(line.parse().unwrap())
+            );
+        }
+        let mut source = codegen::generate(&m).unwrap();
+        source.push_str(
+            r#"fn main(){
+            for i in -16i64..=16 {println!("{}",run("probe",&[i as u64],500).unwrap());}
+        }"#,
+        );
+        fs::write(w.0.join("check.rs"), source).unwrap();
+        w.run(Command::new("rustc").args([
+            "--edition=2024",
+            "-Funsafe-code",
+            "-C",
+            "link-arg=-fuse-ld=mold",
+            "check.rs",
+        ]));
+        assert_eq!(w.run(&mut Command::new(w.0.join("check"))), expected);
+    }
+    for bad in [
+        ir.replace("tail call fastcc", "tail call"),
+        ir.replace("call ccc", "call fastcc"),
+        ir.replace("define fastcc", "define"),
+    ] {
+        assert!(parser::parse(&bad).is_err());
+    }
+    for bad in [
+        ir.replace("select i1 true", "select i1 false"),
+        ir.replace("call fastcc { i64, i64 } %fn", "call { i64, i64 } %fn"),
+    ] {
+        let m = parser::parse(&bad).unwrap();
+        assert!(interpreter::run(&m, "probe", &[7], 500).is_err());
+    }
+}
+
+#[test]
+fn hints_validate_operands_without_touching_memory() {
+    let ir = r#"define i64 @probe(ptr %p, i64 %n) {
+    call void @llvm.prefetch.p0(ptr %p, i32 0, i32 3, i32 1)
+    tail call void @llvm.experimental.noalias.scope.decl(metadata !42)
+    ret i64 %n
+}"#;
+    let m = parser::parse(ir).unwrap();
+    assert_eq!(interpreter::run(&m, "probe", &[0, 37], 100), Ok(37));
+    for (from, to) in [
+        ("ptr %p, i32", "ptr %missing, i32"),
+        ("i32 0", "i32 2"),
+        ("i32 3", "i32 4"),
+        ("i32 1", "i32 -1"),
+        ("i32 0", "i32 %n"),
+        ("metadata !42", "metadata !scope"),
+        ("metadata !42", "i32 42"),
+        ("call void", "call fastcc void"),
+        ("call void", "call i32"),
+        ("prefetch.p0", "prefetch.p1"),
+    ] {
+        assert!(parser::parse(&ir.replace(from, to)).is_err(), "{to}");
+    }
+}

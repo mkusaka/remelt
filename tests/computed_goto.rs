@@ -92,6 +92,25 @@ unsigned probe(unsigned x) {
     );
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn tied_registers_match_clang() {
+    compare(
+        "registers",
+        r#"
+unsigned probe(unsigned x) {
+    unsigned long y = (unsigned long)x * 17;
+    unsigned long *p = &y;
+    __asm__("" : "+r"(p));
+    unsigned long v = *p;
+    __asm__("" : "+r"(v));
+    return (unsigned)v + 11;
+}
+"#,
+        |x| x * 17 + 11,
+    );
+}
+
 #[test]
 fn integer_intrinsics_match_clang() {
     compare(
@@ -181,6 +200,19 @@ int main(void) {
                 ] {
                     assert!(ir.contains(intrinsic), "{intrinsic}");
                 }
+            }
+        } else if kind == "registers" {
+            assert!(ir.contains("ptr asm ") && ir.contains("i64 asm "));
+            for (from, to) in [
+                ("asm \"\"", "asm \"nop\""),
+                ("asm \"\"", "asm sideeffect \"\""),
+                ("=r,0,", "=r,r,"),
+                ("~{flags}", "~{memory}"),
+                ("i64 asm ", "i32 asm "),
+                ("ptr asm ", "i64 asm "),
+                ("x86_64-", "aarch64-"),
+            ] {
+                assert!(parser::parse(&ir.replace(from, to)).is_err(), "{to}");
             }
         } else if kind == "spaces" {
             assert!(ir.contains("addrspacecast ptr ") && ir.contains("ptr addrspace(1)"));

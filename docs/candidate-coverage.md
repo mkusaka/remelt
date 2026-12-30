@@ -188,3 +188,19 @@ still attributed to their implementation file. Use a clean build and
 profiles with the matching source revision. The report cannot certify
 that tests completed or that branch instrumentation covers every
 match arm.
+
+## Array and callback coverage follow-up
+
+A local Ohm measurement used the production sources at
+[c15e6fc](https://github.com/mkusaka/remelt/commit/c15e6fcd2d74effc931e720df2ed35a2cffa8c07).
+The initial suite hit 8,750/8,991 lines and 2,648/2,996 branch outcomes.
+Two assertions still classified supported literal array members as
+invalid. The contract and struct tests now require acceptance and exercise
+actual invalid element types separately.
+
+Keeping the same production sources, we reran those suites and the
+calling, driver, layout, link, operation, optimization and shape limit
+suites. All 71 tests passed. With the original profiles retained, the
+combined result was 8,825/8,991 lines (98.15%) and 2,763/2,996 branch
+outcomes (92.22%). These figures include the initial test executions.
+They describe a development snapshot, not the current release candidate.

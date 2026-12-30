@@ -1446,7 +1446,41 @@ exit:
 "#
         ));
     }
+    let paired = r#"
+define i32 @paired(ptr %unused, ptr %left, ptr %right, i64 %start, i64 %end) {
+entry:
+ br label %loop
+loop:
+ %i = phi i64 [ %start, %entry ], [ %next, %loop ]
+ %a = phi i32 [ 37, %entry ], [ %sum, %loop ]
+ %p = getelementptr i8, ptr %left, i64 %i
+ %x = load i8, ptr %p, align 1
+ %u = zext i8 %x to i32
+ %q = getelementptr i16, ptr %right, i64 %i
+ %y = load i16, ptr %q, align 1
+ %v = zext i16 %y to i32
+ %product = mul i32 %u, %v
+ %sum = add i32 %a, %product
+ %next = add i64 %i, 1
+ %done = icmp eq i64 %next, %end
+ br i1 %done, label %exit, label %loop
+exit:
+ %result = add i32 %sum, %a
+ ret i32 %result
+}
+"#;
+    for (old, new) in [
+        ("i16, ptr %right, i64 %i", "i16, ptr %right, i64 %start"),
+        ("i16, ptr %right", "i8, ptr %right"),
+        ("load i16, ptr %q", "load i16, ptr %p"),
+        ("mul i32", "udiv i32"),
+    ] {
+        let other = remelt::parser::parse(&paired.replace(old, new)).unwrap();
+        assert!(!generate(&other).unwrap().contains(".zip(rest2)"));
+    }
+    ir.push_str(paired);
     let mut code = generate(&remelt::parser::parse(&ir).unwrap()).unwrap();
+    assert_eq!(code.matches(".zip(rest2)").count(), 1);
     assert_eq!(code.matches("for chunk in rest").count(), 4);
     for (old, new) in [
         ("getelementptr i32,", "getelementptr i8,"),
@@ -1472,6 +1506,18 @@ fn main() {
                     let general=with_buffer(&mut data,&args,fuel,|m,all| execute(&name,all,m));
                     assert_eq!(direct,general,"{name} {args:?} {fuel}");
                 }
+            }
+        }
+    }
+    let base=1u64<<32;
+    for (left,right) in [(base,base),(base+1,base+3),(base+29,base),(base,base+34),
+        (0,base),(base,0),(base,2<<32),(base,u64::MAX)] {
+        for (start,end) in [(0,1),(1,4),(0,17),(1,18),(3,3),(u64::MAX,2)] {
+            let args=[left,right,start,end];
+            for fuel in (34..=132).chain([289,290,291,350,400]) {
+                let direct=direct_buffer("paired",&data,&args,fuel).unwrap();
+                let general=with_buffer(&mut data,&args,fuel,|m,all|execute("paired",all,m));
+                assert_eq!(direct,general,"paired {args:?} {fuel}");
             }
         }
     }

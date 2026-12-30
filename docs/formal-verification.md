@@ -44,7 +44,7 @@ A matching digest alone proves no property.
 
 The [result checker](../scripts/check-proof-results.py) also compares
 the per-unit Verus counts and the names and totals from Kani logs to
-the inventory. This revision expects 312 obligations in 34 units and
+the inventory. This revision expects 314 obligations in 34 units and
 57 Kani harnesses in 63 executions. Three lane proofs run in both
 emission modes and the [parity proof](compat-compiler-rt.md) runs four times. CI requires successful exits and matching logs.
 The parser depends on the pinned tool versions. Review changes to
@@ -126,6 +126,34 @@ standard Rust saturation methods. The enumeration
 excludes variable shifts, division,
 remainder, pointer casts, vectors, aggregates and arbitrary calls.
 Some have narrower runtime or model checks below.
+
+### Unsigned widening products
+
+[The widening checker](../proofs/wide.py) obtains 15 Rust entries from the
+translator in each mode. Three take two scalar words. Twelve build two
+four-lane vectors from eight independent words and return one selected lane.
+For each lane, Z3 checks that concatenating the returned high and low words
+recovers the full unsigned product, and that the third result equals the
+truncation of the product XOR its logical right shift by 64. An integer
+bound rules out overflow of the widened multiply for every pair of u64s.
+
+The checker reads the emitted register assignments and the high-word shift
+from the generated runtime. It checks the 64-bit mask and bitcast templates.
+Changing that shift, crossing vector lanes or altering an XOR operand must
+produce a counterexample on a fixed witness. The equivalence checks leave
+all input words unconstrained. They cover these straight-line entries with
+sufficient fuel. They exclude memory accesses, arbitrary i128 operations
+and compilation of the resulting Rust to machine code.
+
+[The wide memory checker](../proofs/wide_memory.py) extracts the second
+word's displacement from the decoder. It checks both emissions of a copy
+through a 16-byte stack slot, the little-endian bytes stored in both places
+and the returned high word for all 128 input bits. With a valid writable
+allocation and sufficient fuel, two 64-bit accesses fit exactly when all
+16 bytes fit. The proof includes signed GEP overflow, preservation of the
+allocation ID and all initialization masks. A store can update only the
+low word before a trap if 8 to 15 bytes remain. This check does not
+establish caller-visible rollback, allocation success or read-only access.
 
 ### Floating point
 

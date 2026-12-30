@@ -140,8 +140,8 @@ length, complementary to the arbitrary-length indexed Verus model.
 ## Extracted range checks
 
 [The range extractor](../proofs/locate.py) copies the production
-`Allocation` type, the offset expression in `Machine::locate`, and every
-statement after the stack or heap lookup through the final `Ok`. It checks
+`Allocation` type, the offset expression in `Machine::locate`, the dense
+slot check, and every statement after the lookup through the final `Ok`. It checks
 the declaration of `Machine::storage` and keeps only that field in the
 proof unit. From the repository root, run
 
@@ -155,8 +155,18 @@ proof unit. From the repository root, run
 )
 ```
 
-Verus reported **1 verified, 0 errors**. The only precondition on the
-resolved index is that it is inside the storage vector. For any pointer
+Verus reported **2 verified, 0 errors**. Fresh allocations often occupy
+slot `id - 1`. The direct lookup checks both the slot bound and the stored
+allocation ID. If either check fails it uses the stack or heap lookup.
+The proof `direct_slot` assumes that any matching slot equals the fallback
+index. Under this uniqueness condition it returns the same index as the
+fallback, even when no ID matches and the fallback denotes a missing
+entry. It does not assume that allocation IDs remain dense after release
+or resize. A regression test covers moved allocations, reused slots and
+retired IDs.
+
+For `locate_resolved`, the only precondition on the resolved index is
+that it is inside the storage vector. For any pointer
 bits and any `usize` request length, the extracted code succeeds exactly
 when the mathematical sum of the low 32 pointer bits and the length fits
 the selected byte vector. Success preserves the index and yields a valid
@@ -164,7 +174,7 @@ half-open range of exactly the requested length. Overflow in `usize`
 returns an error. A zero-length request succeeds at the end of the
 allocation and fails beyond it.
 
-This check starts after lookup. It assumes a valid storage index and
+The range proof starts after lookup. It assumes a valid storage index and
 does not establish allocation identity, liveness, read-only rejection,
 or correctness of the stack search and heap map. It ends before the
 mutable subslice borrow and says nothing about byte initialization.

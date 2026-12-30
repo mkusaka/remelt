@@ -546,6 +546,8 @@ impl Cursor<'_> {
 include!("record_abi.rs");
 
 struct Signature<'a> {
+    // Plain integer formals of internal functions with no SSA references.
+    unused: std::collections::BTreeSet<&'a str>,
     pair: Option<[Ty; 2]>,
     passing: Vec<Option<RecordPassing<'a>>>,
     variadic: bool,
@@ -559,6 +561,7 @@ fn header(line: &str) -> Parsed<Signature<'_>> {
     let mut c = Cursor(line);
     c.expect("define")?;
     let mut fast = false;
+    let mut local = false;
     while matches!(
         c.peek(),
         Some(
@@ -578,7 +581,9 @@ fn header(line: &str) -> Parsed<Signature<'_>> {
                 | "linkonce"
         )
     ) {
-        fast |= c.next()? == "fastcc";
+        let modifier = c.next()?;
+        fast |= modifier == "fastcc";
+        local |= matches!(modifier, "internal" | "private");
     }
     c.attributes()?;
     let pair = if c.take("{") {
@@ -599,6 +604,7 @@ fn header(line: &str) -> Parsed<Signature<'_>> {
     c.expect("(")?;
     let mut args = Vec::new();
     let mut passing = Vec::new();
+    let mut unused = std::collections::BTreeSet::new();
     let mut variadic = false;
     if !c.take(")") {
         loop {
@@ -611,8 +617,13 @@ fn header(line: &str) -> Parsed<Signature<'_>> {
                 break;
             }
             let ty = c.ty()?;
+            let plain = local && matches!(ty, Ty::Int(_)) && c.0.trim_start().starts_with('%');
             passing.push(c.record_passing(ty)?);
-            args.push((c.name('%')?, ty));
+            let arg = c.name('%')?;
+            if plain {
+                unused.insert(arg);
+            }
+            args.push((arg, ty));
             if c.take(")") {
                 break;
             }
@@ -623,8 +634,7 @@ fn header(line: &str) -> Parsed<Signature<'_>> {
         return Err("expected opening brace on definition line".into());
     }
     if pair.is_some() {
-        if fast
-            || variadic
+        if variadic
             || args.len() >= 256
             || passing
                 .iter()
@@ -637,6 +647,7 @@ fn header(line: &str) -> Parsed<Signature<'_>> {
         passing.insert(0, None);
     }
     Ok(Signature {
+        unused,
         pair,
         passing,
         variadic,
@@ -661,7 +672,30 @@ struct Body<'a> {
     blocks: Vec<Vec<Source<'a>>>,
 }
 
-fn collect<'a>(sig: Signature<'a>, lines: &[Source<'a>]) -> Parsed<Body<'a>> {
+impl Signature<'_> {
+    fn discard_poison(&self, index: usize, c: &mut Cursor<'_>) -> bool {
+        self.args
+            .get(index)
+            .is_some_and(|(name, _)| self.unused.contains(name))
+            && c.take("poison")
+    }
+}
+
+fn collect<'a>(mut sig: Signature<'a>, lines: &[Source<'a>]) -> Parsed<Body<'a>> {
+    // Any mention disqualifies the parameter, even in unreachable blocks.
+    // Check raw names before SSA lowering can remove a use.
+    for &(_, text) in lines {
+        if sig.unused.is_empty() {
+            break;
+        }
+        for token in text.split('%').skip(1) {
+            let name = token
+                .split(|c: char| !c.is_ascii_alphanumeric() && !"-.$_".contains(c))
+                .next()
+                .unwrap_or_default();
+            sig.unused.remove(name);
+        }
+    }
     let mut labels = BTreeMap::new();
     let mut registers = BTreeMap::new();
     let mut implicit = 0;
@@ -1057,6 +1091,7 @@ struct Decoder<'a, 'b> {
     byval: BTreeMap<usize, usize>,
     records: BTreeMap<usize, aggregate::Record>,
     vectors: BTreeMap<usize, vector::Vector>,
+    wide: BTreeMap<usize, vector::Wide>,
     vector_phis: BTreeMap<usize, vector::PhiLane>,
     lowered_prefix: Vec<Inst>,
     expansion_budget: &'b mut usize,
@@ -1527,6 +1562,9 @@ impl Decoder<'_, '_> {
             }
         }
         let op = c.next()?;
+        if vector::uses_wide_words(op, c) {
+            return self.wide_inst(op, c, dst);
+        }
         if dst.is_some() && matches!(op, "ret" | "br" | "store" | "fence" | "unreachable") {
             return Err("void instruction has a result".into());
         }
@@ -1543,9 +1581,9 @@ impl Decoder<'_, '_> {
             return self.vector_inst(op, c, dst);
         }
         if matches!(op, "insertvalue" | "extractvalue")
-            || (matches!(op, "call" | "phi" | "load" | "store" | "ret") && c.peek() == Some("{"))
+            || (matches!(op, "phi" | "load" | "store" | "ret") && c.peek() == Some("{"))
         {
-            return self.aggregate_inst(op, c, dst);
+            return self.aggregate_inst(op, c, dst, false);
         }
         let ins = match op {
             "\x01strtod" => {
@@ -1960,7 +1998,13 @@ impl Decoder<'_, '_> {
                     c.take("ccc");
                 }
                 c.attributes()?;
+                if c.peek() == Some("{") {
+                    return self.aggregate_inst(op, c, dst, fast);
+                }
                 let ret = c.ret_ty()?;
+                if !fast && c.take("asm") {
+                    return self.tied_register(c, dst, ret);
+                }
                 if c.peek() == Some("(") {
                     return self.variadic_call(&mut c, ret, dst, fast);
                 }
@@ -2082,6 +2126,44 @@ impl Decoder<'_, '_> {
                     return self.unary_call(&mut c, dst, "c_abs", ret);
                 }
                 if let Some(intrinsic) = name.strip_prefix("llvm.") {
+                    if matches!(intrinsic, "prefetch.p0" | "experimental.noalias.scope.decl") {
+                        if fast
+                            || dst.is_some()
+                            || ret != Ty::Void
+                            || self.signatures.contains_key(name)
+                        {
+                            return Err("invalid hint intrinsic signature".into());
+                        }
+                        c.expect("(")?;
+                        if intrinsic == "prefetch.p0" {
+                            c.expect("ptr")?;
+                            c.attributes()?;
+                            self.value(&mut c, Ty::Ptr)?;
+                            // Read/write, locality and cache type are immargs.
+                            for max in [1, 3, 1] {
+                                c.expect(",")?;
+                                c.expect("i32")?;
+                                c.attributes()?;
+                                if int_literal(c.next()?, 32)? > max {
+                                    return Err("invalid prefetch hint".into());
+                                }
+                            }
+                        } else {
+                            c.expect("metadata")?;
+                            c.name('!')?
+                                .parse::<u32>()
+                                .map_err(|_| "expected numbered scope")?;
+                        }
+                        c.expect(")")?;
+                        if c.0.trim_start().starts_with('#') {
+                            c.name('#')?
+                                .parse::<u32>()
+                                .map_err(|_| "invalid attribute group")?;
+                        }
+                        c.end()?;
+                        // Neither hint reads memory or changes a guest value.
+                        return Ok(Inst::Nop);
+                    }
                     if intrinsic == "assume" {
                         if fast
                             || dst.is_some()
@@ -2316,6 +2398,10 @@ impl Decoder<'_, '_> {
                     }
                     if c.ty()? != t {
                         return Err("call argument type mismatch".into());
+                    }
+                    if sig.discard_poison(args.len(), &mut c) {
+                        args.push(Val::Imm(0));
+                        continue;
                     }
                     if c.record_passing(t)? != sig.passing[args.len()] {
                         return Err("call record parameter mismatch".into());
@@ -2921,6 +3007,7 @@ pub fn parse_with_guest_globals(input: &str, symbols: &[&str]) -> Parsed<Module>
                 expansion_budget: &mut expansion_budget,
                 records: BTreeMap::new(),
                 vectors: BTreeMap::new(),
+                wide: BTreeMap::new(),
                 vector_phis: BTreeMap::new(),
                 field_base: None,
                 lp64,

@@ -7,6 +7,22 @@ import tempfile
 root = Path(__file__).resolve().parent.parent
 source = (root / "src/runtime.rs").read_text()
 mutations = [
+    ('((u128::from(a) * u128::from(b)) >> 64)', '((u128::from(a) * u128::from(b)) >> 63)'),
+    ('magnitude > infinity {', 'magnitude >= infinity {'),
+    ('magnitude >= normal {', 'magnitude > normal {'),
+    ('magnitude & (normal >> 1)', 'magnitude & (normal >> 2)'),
+    ('flag & classes != 0', 'flag | classes != 0'),
+    ("b'0' <= bytes[i]", "b'0' < bytes[i]"),
+    ("bytes[i] <= b'9'", "bytes[i] < b'9'"),
+    ('if end == start { mark } else { end }', 'if end == start { end } else { mark }'),
+    ('self.store(end, 64, gep(src, 1, 64, used as u64)?)?', 'self.store(end, 64, src)?'),
+    ('if exp < -4 || exp >= precision as i32', 'if exp <= -4 || exp >= precision as i32'),
+    ('if exp < -4 || exp >= precision as i32', 'if exp < -4 || exp > precision as i32'),
+    ('if places == 0 { fixed } else { trim(&fixed) }', 'trim(&fixed)'),
+    ('self.charge(text.len() as u64 + 1)?', 'self.charge(text.len() as u64)?'),
+    ('if !value.is_finite() || (value == 0.0', 'if !value.is_finite() || (value < 0.0'),
+    ('if mantissa.is_empty() || mantissa == b"."', 'if mantissa.is_empty()'),
+    ('let mut start = mark + 1;', 'let mut start = mark;'),
     ("a.wrapping_add(b)", "a.wrapping_sub(b)"),
     ("a.wrapping_mul(b)", "a.wrapping_add(b)"),
     ("a.checked_div(b)", "a.checked_rem(b)"),

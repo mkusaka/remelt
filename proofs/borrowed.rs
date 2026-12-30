@@ -65,6 +65,33 @@ proof fn stream_range(off:int, len:int, width:int, start:int, end:int, k:int, la
     if width == 1 {} else if width == 2 {} else if width == 4 {} else { assert(width == 8); }
 }
 
+// Both checked slices select the same counter interval. Splitting off
+// the last element before zip neither shortens a prefix nor skips a
+// lane, even when the underlying byte ranges overlap or widths differ.
+proof fn paired_streams(bytes:Seq<u8>, a:int, b:int, wa:int, wb:int,
+    start:int, end:int, k:int, i:int, j:int, fuel:int, cost:int)
+    requires
+        0 <= a <= bytes.len(), 0 <= b <= bytes.len(), bytes.len() <= 16777216,
+        wa == 1 || wa == 2 || wa == 4 || wa == 8,
+        wb == 1 || wb == 2 || wb == 4 || wb == 8,
+        0 <= start < end <= (bytes.len()-a)/wa, end <= (bytes.len()-b)/wb,
+        0 <= k < end-start, 0 <= i < wa, 0 <= j < wb,
+        0 <= fuel <= u64::MAX, 1 <= cost <= 64,
+    ensures
+        (start+k+1 == end) == (k == end-start-1),
+        0 <= a+start*wa+k*wa+i < bytes.len(),
+        0 <= b+start*wb+k*wb+j < bytes.len(),
+        (bytes[a+start*wa+k*wa+i], bytes[b+start*wb+k*wb+j])
+            == (bytes[a+(start+k)*wa+i], bytes[b+(start+k)*wb+j]),
+        fuel >= (end-start)*cost ==> cost <= fuel-k*cost,
+        fuel >= (end-start)*cost ==>
+            fuel-k*cost-cost-(end-start-k-1)*cost == fuel-(end-start)*cost,
+{
+    stream_range(a,bytes.len() as int,wa,start,end,k,i);
+    stream_range(b,bytes.len() as int,wb,start,end,k,j);
+    stream_charge(fuel,cost,end-start,k);
+}
+
 // The accepted fast path has enough fuel for every prefix, with exactly
 // the same residual fuel as charging the first k iterations individually.
 proof fn stream_charge(fuel:int, cost:int, n:int, k:int)

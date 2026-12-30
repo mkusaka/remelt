@@ -23,6 +23,11 @@ to the Rust compiler.
 | Intrinsics | abs, ctlz, cttz, ctpop, bitreverse, bswap (16/32/64 bits), funnel shifts, signed and unsigned saturating add/sub and signed or unsigned min/max with matching operand shapes |
 | Memory | Plain load and store using consecutive little-endian lanes of at least eight bits, or 8 or 16 packed i1 lanes |
 
+On x86-64 Linux, `llvm.x86.sse2.pslli.q` and `llvm.x86.sse2.psrli.q`
+shift both 64-bit lanes using one unsigned 32-bit count. A count of
+64 or more clears both lanes. The [native comparison](../tests/vector_funnel.rs)
+checks both directions for 0 through 256 and the largest 32-bit count.
+
 An all-poison input or a typed list with individual poison elements may
 seed an insertion or serve as an unused shuffle operand. Only insertion and permutation can preserve a missing lane.
 A poison mask element makes just that output lane missing. In particular,

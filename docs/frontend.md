@@ -82,7 +82,9 @@ execution model needs. It is not a general replacement for the LLVM verifier.
   [Poison tracking](#explicit-phi-poison) is partial. General ABI interoperability
   and arbitrary pointer representations are outside this contract.
 - Explicit undef values outside the [documented scalar forms](#explicit-phi-poison), volatile accesses and [unsupported atomic forms](atomics.md), inline
-  assembly outside the [branch templates](#asm-goto), external mutable storage, native callbacks, unreachable blocks and
+  assembly outside the [branch templates](#asm-goto) and
+  [empty register templates](#compiler-hints-and-empty-register-templates),
+  external mutable storage, native callbacks, unreachable blocks and
   vector operations outside the [fixed numeric subset](vectors.md) are among the unsupported inputs. Rejecting a module before
   emission keeps unsupported operations visible.
 
@@ -342,6 +344,13 @@ permitted result. It does not model nondeterministic choices or imply
 equivalence to a native run that observes a different undefined value.
 Explicit poison follows a separate path.
 
+A direct call to an internal or private function may pass a literal
+`poison` for a bare integer parameter that is never referenced. The
+parser checks every block of the callee, including unreachable code.
+The unused slot receives zero. This exception also applies to numeric
+two-field returns. It excludes indirect calls, annotated parameters
+and annotated arguments. [Tests](../tests/poison.rs) check these limits.
+
 The initial frontend rejected a poison arm even when its value was never
 observed. Clang 19 emits such arms for unrolled loops in zlib. The lowering
 now follows the PHI dependency graph, including cycles. For each affected
@@ -432,7 +441,9 @@ alignment of an arbitrary native caller's buffer have no equivalence guarantee.
 A pointer operand naming a defined function becomes a guest token.
 A call through a register checks the token against locally defined
 functions with matching parameter types, return type and calling
-convention (C or fastcc). A call site can have at most 64 matching
+convention (C or fastcc). This includes numeric two-field returns. The
+hidden result slot stays private to the guest calling convention, and
+fastcc functions remain excluded from C exports. A call site can have at most 64 matching
 functions. A mismatched signature, a null address or an unknown token
 cannot invoke host code. Calls use the same bounded frame stack and
 fuel rules as direct calls.
@@ -480,6 +491,22 @@ the same cleanup block. A PHI on the normal edge selects the returned
 value. [Regression tests](../tests/cleanup.rs) compare the compact and
 expanded forms, check fuel exhaustion and a division trap, and reject
 invalid PHI predecessors, operands and unsupported exception clauses.
+
+## Compiler hints and empty register templates
+
+`llvm.prefetch.p0` checks the pointer operand and constant cache hints
+without reading the pointed-to bytes. The read/write and cache-type
+fields must be zero or one and locality must be between zero and three.
+`llvm.experimental.noalias.scope.decl` accepts a numbered metadata reference.
+Both lower to a guest no-op. Remelt makes no optimization based on the
+alias scope.
+
+On x86-64 Linux, a non-volatile empty `asm` template with exactly the
+constraints `=r,0,~{dirflag},~{fpsr},~{flags}` returns its single `ptr` or
+`i64` operand unchanged. Input and output types must match. This tied
+register form neither dereferences addresses nor invokes an assembler.
+The [native tests](../tests/computed_goto.rs) check both types at six
+Clang optimization levels.
 
 ## Asm goto
 
@@ -538,3 +565,16 @@ the translator's existing refinements for LLVM flags. It does not
 reconstruct all source-level undefined behavior. Scalar pointer globals
 can hold null, a guest global address or a guest function token using
 the same encoding and byte budget as pointer-array entries.
+
+### Wide products
+
+Unsigned extension from i64 to i128, multiplication of two zero-extended
+words, logical right shift by 64, XOR and truncation to i64 are supported
+on scalars and corresponding fixed vectors with up to 16 lanes. Each
+wide SSA marker has two words per lane. The low product wraps and the
+upper product uses a full Rust u128 multiplication. A scalar i128 slot
+occupies 16 bytes. Its two loads or stores use little-endian order and
+the usual guest checks. High words are eight bytes after low words.
+This subset excludes wide call signatures, PHIs and general 128-bit ALU
+operations. Unsigned word literals must fit in u64. Explicit flags have
+the same defined-input restriction as scalar operations.

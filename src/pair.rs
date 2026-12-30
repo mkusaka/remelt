@@ -74,6 +74,7 @@ impl Decoder<'_, '_> {
         &mut self,
         c: &mut Cursor<'_>,
         types: &[Ty],
+        fast: bool,
     ) -> Parsed<Vec<Option<Val>>> {
         let indirect = if c.0.trim_start().starts_with('%') {
             Some(self.value(c, Ty::Ptr)?)
@@ -103,9 +104,17 @@ impl Decoder<'_, '_> {
                     return Err("too many pair arguments".into());
                 }
                 let ty = c.ty()?;
-                passing.push(c.record_passing(ty)?);
                 actual.push(ty);
-                args.push(self.value(c, ty)?);
+                if direct
+                    .and_then(|name| self.signatures.get(name))
+                    .is_some_and(|(_, sig)| sig.discard_poison(args.len(), c))
+                {
+                    passing.push(None);
+                    args.push(Val::Imm(0));
+                } else {
+                    passing.push(c.record_passing(ty)?);
+                    args.push(self.value(c, ty)?);
+                }
                 if c.take(")") {
                     break;
                 }
@@ -117,6 +126,7 @@ impl Decoder<'_, '_> {
         }
         let matches = |sig: &Signature<'_>| {
             sig.pair.as_ref().map(|pair| pair.as_slice()) == Some(types)
+                && sig.fast == fast
                 && sig.passing == passing
                 && sig.args.iter().map(|a| a.1).eq(actual.iter().copied())
         };

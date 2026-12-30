@@ -70,9 +70,9 @@ the requested width. This path uses the regular GEP and fuel checks.
 On success the adapter charges the output transfer even
 though the immutable slice cannot change. Traps leave caller bytes intact.
 
-For a counted self-edge with one consecutive load, the emitter can
-check the entire span before entering the loop. The 64-bit counter must
-advance by one to a fixed exclusive limit. The GEP must use an argument
+For a counted self-edge with one or two consecutive read streams, the
+emitter can check their spans before entering the loop. The 64-bit counter must
+advance by one to a fixed exclusive limit. Each GEP must use an argument
 as its base, index by this counter and step by the full load width
 (1, 2, 4 or 8 bytes). The other operations must pass the total-operation
 check in [the counted-loop emitter](../src/counted.rs). The generated
@@ -82,6 +82,32 @@ It decodes each chunk in little-endian order. Peeling the final iteration
 preserves both the current PHIs and their next values at the exit. If
 the range or fuel check fails, the original per-step path determines
 the first trap, including when a GEP overflows before an invalid load.
+
+Two streams can have different element widths and overlapping addresses.
+Both must use the same counter, start and exclusive end. Only after
+both nonempty ranges have been validated does the view charge the loop.
+The ranges then have equal chunk counts, so zipping their prefixes after
+peeling the last pair cannot discard a load. This also preserves the
+original GEP and load results for subsequent scalar operations.
+
+To measure the public region call, run
+`python3 scripts/bench-dot.py BASELINE CANDIDATE` on little-endian Linux
+with two Remelt binaries. The driver computes 1,024 dot products of two
+16-bit vectors with a data-dependent length up to 8,192. It rotates
+process order and compares checksums across 12 seeds. The native driver
+uses Clang `-O3`, and both Rust drivers use the same Clang `-O1` IR,
+`remelt emit --opt` and `rustc -O`. Process CPU time includes startup.
+
+| Implementation | CPU ms min / median / max |
+| --- | ---: |
+| Native C | 1.764 / 3.444 / 19.181 |
+| Per-load checks | 14.137 / 26.419 / 63.313 |
+| Two validated ranges | 2.912 / 3.836 / 8.553 |
+
+This run used Clang 19.1.7, Ohm 1.100.0-18 and mold with affinity to
+one logical processor on a shared Linux x86-64 host. The median was
+1.11 times native for this workload. The wide ranges preclude a general
+timing guarantee.
 
 Unrolled byte reads can share one range check within a block. The first
 load must read the base itself. Subsequent loads use the most recent
@@ -111,11 +137,13 @@ the original order, preserving exit PHIs and the charge for early return.
 the same pointers, count and fuel as successive scalar iterations. These
 proofs assume independent lane predicates and the validated recurrence.
 
-[Verus](../proofs/borrowed.rs) checked eight model functions with
-16 verified obligations. The
+[Verus](../proofs/borrowed.rs) checked nine model functions with
+17 verified obligations. The
 `stream_range` and `stream_charge` proofs cover address and lane bounds,
 the final counter comparison, the charge product and the residual budget
-at each prefix. The remaining three cover the
+at each prefix. `paired_streams` combines them for arbitrary valid lanes
+in both ranges, including aliases, with one charge per iteration.
+The first three functions cover the
 range-test equivalence, correspondence of initialized bytes and unchanged
 copy-back, and accounting of the two transfer charges. The assumptions
 include a single initialized allocation, a successful path's instruction

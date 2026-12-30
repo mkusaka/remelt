@@ -71,7 +71,7 @@ fn reject_nonconstant_fields_and_nonstandard_layouts() {
         "{}",
         "<{i8,i64}>",
         "{i8, {i32}}",
-        "{i8, [2 x i16]}",
+        "{i8, [2 x i24]}",
         "{i24, i32}",
         "%named",
     ] {
@@ -201,4 +201,20 @@ merge:
         assert_eq!(interpreter::run(&m, "pick", &[0], 10), Ok(3));
         assert_eq!(interpreter::run(&m, "pick", &[1], 10), Ok(42));
     }
+}
+
+#[test]
+fn literal_array_member_uses_the_element_alignment() {
+    let module = parser::parse(
+        "define i16 @f() {
+  %p = alloca {i8, [2 x i16]}
+  %tail = getelementptr {i8, [2 x i16]}, ptr %p, i32 0, i32 1, i64 1
+  store i16 321, ptr %tail
+  %raw = getelementptr i8, ptr %p, i64 4
+  %value = load i16, ptr %raw
+  ret i16 %value
+}",
+    )
+    .unwrap();
+    assert_eq!(remelt::interpreter::run(&module, "f", &[], 256), Ok(321));
 }
