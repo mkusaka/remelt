@@ -235,3 +235,117 @@ fn nonnegative_float_rounding_matches_native_signed_casts() {
         assert_eq!(actual, expected, "signed conversion reference, fold={fold}");
     }
 }
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn asm_goto_branches_match_the_native_module() {
+    let path = env::temp_dir().join(format!("remelt-callbr-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let fixture = Fixture(path);
+    let dir = &fixture.0;
+    let clang = env::var_os("CLANG").unwrap_or_else(|| "clang".into());
+    fs::write(
+        dir.join("goto.c"),
+        r#"
+        int neq(int x) {
+            asm goto ("testl %0, %0; jne %l1" : : "r"(x) : "cc" : jump);
+            return 1;
+        jump: return 2;
+        }
+        int eq(int x) {
+            asm goto ("testl %0, %0; je %l1" : : "r"(x) : "cc" : jump);
+            return 4;
+        jump: return 8;
+        }
+        int fall(void) {
+            asm goto ("" : : : : jump);
+            return 16;
+        jump: return 32;
+        }
+        int always(void) {
+            asm goto ("jmp %l0" : : : : jump);
+            return 64;
+        jump: return 128;
+        }
+        int probe(int x) { return neq(x) + eq(x) + fall() + always(); }
+    "#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("driver.c"),
+        r#"
+        #include <stdio.h>
+        int probe(int);
+        int main(void) {
+            for (unsigned i=0; i<256; i++) printf("%d\n", probe((int)(i*2654435761u)));
+        }
+    "#,
+    )
+    .unwrap();
+    for level in ["-O0", "-O1", "-O2", "-O3", "-Os", "-Oz"] {
+        checked(Command::new(&clang).current_dir(dir).args([
+            level,
+            "-S",
+            "-emit-llvm",
+            "goto.c",
+            "-o",
+            "goto.ll",
+        ]));
+        let ir = fs::read_to_string(dir.join("goto.ll")).unwrap();
+        assert!(ir.contains("callbr void asm"));
+        for (a, b) in [
+            ("testl", "addl"),
+            ("r,!i", "m,!i"),
+            ("!i,", "!i,~{memory},"),
+            ("x86_64-", "aarch64-"),
+        ] {
+            assert!(ir.contains(a));
+            assert!(parser::parse(&ir.replace(a, b)).is_err());
+        }
+        checked(Command::new(&clang).current_dir(dir).args([
+            "-fuse-ld=mold",
+            "goto.ll",
+            "driver.c",
+            "-o",
+            "native",
+        ]));
+        let native = checked(&mut Command::new(dir.join("native")));
+        let mut module = parser::parse(&ir).unwrap();
+        for optimize in [false, true] {
+            if optimize {
+                opt::promote(&mut module);
+                opt::narrow_unsigned(&mut module);
+                opt::fold(&mut module);
+            }
+            let mut result = String::new();
+            for i in 0..256u32 {
+                let x = u64::from(i.wrapping_mul(2654435761));
+                let value = interpreter::run(&module, "probe", &[x], 500).unwrap();
+                result.push_str(&format!("{value}\n"));
+            }
+            assert_eq!(native, result.as_bytes());
+            let mut source = codegen::generate(&module).unwrap();
+            source.push_str(
+                r#"
+                fn main() {
+                    for i in 0..256u32 {
+                        let x=u64::from(i.wrapping_mul(2654435761));
+                        println!("{}",run("probe",&[x],500).unwrap());
+                    }
+                }
+            "#,
+            );
+            fs::write(dir.join("translated.rs"), source).unwrap();
+            checked(Command::new("rustc").current_dir(dir).args([
+                "--edition=2024",
+                "-Dwarnings",
+                "-C",
+                "link-arg=-fuse-ld=mold",
+                "translated.rs",
+                "-o",
+                "translated",
+            ]));
+            assert_eq!(native, checked(&mut Command::new(dir.join("translated"))));
+        }
+    }
+}

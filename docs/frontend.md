@@ -76,7 +76,7 @@ execution model needs. It is not a general replacement for the LLVM verifier.
   [Poison tracking](#explicit-phi-poison) is partial. General ABI interoperability
   and arbitrary pointer representations are outside this contract.
 - Explicit undef values outside scalar `freeze`, PHI and `select` inputs, volatile accesses and [unsupported atomic forms](atomics.md), inline
-  assembly, external mutable storage, native callbacks, unreachable blocks and
+  assembly outside the [branch templates](#asm-goto), external mutable storage, native callbacks, unreachable blocks and
   vector operations outside the [fixed integer subset](vectors.md) are among the unsupported inputs. Rejecting a module before
   emission keeps unsupported operations visible.
 
@@ -448,3 +448,19 @@ the same cleanup block. A PHI on the normal edge selects the returned
 value. [Regression tests](../tests/cleanup.rs) compare the compact and
 expanded forms, check fuel exhaustion and a division trap, and reject
 invalid PHI predecessors, operands and unsupported exception clauses.
+
+## Asm goto
+
+On x86-64 Linux, Remelt translates four one-destination Clang `callbr`
+templates with no output operands. Empty assembly falls through. A direct
+`jmp` selects the indirect label. A 32-bit register self-test followed
+by `je` or `jne` selects the label when the input is zero or nonzero.
+The exact strings and supported clobber lists are checked in
+[the decoder](../src/callbr.rs). No guest assembly is executed by Remelt.
+Other templates, memory effects and targets fail closed.
+
+Lowering preserves both edges for SSA validation, including PHI selection,
+then emits a comparison and conditional branch. These consume two units
+of fuel together. [The native test](../tests/clang.rs) includes empty,
+taken and conditional cases at six optimization levels, along with
+rejections for changed operands, clobbers, instructions and targets.

@@ -16,3 +16,4 @@ python3 -B proofs/division_identity.py "$remelt"
 bash scripts/prove-atomic.sh
 bash scripts/prove-intrinsics.sh
 python3 -B proofs/scalar.py "$remelt" "$solver"
+python3 -B proofs/validate.py "$remelt" "$solver"

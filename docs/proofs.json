@@ -846,6 +846,12 @@
       "source": "proofs/roundtrip.py",
       "kind": "structural_identity",
       "scope": "64 straight-line emitted functions after rustc optimization with inlining. Includes native arithmetic, FMA and integer-to-float conversions."
+    },
+    {
+      "tool": "Z3 4.16.0",
+      "source": "proofs/validate.py",
+      "kind": "translation_validation",
+      "scope": "Compare typed LLVM acyclic integer graphs with optimized rustc fixed-entry consumers for all defined inputs at maximum fuel. Require nonempty source domain and reject unsupported syntax."
     }
   ],
   "reviewed_sources": {
@@ -878,7 +884,7 @@
     "src/libc.rs": "60a2eeb3c7a0bc7f5015c16fbe974b9962dc58c391c162582a7ced3236ce4a39",
     "src/main.rs": "8fba2e60669c306e27049f1a2e76588ead7f9e7d8a49b98333b8ee232894ad64",
     "src/opt.rs": "581e7713f3f0f1fd9d14f872a8fdcb38b5325db305509bba72cd0cc77d6e65e0",
-    "src/parser.rs": "ad161c6e6cc2daa413143d6471134170c45a013d2c497a8ec83b65751320e0cf",
+    "src/parser.rs": "5e07c1d682166d9ebe3f11f8b9492a1fd3203b5a69bbecf15334083923463e46",
     "src/poison.rs": "966133bced55777714fac07c57b375aae4bf1e51133f3dff5e6e5a15b2da933e",
     "src/proofs.rs": "6d2b009a736cf2f6fad45798cb750cbc2cac8f3c9dcac1ef50b1032c4b4c5814",
     "src/properties.rs": "84d49dd491f5ee16306b4f1f6ffc0d4c0e0a4d520c44df44a2723b8b9604ebca",
@@ -950,8 +956,10 @@
     "scripts/prove-promotion.sh": "1b3c2d78e4fb5bb84cf3347b37b51bf6ee2189ae46685a90cf60d7f85f92435a",
     "scripts/prove-scalar-buffer.sh": "a369ca27bd5989de32a33bf71aedda4cb2c73cfd79e9b6c0cd91b873d74d7e6a",
     "scripts/prove-shift.sh": "5072fbe10806a33022bbb556f12c072c0a1f549625eab2423af8b5b98f5c4e3e",
-    "scripts/prove-symbolic.sh": "1fb2042f9538780a50eef245bf39057ad4da0cd1b63c66e965b63b990c4381cf",
-    "scripts/prove-vector.sh": "82d5b952c823c80a5376f2166b498eb96318b54fb9323d848c2d7f070e78f937"
+    "scripts/prove-symbolic.sh": "ca74341e691df3765709c87fde67d346e38c81b1d5302fcdae4db178f14701b1",
+    "scripts/prove-vector.sh": "82d5b952c823c80a5376f2166b498eb96318b54fb9323d848c2d7f070e78f937",
+    "src/callbr.rs": "77245fb9d6dc78e5d055b7ec4a8f6d983bd03924d3bf772c764c1fbaf5f30f55",
+    "proofs/validate.py": "85d6ed96dbe02b374666b0f2f5dedcb866848ec47b12bfb38caef4c460c4176e"
   },
   "not_proven": [
     "Universal correctness of arbitrary LLVM input, parsing, code generation or lowering.",

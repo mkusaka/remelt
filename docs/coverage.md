@@ -4,7 +4,7 @@ This inventory follows the [LLVM 19.1.7 instruction definitions](https://github.
 IDs 58 and 59 are internal pass placeholders, leaving 65 assembly opcodes.
 The table uses assembly spellings. `subset` means at least one covered form
 has an executable example. `reject` means the frontend rejects the opcode
-itself. The totals (57 and 8) measure syntax categories, not program coverage
+itself. The totals (58 and 7) measure syntax categories, not program coverage
 or proof of semantic equivalence.
 
 Run `cargo test --locked --test contract` with the selected frontend. The test
@@ -27,7 +27,7 @@ additional context to be valid standalone LLVM programs.
 | 8 | `cleanupret` | reject | term |
 | 9 | `catchret` | reject | term |
 | 10 | `catchswitch` | reject | term |
-| 11 | `callbr` | reject | term |
+| 11 | `callbr` | subset | term |
 | 12 | `fneg` | subset | unary |
 | 13 | `add` | subset | binary |
 | 14 | `fadd` | subset | binary |
@@ -148,7 +148,7 @@ python3 -B scripts/opcode_fixtures.py
 ```
 
 The script uses the literal match arms in [contract.rs](../tests/contract.rs).
-It checks both fixture sets against the inventory, assembles the 57 positive
+It checks both fixture sets against the inventory, assembles the 58 positive
 examples and builds a native Clang -O2 executable. It also emits two Rust
 programs with default and `--opt` translation, then builds both with rustc.
 Each of the three executables must print one matching name and expected

@@ -16,9 +16,9 @@ carry forward to a new revision.
 
 ## Remaining work by stage
 
-- **Frontend.** The [instruction inventory](coverage.md) counts 57 opcodes
-  with one or more supported forms. Eight are rejected as executable
-  instructions. Seven require exception handling and one is `callbr`.
+- **Frontend.** The [instruction inventory](coverage.md) counts 58 opcodes
+  with one or more supported forms. Seven are rejected as executable
+  instructions. These seven require exception handling.
   A discarded unreachable cleanup suffix does not constitute execution
   of `landingpad` or `resume`. Extend each form with native and rejection
   tests. Track general poison, target layouts, vectors and pointer

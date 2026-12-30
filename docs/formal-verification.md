@@ -266,3 +266,5 @@ module in both modes. Equal source includes identical execution and fuel
 paths for all arguments to that pair. A changed right-hand argument must
 break equality. This is translation validation for one closed pair. It
 does not establish support for throwing calls or unwinding.
+
+[Per-module translation validation](translation-validation.md) compares integer LLVM functions with optimized consumers of the generated fixed entries. It requires a defined input and rejects unsupported instructions.

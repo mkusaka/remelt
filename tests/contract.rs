@@ -5,6 +5,10 @@ use std::collections::BTreeSet;
 
 fn accepted(op: &str) -> (&'static str, u64) {
     match op {
+        "callbr" => (
+            "callbr void asm sideeffect \"jmp ${0:l}\", \"!i\"() to label %skip [label %take]\nskip:\nret i8 1\ntake:\nret i8 23",
+            23,
+        ),
         "invoke" => (
             "%invoke = invoke i8 @helper()\nto label %ok unwind label %failed\nok:\nret i8 %invoke\nfailed:\n%e = landingpad { ptr, i32 }\ncleanup\nresume { ptr, i32 } %e",
             11,
@@ -157,7 +161,6 @@ fn rejected(op: &str) -> &'static str {
         "cleanupret" => "cleanupret from %pad unwind to caller",
         "catchret" => "catchret from %pad to label %next",
         "catchswitch" => "%r = catchswitch within none [label %exit] unwind to caller",
-        "callbr" => "callbr void asm sideeffect \"\", \"!i\"() to label %a [label %b]",
         "cleanuppad" => "%r = cleanuppad within none []",
         "catchpad" => "%r = catchpad within %scope []",
         "landingpad" => "%r = landingpad {ptr,i32} cleanup",
@@ -228,7 +231,7 @@ fn documented_llvm19_inventory() {
         }
     }
     assert_eq!(ids, (1..=67).filter(|id| !matches!(id, 58 | 59)).collect());
-    assert_eq!(supported, 57);
+    assert_eq!(supported, 58);
 }
 
 #[test]

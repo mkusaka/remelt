@@ -2005,8 +2005,10 @@ impl Decoder<'_, '_> {
             for (pos, &(n, line)) in lines.iter().enumerate() {
                 self.pos = pos;
                 self.line = n;
-                if let Some(op @ ("switch" | "indirectbr")) = Cursor(line).peek() {
-                    let switch = if op == "switch" {
+                if let Some(op @ ("switch" | "indirectbr" | "callbr")) = Cursor(line).peek() {
+                    let switch = if op == "callbr" {
+                        self.call_branch(&lines[pos..])
+                    } else if op == "switch" {
                         self.switch(&lines[pos..])
                     } else {
                         self.indirect_branch(&lines[pos..])
@@ -2114,6 +2116,7 @@ impl Decoder<'_, '_> {
 }
 
 include!("cleanup.rs");
+include!("callbr.rs");
 
 /// Parse and validate scalar Clang assembly. Reject unsupported constructs before emission.
 pub fn parse(input: &str) -> Parsed<Module> {

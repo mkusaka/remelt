@@ -17,8 +17,8 @@ class OpcodeFixtures(unittest.TestCase):
 
     def test_current_inventory(self):
         cases = check.fixtures(self.source, self.rows)
-        self.assertEqual(len(cases), 57)
-        self.assertEqual(len(self.rows.keys() - cases.keys()), 8)
+        self.assertEqual(len(cases), 58)
+        self.assertEqual(len(self.rows.keys() - cases.keys()), 7)
         self.assertEqual(cases["load"], cases["getelementptr"])
         self.assertEqual(check.inventory(self.markdown.replace("\n", "\r\n")), self.rows)
 
