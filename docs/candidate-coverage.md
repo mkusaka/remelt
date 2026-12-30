@@ -167,3 +167,24 @@ default and 142,886 optimized). We ran the last function in each file with
 1 for i1, 0 for pointers and 10 for other integers. Both builds returned
 18 values and rejected the vector seed's null pointer in both modes with
 `invalid allocation`. This comparison did not compile the emitted code.
+
+## Current implementation coverage check
+
+For a fresh Ohm branch-instrumented test run as above, keep the
+build directory and run the following before removing the profiles.
+
+```bash
+LLVM_BIN="$LLVM_BIN" CARGO_TARGET_DIR="$work/build" \
+    bash scripts/coverage-report.sh "$work/profiles"
+```
+
+The report fails below 95% line or 90% instrumented branch coverage
+using unrounded counts. It also fails if an implementation source has
+no counters or if the aggregate branch denominator is empty. It reports
+all Rust files in src and src/driver except standalone test modules,
+the Kani harness and ten source templates compiled only as part of
+generated programs (borrowed, leaf, leaf_index and seven ABI templates). Inline tests are
+still attributed to their implementation file. Use a clean build and
+profiles with the matching source revision. The report cannot certify
+that tests completed or that branch instrumentation covers every
+match arm.

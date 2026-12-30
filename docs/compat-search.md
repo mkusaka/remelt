@@ -41,7 +41,8 @@ excludes host callbacks, unsorted input and unterminated byte sequences.
 When a module has no globals, a direct buffer call can use the host slice
 as an immutable view of guest allocation 1. The emitter considers nonvariadic
 functions with at least one argument, one to 64 reachable blocks, at
-most 128 registers, at least one load, register operations, checked GEPs
+most 512 registers, at most 128 arguments, at least one load, register
+operations, checked GEPs
 and ordinary branches or returns. Calls, allocation, writes, memory
 intrinsics and other unsupported instructions rule out the view. Dynamic
 `run`, persistent instances and internal calls keep their existing paths.
@@ -53,7 +54,7 @@ and guest memory limit before the function checks its arity. For the legacy
 buffer API the first argument remains the virtual token `1 << 32`.
 `run_with_buffer_at::<POS>` can place this token in any argument slot.
 For nonzero positions the view stages only the argument words in a
-fixed-size array bounded by the 128-register eligibility limit. It checks
+fixed-size array bounded by the 128-argument eligibility limit. It checks
 arity and position after the input charge and memory check. The original
 first scalar receives the same width mask as all other scalar arguments.
 The generated test compares positions, arity errors, loads and fuel traps
@@ -82,8 +83,17 @@ preserves both the current PHIs and their next values at the exit. If
 the range or fuel check fails, the original per-step path determines
 the first trap, including when a GEP overflows before an invalid load.
 
-[Verus](../proofs/borrowed.rs) checked five model functions with
-eight verified obligations. The new
+Unrolled byte reads can share one range check within a block. The first
+load must read the base itself. Subsequent loads use the most recent
+constant byte offset from that base, from zero through 64. The emitter
+stops before any operation that can trap independently. After a valid
+first byte, every such GEP fits the signed offset because the allocation
+holds at most 16 MiB. The highest byte accessed determines whether the
+whole read succeeds. `read_window` proves that bound for sparse and
+unordered offsets, including offsets beyond the last load in source order.
+
+[Verus](../proofs/borrowed.rs) checked six model functions with
+nine verified obligations. The
 `stream_range` and `stream_charge` proofs cover address and lane bounds,
 the final counter comparison, the charge product and the residual budget
 at each prefix. The remaining three cover the
@@ -192,3 +202,29 @@ All three programs returned checksum 1407610891.
 These measurements include startup and initialization on a shared host.
 They measure one reduction shape. They do not cover vectorized input IR,
 arbitrary memory access patterns or the cost of reading a writable region.
+
+## Unrolled loads in zlib
+
+Run `python3 scripts/bench-adler.py ZLIB_DIR BASELINE CANDIDATE` with
+a zlib 1.3.1 source tree. The driver checks the source digest and
+compiles the original `adler32.c` with Clang 19.1.7 at `-O3` for native
+calls. Both remelt binaries take the entire translation unit as Clang
+`-O1` IR with `--opt`. Ohm 1.100.0-18 compiles both outputs at `-O`.
+The generated driver calls `run_with_buffer_at::<1>` with a budget of
+1,000,000 units per call. Each batch makes 256 calls to `adler32_z`,
+varying one byte and feeding the previous result into the seed and length
+of the next call on a 64 KiB buffer. The final checksum was 2269221337.
+
+| CPU milliseconds per batch | Minimum | Median | Maximum |
+| --- | ---: | ---: | ---: |
+| Clang | 6.164 | 12.453 | 20.723 |
+| Previous dispatcher | 211.602 | 280.374 | 446.113 |
+| Borrowed with checked windows | 10.063 | 14.927 | 29.791 |
+
+Six processes per mode ran in rotating order. Each slower dispatcher
+process ran one batch. Native and windowed processes each ran eight,
+with CPU time divided by eight. Times include process startup. The
+previous 128-register limit had excluded the 254-register function from
+the borrowed path. These figures include both the eligibility change
+and coalescing byte loads. Variation on the shared host was substantial.
+They apply to the checksum routine alone, outside the compression pipeline.

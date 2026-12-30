@@ -1246,6 +1246,55 @@ fn main() {
 }
 
 #[test]
+fn borrowed_byte_windows_check_the_highest_access_and_keep_trap_order() {
+    let ir = r#"
+define i8 @sparse(ptr %unused, ptr %p) {
+ %a = load i8, ptr %p
+ %q = getelementptr i8, ptr %p, i64 7
+ %b = load i8, ptr %q
+ %x = xor i8 %a, %b
+ %r = getelementptr i8, ptr %p, i64 2
+ %c = load i8, ptr %r
+ %y = add i8 %x, %c
+ ret i8 %y
+}
+define i8 @trap(ptr %unused, ptr %p) {
+ %a = load i8, ptr %p
+ %b = udiv i8 10, %a
+ %q = getelementptr i8, ptr %p, i64 7
+ %c = load i8, ptr %q
+ %y = add i8 %b, %c
+ ret i8 %y
+}
+"#;
+    let mut module = remelt::parser::parse(ir).unwrap();
+    module.functions[0].regs = 513;
+    assert!(!generate(&module).unwrap().contains("fn view0("));
+    module.functions[0].regs = 512;
+    let mut code = generate(&module).unwrap();
+    assert_eq!(code.matches("let window=view_window::<8>").count(), 1);
+    code.push_str(
+        r#"
+fn main(){
+    let mut bytes = [9,11,14,2,5,3,6,7,0];
+    for name in ["sparse","trap"] {
+        for base in [0,1<<32,(1<<32)+1,(1<<32)+2,(1<<32)+8,
+                     (1<<32)+0x7fff_ffff,(1<<33)-1,1<<33,u64::MAX] {
+            for fuel in 0..=30 {
+                let direct=direct_buffer(name,&bytes,&[base],fuel).unwrap();
+                let general=with_buffer(&mut bytes,&[base],fuel,|m,all| execute(name,all,m));
+                assert_eq!(direct,general,"{name} {base} {fuel}");
+            }
+        }
+    }
+    assert_eq!(direct_buffer("trap",&bytes,&[(1<<32)+8],30), Some(Err("division by zero")));
+}
+"#,
+    );
+    build_and_run(&code, "window");
+}
+
+#[test]
 fn borrowed_streams_match_every_checked_step() {
     let mut ir = String::new();
     for width in [8, 16, 32, 64] {
@@ -1304,4 +1353,38 @@ fn main() {
 "#,
     );
     build_and_run(&code, "stream");
+}
+
+#[test]
+fn owned_exported_storage_is_private_to_each_instance() {
+    let ir = r#"
+@entries = dso_local global [2 x i32] [i32 40, i32 4], align 4
+@slot = private constant [1 x ptr] [ptr @entries]
+@delta = global i32 2, align 4
+define i32 @tick() {
+  %p = load ptr, ptr @slot
+  %a = load i32, ptr %p
+  %b = load i32, ptr @delta
+  %v = add i32 %a, %b
+  store i32 %v, ptr %p
+  ret i32 %v
+}
+"#;
+    assert!(remelt::parser::parse_with_guest_globals(ir, &["entries"]).is_err());
+    let module = remelt::parser::parse_with_guest_globals(ir, &["delta", "entries"]).unwrap();
+    let mut code = generate(&module).unwrap();
+    code.push_str(
+        r#"
+fn main() {
+    let mut left=Instance::new();
+    let mut right=Instance::new();
+    for n in 1..=100 {
+        assert_eq!(left.run("tick",&[],128),Ok(40+2*n));
+        if n%2==0 { assert_eq!(right.run("tick",&[],128),Ok(40+n)); }
+    }
+    assert_eq!(run("tick",&[],128),Ok(42));
+}
+"#,
+    );
+    build_and_run(&code, "owned-globals");
 }

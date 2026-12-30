@@ -30,11 +30,22 @@ fn deterministic_grammar_properties() {
 #[test]
 fn perturb_seed_corpus() {
     let mut seed = 473;
-    for source in [
-        include_str!("../examples/triangular.ll"),
-        include_str!("../fuzz/seeds/memory.ll"),
-    ] {
-        for _ in 0..4096 {
+    let mut paths = std::fs::read_dir("fuzz/seeds")
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "ll"))
+        .collect::<Vec<_>>();
+    assert!(!paths.is_empty());
+    paths.sort();
+    paths.insert(0, "examples/triangular.ll".into());
+    for path in paths {
+        let source = std::fs::read_to_string(&path).unwrap();
+        let count = if path.ends_with("triangular.ll") || path.ends_with("memory.ll") {
+            4096
+        } else {
+            512
+        };
+        for _ in 0..count {
             let mut bytes = source.as_bytes().to_vec();
             let index = next(&mut seed) as usize % bytes.len();
             match next(&mut seed) % 3 {
@@ -46,6 +57,9 @@ fn perturb_seed_corpus() {
             }
             let s = String::from_utf8(bytes).unwrap();
             if let Ok(mut m) = parser::parse(&s) {
+                if next(&mut seed) & 1 == 1 {
+                    opt::zero_malloc(&mut m);
+                }
                 let a = codegen::generate(&m);
                 assert_eq!(a, codegen::generate(&m));
                 let f = &m.functions[0];
@@ -53,8 +67,9 @@ fn perturb_seed_corpus() {
                 let args = vec![1; f.args.len()];
                 let r = interpreter::run(&m, &name, &args, 128);
                 opt::promote(&mut m);
+                opt::narrow_unsigned(&mut m);
                 opt::fold(&mut m);
-                assert_eq!(r, interpreter::run(&m, &name, &args, 128));
+                assert_eq!(r, interpreter::run(&m, &name, &args, 128), "{path:?}: {s}");
             }
         }
     }

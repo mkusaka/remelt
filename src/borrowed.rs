@@ -17,6 +17,17 @@ fn view_load(bytes: &[u8], ptr: u64, width: u32) -> Trap<u64> {
     Ok(u64::from_le_bytes(word) & mask(width))
 }
 
+#[inline]
+fn view_window<const N: usize>(bytes: &[u8], base: u64) -> Trap<&[u8; N]> {
+    if base >> 32 != 1 {
+        return Err("invalid allocation");
+    }
+    bytes
+        .get(base as u32 as usize..)
+        .and_then(|tail| tail.first_chunk::<N>())
+        .ok_or("out of bounds")
+}
+
 // A successful slice bounds every index and signed displacement by the
 // guest memory limit. A miss is not a guest error and leaves fuel intact.
 #[inline(always)]

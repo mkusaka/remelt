@@ -11,6 +11,7 @@ remelt emit examples/triangular.ll --emit crate -o generated
 remelt emit examples/triangular.ll --emit c-abi -o generated-c
 ```
 
+- `--guest-global NAME` places a named writable definition in [per-instance guest storage](instances.md). Repeat for additional symbols.
 - `check` validates the supported IR subset and prints the function count.
 - `run` interprets the input. After `--`, supply a function name and decimal
   unsigned argument bit patterns. The default function is `main` and the

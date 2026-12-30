@@ -81,5 +81,23 @@ proof fn stream_charge(fuel:int, cost:int, n:int, k:int)
         requires 1 <= cost, 0 <= k < n;
     assert(k*cost+cost+(n-k-1)*cost == n*cost) by(nonlinear_arith);
 }
+// The initial load observes the base before any grouped GEP. If that
+// byte exists, all small positive offsets fit a signed guest address.
+// The maximal accessed byte witnesses failure of a short window.
+proof fn read_window(off:int, len:int, offsets:Seq<int>, high:int, delta:int)
+    requires 0 <= off <= u32::MAX, 0 <= len <= 16777216,
+        0 <= high <= 64, offsets.contains(high),
+        forall|i:int| 0 <= i < offsets.len() ==> 0 <= #[trigger] offsets[i] <= high,
+        0 <= delta <= 64,
+    ensures
+        (off + high + 1 <= len) == (forall|i:int| 0 <= i < offsets.len()
+            ==> 0 <= off + #[trigger] offsets[i] < len),
+        off < len ==> 0 <= off + delta <= i32::MAX,
+        off < len ==> 4294967296 <= 4294967296 + off + delta < 8589934592,
+        off >= len ==> off + high + 1 > len,
+{
+    let j = choose|i:int| 0 <= i < offsets.len() && offsets[i] == high;
+    assert(offsets[j] == high);
+}
 }
 fn main() {}

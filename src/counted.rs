@@ -238,3 +238,61 @@ pub(super) fn emit_stream(out: &mut String, f: &Function, b: usize) -> Result<()
     writeln!(out, "pc={};continue;}}}}", count.exit).unwrap();
     Ok(())
 }
+
+// Merge a straight-line run of byte loads into one checked window. The
+// first access is at the base. Once that byte is valid, small nonnegative
+// offsets cannot overflow a guest GEP, even for an out-of-bounds load.
+// Only total scalar operations may be interleaved with the reads.
+pub(super) fn emit_window(out: &mut String, body: &[Inst]) -> usize {
+    use Val::{Imm, Reg};
+    let Some(start) = body.iter().position(|op| matches!(op, Inst::Load(..))) else {
+        return 0;
+    };
+    let Inst::Load(_, 8, Reg(base)) = body[start] else {
+        return 0;
+    };
+    let mut ptr = base;
+    let mut offset = 0;
+    let mut high = 0;
+    let mut end = start;
+    for op in body[start..].iter().take(256) {
+        match op {
+            Inst::Load(_, 8, Reg(p)) if *p == ptr => high = high.max(offset),
+            Inst::Gep(d, Reg(p), 1, 64, Imm(n)) if *p == base && *n <= 64 => {
+                ptr = *d;
+                offset = *n;
+            }
+            _ if invariant(op, Imm(0), false) => (),
+            _ => break,
+        }
+        end += 1;
+    }
+    if high == 0 {
+        return 0;
+    }
+    // Leave any checked operations before the first load in place.
+    if !body[..start].iter().all(|op| invariant(op, Imm(0), false)) {
+        return 0;
+    }
+    offset = 0;
+    for (i, op) in body[..end].iter().enumerate() {
+        if i == start {
+            writeln!(
+                out,
+                "let window=view_window::<{}>(bytes,r[{base}])?;",
+                high + 1
+            )
+            .unwrap();
+        }
+        match op {
+            Inst::Phi(..) => (),
+            Inst::Load(d, ..) => writeln!(out, "r[{d}]=u64::from(window[{offset}]);").unwrap(),
+            Inst::Gep(d, _, _, _, Imm(n)) => {
+                offset = *n;
+                writeln!(out, "r[{d}]=r[{base}].wrapping_add({n});").unwrap();
+            }
+            _ => scalar(out, op).unwrap(),
+        }
+    }
+    end
+}

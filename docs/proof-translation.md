@@ -69,11 +69,52 @@ writes the original destination and selects the same bit on both arms.
 Opcode strings become distinct enum tags. Other opcodes and the loop's
 `continue` case mean no rewrite.
 
-Verus verified three obligations with zero errors. For any in-range
-register index the rewrite occurs exactly for a recognized predicate
-and a strict upper bound below the immediate. The replacement bit lies
-in 0..=1 and agrees with the runtime comparison for every operand at
-or below that bound. This assumes operands and the immediate have been
-normalized to their integer width and the tracked upper bound is sound.
-It checks the local decision, not the construction of all register bounds
-or the behavior of an entire optimized module.
+The extractor also checks the producer cases, the default bound,
+the interpreter's argument
+loads and instruction dispatch, and the relevant runtime expressions.
+
+- `producer_bounds` proves that a masked argument is bounded by the
+  mask. An AND with a constant is bounded by the masked constant in
+  either operand order. A truncation or zero extension applies both
+  masks, so its result is at most the mask for the smaller width.
+  These inequalities hold even for arbitrary, noncontiguous masks.
+- `initial_bounds` covers every untracked value, including forward
+  references and loop-carried values. `install_bound` preserves a sound
+  table after one justified update. The model fixes an arbitrary vector
+  of possible values for the SSA definitions. No producer needs a
+  previously inferred bound on an operand.
+- `replacement` applies exactly to a recognized predicate with a bound
+  strictly below the immediate. The selected bit lies in 0..=1 and
+  agrees with the runtime predicate at every value up to the bound.
+  `masked_operand` connects this result to the runtime's second masking
+  of both inputs. The left operand can contain high bits. The immediate
+  must already fit its comparison width.
+
+The argument assumes well-formed SSA, matching operand widths and the
+same mask function for the interpreter and optimizer. It checks the
+local updates and decisions. It does not verify the Rust traversal or
+establish equivalence of an entire optimized module.
+
+## Constant evaluation and conditional branches
+
+The [same extractor](../proofs/optimize.py) compares all five constant
+evaluation cases in `fold` with the interpreter. For FMA, unary, binary,
+comparison and cast instructions it checks the destination, the helper
+name and each operand's position. The fields required to be immediate
+must be precisely those read as values by the interpreter. For example,
+a swapped cast width or reversed division operands break the check.
+
+- `constant_result` treats the shared helper result as an arbitrary
+  success or error. It checks the extracted select against an update
+  of the original destination in an arbitrary register file. A failed
+  evaluation keeps the instruction and its original trap.
+- `constant_edge` compares the extracted conditional target with the
+  replacement branch for every u64 condition and both successor labels.
+  The interpreter's common branch path records the current block as
+  predecessor in either case, preserving the edge used by PHIs.
+
+The combined Verus unit for narrowing and folding verified 14 obligations
+with zero errors. It assumes deterministic replay of the shared helper
+with the same inputs. In particular this does not establish identical NaN
+payloads across host implementations. It checks one instruction at a time
+and assumes valid register indices. It does not verify the generated Rust.

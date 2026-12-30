@@ -924,18 +924,30 @@ fn constant_array(c: &mut Cursor<'_>, budget: usize, env: &GlobalInit<'_, '_>) -
     Ok(data)
 }
 
-fn global_header(line: &str) -> Parsed<(&str, Cursor<'_>, bool)> {
+fn global_header<'a>(
+    line: &'a str,
+    guest: &mut std::collections::BTreeSet<&str>,
+) -> Parsed<(&'a str, Cursor<'a>, bool)> {
     let mut c = Cursor(line);
     let name = c.name('@')?;
     c.expect("=")?;
     let local = c.take("private") || c.take("internal");
-    if !local {
+    let owned = guest.remove(name);
+    if owned && local {
+        return Err("guest global must have external linkage".into());
+    }
+    if owned {
+        c.take("dso_local");
+    } else if !local {
         c.expect("dso_local")?;
     }
     if !c.take("unnamed_addr") {
         c.take("local_unnamed_addr");
     }
-    let writable = local && c.take("global");
+    let writable = (local || owned) && c.take("global");
+    if owned && !writable {
+        return Err("expected a writable definition for guest global".into());
+    }
     if !writable {
         c.expect("constant")?;
     }
@@ -2507,6 +2519,21 @@ include!("funclets.rs");
 
 /// Parse and validate scalar Clang assembly. Reject unsupported constructs before emission.
 pub fn parse(input: &str) -> Parsed<Module> {
+    parse_with_guest_globals(input, &[])
+}
+
+/// Explicitly give the guest exclusive ownership of named, externally
+/// visible writable definitions. Declarations still require a linked definition.
+pub fn parse_with_guest_globals(input: &str, symbols: &[&str]) -> Parsed<Module> {
+    if symbols.len() > 1024 {
+        return Err("too many guest globals".into());
+    }
+    let mut guest = std::collections::BTreeSet::new();
+    for &name in symbols {
+        if name.is_empty() || !guest.insert(name) {
+            return Err("empty or duplicate guest global".into());
+        }
+    }
     if input.len() > 8 * 1024 * 1024 {
         return Err("module too large".into());
     }
@@ -2685,7 +2712,7 @@ pub fn parse(input: &str) -> Parsed<Module> {
     let mut counts = [0usize; 2];
     for (n, line) in global_lines {
         let (name, c, mutable) =
-            global_header(line).map_err(|e| format!("line {n}: global: {e}"))?;
+            global_header(line, &mut guest).map_err(|e| format!("line {n}: global: {e}"))?;
         let next = &mut counts[usize::from(mutable)];
         let index = *next + if mutable { 0x4000_0000 } else { 0 };
         *next += 1;
@@ -2693,6 +2720,9 @@ pub fn parse(input: &str) -> Parsed<Module> {
             return Err(format!("line {n}: duplicate global"));
         }
         initializers.push((n, c, mutable));
+    }
+    if let Some(name) = guest.first() {
+        return Err(format!("missing guest global definition: {name}"));
     }
     let env = GlobalInit {
         types: &types,

@@ -28,7 +28,11 @@ fn visit(b: usize, edges: &[Vec<usize>], seen: &mut [bool], post: &mut Vec<usize
 }
 
 fn order(f: &Function) -> Option<Plan> {
-    if f.variadic || !(1..=64).contains(&f.blocks.len()) || f.regs > 128 || f.regs < f.args.len() {
+    if f.variadic
+        || !(1..=64).contains(&f.blocks.len())
+        || f.args.len() > 128
+        || f.regs < f.args.len()
+    {
         return None;
     }
     let borrowed = f
@@ -36,6 +40,11 @@ fn order(f: &Function) -> Option<Plan> {
         .iter()
         .flatten()
         .any(|i| matches!(i, Inst::Load(..)));
+    // Unrolled read-only loops need scratch registers for each address and
+    // loaded value. Keep the argument staging bound independent of them.
+    if f.regs > if borrowed { 512 } else { 128 } {
+        return None;
+    }
     if borrowed && f.args.is_empty() || !borrowed && f.blocks.len() == 1 {
         return None;
     }
@@ -249,7 +258,12 @@ pub(super) fn emit(out: &mut String, module: &Module) -> Result<Backend, String>
                 body.len()
             )
             .unwrap();
-            for inst in body {
+            let consumed = if plan.borrowed {
+                counted::emit_window(out, body)
+            } else {
+                0
+            };
+            for inst in &body[consumed..] {
                 match inst {
                     Inst::Phi(..) => (),
                     Inst::Load(d, w, p) => {

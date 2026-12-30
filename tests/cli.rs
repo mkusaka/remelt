@@ -453,3 +453,63 @@ define i32 @stack_read() {
     assert!(out.status.success(), "{out:?}");
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn linked_guest_global_requires_explicit_ownership() {
+    let dir = env::temp_dir().join(format!("remelt-state-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let body = "@total = external global i32\ndefine i32 @tick() {\n%n = load i32, ptr @total\n%r = add i32 %n, 1\nstore i32 %r, ptr @total\nret i32 %r\n}\n";
+    fs::write(dir.join("client.ll"), body).unwrap();
+    fs::write(
+        dir.join("state.ll"),
+        "@total = dso_local global i32 40, align 4\n",
+    )
+    .unwrap();
+    for options in [
+        &[][..],
+        &["--guest-global", "missing"],
+        &["--guest-global", "total", "--guest-global", "total"],
+        &["--guest-global", "total", "--guest-global", "missing"],
+        &["--guest-global", "total"],
+    ] {
+        let output = Command::new(BIN)
+            .current_dir(&dir)
+            .args(["run", "client.ll", "--link", "state.ll"])
+            .args(options)
+            .args(["--", "tick"])
+            .output()
+            .unwrap();
+        if options == ["--guest-global", "total"] {
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(output.stdout, b"41\n");
+        } else {
+            assert!(!output.status.success());
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+    let parse = |spec: &str| {
+        remelt::parser::parse_with_guest_globals(
+            &body.replace("external global i32", spec),
+            &["total"],
+        )
+    };
+    for invalid in [
+        "external global i32",
+        "internal global i32 8",
+        "dso_local constant i32 8",
+        "weak global i32 8",
+        "thread_local global i32 8",
+    ] {
+        assert!(parse(invalid).is_err(), "{invalid}");
+    }
+    let m = parse("global i32 40").unwrap();
+    let mut first = remelt::interpreter::Instance::new(&m);
+    let mut second = remelt::interpreter::Instance::new(&m);
+    assert_eq!(first.run("tick", &[], 100), Ok(41));
+    assert_eq!(first.run("tick", &[], 100), Ok(42));
+    assert_eq!(second.run("tick", &[], 100), Ok(41));
+}

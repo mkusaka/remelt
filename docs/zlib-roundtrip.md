@@ -75,3 +75,17 @@ length field of a static code and indices into a table of error strings.
 The default level passed all 144 comparisons per configuration on
 Linux x86-64 with Ohm 1.100.0-18, in both interpreter configurations
 and both standalone Rust configurations.
+
+In an extended Clang 19 run, the strict decoder including its streaming
+driver had 50, 41, 41, 40, 45 and 47 functions in the order above.
+All six levels passed in both interpreter configurations. Together
+with the two standalone Rust configurations at -O2, this checks
+1,092 uncompress2 records and 252 streaming records. All 544 entries
+of the fixed tables matched in each run.
+
+The round-trip driver passed in both interpreter configurations at all
+six levels and in both generated configurations at -O2. This checks
+1,008 compression records and 1,008 expansion records with the
+explicit allocation policy. Totals count repeated inputs across
+configurations. The runs used development builds across multiple
+revisions, so they are not a single-revision release attestation.

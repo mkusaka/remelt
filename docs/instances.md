@@ -45,3 +45,28 @@ them from a specific LLVM module.
 C callers can opt into [checked scalar sessions](c-abi.md#stateful-checked-scalar-calls)
 to retain one generated instance per host thread. The C token is distinct
 from a guest address and remains releasable after a trap.
+
+## Writable definitions with external linkage
+
+For a closed set of guest modules, the caller can opt into an independent
+copy of a named writable definition per instance. For example, compile a
+client declaring `extern unsigned total;` and a separate definition
+`unsigned total = 40;` to LLVM bitcode and run
+
+```sh
+remelt emit client.bc --link state.bc --guest-global total -o counter.rs
+```
+
+Give the LLVM symbol without its leading @. Repeat the flag for each
+externally visible variable. The library equivalent is
+`parser::parse_with_guest_globals(linked_ir, &["total"])`.
+The frontend requires a definition with default or dso_local linkage
+and a supported initializer. Missing, repeated, private, internal, weak,
+thread-local and read-only selections fail. The default parser still
+rejects these externally visible writable definitions.
+
+Use this option only when all accesses to the selected object go through
+that guest instance. Native callers cannot access the instance's copy as
+a C data symbol. Initialization, pointer identity, lifetime and fuel
+charges follow the internal writable global rules. Dropping the instance
+discards its state.
