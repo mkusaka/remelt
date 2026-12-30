@@ -21,12 +21,12 @@ GATES = {
     "candidate": {"candidate"},
     "dispatcher": {"dispatcher"},
 }
-CANDIDATE_STEPS = {
+CANDIDATE_STEPS = (
     "Check sources and independently reproduce the archive",
     "Sign build provenance for the exact archive",
     "Verify signed provenance against this commit",
     "Retain candidate files",
-}
+)
 
 
 def get(url):
@@ -35,11 +35,24 @@ def get(url):
 
 
 def pages(path, key, **params):
+    seen = set()
+    total = None
     for page in range(1, 11):
         query = urlencode(dict(params, page=page, per_page=100))
         result = get(f"{API}/{path}?{query}")
-        yield from result[key]
-        if page * 100 >= result["total_count"]:
+        if total is None:
+            total = result["total_count"]
+        elif total != result["total_count"]:
+            raise ValueError(f"{key} count changed during pagination")
+        rows = result[key]
+        if len(rows) != min(100, total - (page - 1) * 100):
+            raise ValueError(f"incomplete or inconsistent {key} page")
+        for row in rows:
+            if row["id"] in seen:
+                raise ValueError(f"duplicate {key} ID during pagination")
+            seen.add(row["id"])
+            yield row
+        if page * 100 >= total:
             return
     raise ValueError("too many results to check reliably")
 
@@ -61,8 +74,10 @@ def check_run(sha, gate, run, jobs):
             continue
         missing.discard(name)
         if gate == "candidate" and name == "candidate":
-            verified = {step["name"] for step in job["steps"] if passed(step)}
-            errors.extend(f"missing successful step: {s}" for s in sorted(CANDIDATE_STEPS - verified))
+            steps = [step for step in job["steps"] if step["name"] in CANDIDATE_STEPS]
+            if tuple(step["name"] for step in steps) != CANDIDATE_STEPS:
+                errors.append("candidate steps missing, duplicated or out of order")
+            errors.extend(f"unsuccessful step: {step['name']}" for step in steps if not passed(step))
     return errors + [f"missing job: {name}" for name in sorted(missing)]
 
 

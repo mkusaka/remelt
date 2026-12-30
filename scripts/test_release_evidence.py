@@ -61,6 +61,28 @@ class Evidence(unittest.TestCase):
         self.jobs[7][0]["steps"] = [step for step in steps if step["name"] != name]
         self.assertEqual(self.blocked(), {"candidate"})
 
+    def test_candidate_orders_reproduction_signing_verification_and_retention(self):
+        job = self.jobs[7][0]
+        names = [
+            "Check sources and independently reproduce the archive",
+            "Sign build provenance for the exact archive",
+            "Verify signed provenance against this commit",
+            "Retain candidate files",
+        ]
+        steps = [dict(OK, name=name) for name in names]
+        job["steps"] = [dict(OK, name="Set up job"), *steps, dict(OK, name="Complete job")]
+        self.assertEqual(self.blocked(), set())
+        for i in range(1, len(steps)):
+            with self.subTest(swap=i):
+                job["steps"] = steps.copy()
+                job["steps"][i - 1:i + 1] = reversed(steps[i - 1:i + 1])
+                self.assertEqual(self.blocked(), {"candidate"})
+
+    def test_duplicate_candidate_step_cannot_mask_failure(self):
+        steps = self.jobs[7][0]["steps"]
+        steps.insert(2, dict(steps[2], conclusion="failure"))
+        self.assertEqual(self.blocked(), {"candidate"})
+
     def test_dispatcher_is_a_required_separate_job(self):
         self.jobs[8].clear()
         self.assertEqual(self.blocked(), {"dispatcher"})
@@ -77,10 +99,33 @@ class Evidence(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     ev.candidate_digest(SHA, 7)
 
-    def test_pagination(self):
-        pages = [dict(total_count=101, jobs=list(range(100))), dict(total_count=101, jobs=[100])]
+    def test_incomplete_artifact_listing_cannot_establish_uniqueness(self):
+        item = dict(name=f"remelt-linux-x86_64-{SHA}", size_in_bytes=900,
+                    expired=False, digest="sha256:" + "f" * 64)
+        with patch.object(ev, "get", return_value=dict(total_count=2, artifacts=[item])):
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                ev.candidate_digest(SHA, 7)
+
+    def test_changing_run_count_during_pagination(self):
+        pages = [dict(total_count=101, workflow_runs=[dict(id=i) for i in range(100)]),
+                 dict(total_count=100, workflow_runs=[])]
         with patch.object(ev, "get", side_effect=pages):
-            self.assertEqual(list(ev.pages("runs/1/jobs", "jobs")), list(range(101)))
+            with self.assertRaisesRegex(ValueError, "changed"):
+                list(ev.pages("runs", "workflow_runs"))
+
+    def test_duplicate_page_entry_cannot_mask_an_omitted_run(self):
+        runs = [dict(id=i) for i in range(100)]
+        pages = [dict(total_count=101, workflow_runs=runs),
+                 dict(total_count=101, workflow_runs=[runs[-1]])]
+        with patch.object(ev, "get", side_effect=pages):
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                list(ev.pages("runs", "workflow_runs"))
+
+    def test_pagination(self):
+        jobs = [dict(id=i) for i in range(101)]
+        pages = [dict(total_count=101, jobs=jobs[:100]), dict(total_count=101, jobs=jobs[100:])]
+        with patch.object(ev, "get", side_effect=pages):
+            self.assertEqual(list(ev.pages("runs/1/jobs", "jobs")), jobs)
 
 
 if __name__ == "__main__":
