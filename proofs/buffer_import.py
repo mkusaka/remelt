@@ -71,10 +71,17 @@ def extract(runtime, leaf, adapter):
         Ok(u64::from(id) << 32)
     """, "allocation order")
     expect(method(runtime, "alloc_buffer"), """
-        self.allocate(input.len() as u64, false, |_| {
-            input.iter().copied().map(Some).collect()
-        })
+        self.allocate(input.len() as u64, false, |_| Cells::Dense(input.to_vec()))
     """, "stack import")
+    expect(method(runtime, "tracked"), """
+        if let Self::Dense(b) = self {
+            *self = Self::Tracked(b.iter().copied().map(Some).collect());
+        }
+        match self {
+            Self::Tracked(b) => Ok(b),
+            Self::Dense(_) => Err("invalid allocation"),
+        }
+    """, "lossless conversion")
     expect(method(leaf, "alloc_buffer"), """
         if input.len() > MEMORY_LIMIT { return Err("memory limit"); }
         self.next_id = 1;
@@ -148,11 +155,81 @@ def queries(argc, memory, limit, base):
     ]
 
 
+def copy_checks(runtime):
+    """Check one arbitrary destination cell after a cross-allocation copy.
+
+    Cells use zero for absence and byte + 1 otherwise. Resolution, valid
+    bounds and disjoint allocations are premises. The source is unchanged.
+    """
+    fragments = [
+        """match &from.bytes {
+            Cells::Dense(b) => to.bytes.write(dst, &b[source]),
+            Cells::Tracked(b) => to.bytes.tracked()?[dst].copy_from_slice(&b[source]),
+        }""",
+        """match self {
+            Self::Dense(b) => b[range].copy_from_slice(input),
+            Self::Tracked(b) => {
+                for (slot, &byte) in b[range].iter_mut().zip(input) {
+                    *slot = Some(byte);
+                }
+            }
+        }""",
+        """match &mut self.storage[d].bytes {
+            Cells::Dense(b) => b.copy_within(source, dst.start),
+            Cells::Tracked(b) => b.copy_within(source, dst.start),
+        }""",
+        """match &mut self.storage[index].bytes {
+            Cells::Dense(b) => b[range].fill(byte as u8),
+            Cells::Tracked(b) => b[range].fill(Some(byte as u8)),
+        }""",
+        """let (index, range) = self.locate(ptr, n)?;
+        Ok(match &self.storage[index].bytes {
+            Cells::Dense(b) => Some(&b[range]),
+            Cells::Tracked(_) => None,
+        })""",
+    ]
+    for fragment in fragments:
+        if compact(runtime).count(compact(fragment)) != 1:
+            raise ValueError(f"review cell representation: {fragment}")
+    check = """(set-logic QF_UFLIA)
+(declare-const s Int)
+(declare-const d Int)
+(declare-const n Int)
+(declare-const i Int)
+(declare-const src_dense Bool)
+(declare-const dst_dense Bool)
+(declare-fun raw (Int) Int)
+(declare-fun tracked (Int) Int)
+(declare-const old_byte Int)
+(declare-const old_cell Int)
+(define-fun j () Int (+ s (- i d)))
+(assert (and (<= 0 s) (<= 0 d) (<= 0 n) (<= 0 i)
+             (<= 0 (raw j) 255) (<= 0 (tracked j) 256)
+             (<= 0 old_byte 255) (<= 0 old_cell 256)))
+(define-fun before () Int (ite dst_dense (+ 1 old_byte) old_cell))
+(define-fun inside () Bool (and (<= d i) (< i (+ d n))))
+(define-fun dense_write () Int (+ 1 (ite inside (raw j) old_byte)))
+(define-fun tracked_write () Int
+  (ite inside (ite src_dense (+ 1 (raw j)) (tracked j)) before))
+(define-fun after () Int
+  (ite (and dst_dense src_dense) dense_write tracked_write))
+(define-fun expected () Int
+  (ite (and (<= 0 (- i d)) (< (- i d) n))
+       (ite src_dense (+ 1 (raw j)) (tracked j)) before))
+(assert (distinct after expected))
+"""
+    return [check,
+            check.replace("inside (raw j) old_byte", "inside (raw (+ j 1)) old_byte"),
+            check.replace(
+                "(tracked j)) before))", "(ite (= (tracked j) 0) 1 (tracked j))) before))", 1)]
+
+
 if __name__ == "__main__":
     sources = [Path(f"src/{name}.rs").read_text() for name in ("runtime", "leaf", "buffer")]
     tests = queries(*extract(*sources))
+    tests += copy_checks(sources[0])
     script = "".join(q + "\n(check-sat)\n(reset)\n" for q in tests)
     results = subprocess.check_output([sys.argv[1], "-in"], input=script, text=True, timeout=120)
-    if results.split() != ["unsat"] * 3 + ["sat"] * 8:
+    if results.split() != ["unsat"] * 3 + ["sat"] * 8 + ["unsat", "sat", "sat"]:
         raise ValueError(f"review buffer import obligations: {results}")
-    print("Buffer admission, allocation and initialization verified with eight negative controls")
+    print("Buffer admission, allocation, initialization and copying verified with ten negative controls")

@@ -15,6 +15,10 @@ fn with_buffer(
     let ptr = machine.alloc_buffer(bytes)?;
     let result = buffer_arguments::<16>(ptr, args, |all| execute(&mut machine, all))?;
     machine.charge(size)?;
+    if let Some(output) = machine.dense_buffer(ptr, bytes.len())? {
+        bytes.copy_from_slice(output);
+        return Ok(result);
+    }
     let output = machine.access(ptr, bytes.len())?;
     if output.iter().any(Option::is_none) {
         return Err("uninitialized output");

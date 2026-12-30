@@ -17,7 +17,7 @@ def checked_runtime():
         if compact(actual) != compact(body):
             raise ValueError(f"review heap transition: {name}")
 
-    check("heap_alloc", "self.allocate(size, true, |n| vec![zero.then_some(0); n])")
+    check("heap_alloc", "self.allocate(size, true, |n| Cells::Tracked(vec![zero.then_some(0); n]))")
     check("heap_index", """
         if ptr as u32 != 0 || ptr >> 63 != 0 {return Err("interior heap pointer");}
         self.heap.get(&((ptr >> 32) as u32)).copied().ok_or("invalid heap pointer")
@@ -51,12 +51,13 @@ def checked_runtime():
         let id = self.new_id()?;
         self.charge(size)?;
         let a = &mut self.storage[index];
+        let bytes = a.bytes.tracked()?;
         self.heap.remove(&a.id);
         self.next_id = id;
         a.id = id;
         a.exception_tag = 0;
-        a.bytes.resize(n, None);
-        a.bytes.shrink_to_fit();
+        bytes.resize(n, None);
+        bytes.shrink_to_fit();
         self.live = others + n;
         self.heap.insert(id, index);
         Ok(u64::from(id) << 32)

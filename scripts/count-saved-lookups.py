@@ -27,9 +27,8 @@ def compare(base, candidate):
         raise ValueError("review saved store")
     for text in [
         "let (slot, range) = m.locate(ptr, N)?;",
-        "let (index, range) = self.locate(ptr, n)?;",
         "fn store(&mut self, ptr: u64, width: u32, value: u64) -> Trap<()> {\n"
-        "        let bytes = self.access(ptr, width.div_ceil(8) as usize)?;",
+        "        let (index, range) = self.locate(ptr, width.div_ceil(8) as usize)?;",
     ]:
         if candidate.count(text) != 1:
             raise ValueError(f"review lookup path: {text}")

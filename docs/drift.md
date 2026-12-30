@@ -47,6 +47,7 @@ the new instructions before translation.
   pointer differences inside the guest address model. The address
   result carries no additional permission to access host memory.
 - Register bitcasts support b8, b16, b32 and b64 for scalar fields.
+  A select or PHI can merge byte registers with exactly the same type.
   The field operation checks the complete i32 position before shifting.
   An out-of-range field produces deferred poison. The supported payloads
   are scalar integers, floats, doubles and register byte values.
@@ -65,8 +66,8 @@ with the field and multiply-high instructions, Clang, mold and an x86-64 Linux h
 Override LLC for a versioned compiler. The local comparison used the
 LLVM C API object emitter from snapshot 3aacc49f9571 through an adapter
 for the script's file arguments. The default and optimized guest code
-each matched 46,081 native values, including 16,384 multiply-high results
-and 8,193 signed address
+each matched 46,593 native values, including 16,384 multiply-high results
+plus 512 byte merges and 8,193 signed address
 differences. The address fixture also ran with Ohm's LLVM 23.1 backend.
 The native driver avoids consuming an out-of-range result.
 

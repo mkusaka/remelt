@@ -66,10 +66,10 @@ define i32 @write(ptr %p) {
   store i8 7, ptr %p
   ret i32 55
 }
-define i32 @uninit(ptr %p) {
+define i32 @uninit(ptr %p, i64 %index) {
   %slot = alloca i8
   store i8 0, ptr %p
-  %q = getelementptr i8, ptr %p, i64 1
+  %q = getelementptr i8, ptr %p, i64 %index
   call void @llvm.memcpy.p0.p0.i64(ptr %q, ptr %slot, i64 1, i1 false)
   ret i32 0
 }
@@ -123,11 +123,22 @@ declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
     exercise(
         "uninit",
         &input,
-        &[],
+        &[1],
         100,
         Err("uninitialized output"),
         &input,
     );
+    let staged = [0xfe; 257];
+    for position in [0, 15, 16, 127, 255, 256] {
+        exercise(
+            "uninit",
+            &staged,
+            &[position],
+            1000,
+            Err("uninitialized output"),
+            &staged,
+        );
+    }
     // Three bytes in, two instructions and three bytes out cost exactly eight units.
     exercise("write", &input, &[], 7, Err("out of fuel"), &input);
     exercise("write", &input, &[], 8, Ok(55), &[7, 2, 3]);

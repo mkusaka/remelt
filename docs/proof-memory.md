@@ -31,7 +31,7 @@ the general emitter includes the runtime text in generated programs.
 | `check_allocation`, `charge`, `restore` | Successful allocation respects the 16 MiB live-byte and 65,536-object limits. Replacement charges only the new size against the other live bytes. Popping any suffix subtracts its exact byte sum. Checked fuel subtraction succeeds exactly when affordable. | Sizes and totals use mathematical naturals. Restore begins with correct live totals, including persistent heap and global bytes. The allocation-count precondition in `budget` is for insertion. A resize at an already full object count is outside that lemma. |
 | `locate`, `store`, `load` | The executable range check rejects overflow and past-end windows. Byte writes initialize exactly their window. Loads reject a missing byte, preserve initialized bytes and pad the unused high lanes with zero. | Address lookup and write permissions precede these checks. Widths are 1–64 bits. The model takes the masked little-endian prefix as input. A separate bit-vector check verifies full-word lane reconstruction and mask idempotence. |
 | `copy` | A valid source snapshot transfers each optional byte, including uninitialized bytes, preserving length and untouched positions. This covers overlapping moves, identical ranges and zero-length writes. The partial-overlap guard matches intersecting unequal ranges. | Assumes standard slice copy semantics and successful range lookup. Read-only source bytes are represented as initialized. Zero-length operations bypass lookup in the runtime. |
-| `with_buffer` | The executable two-pass commit first checks all bytes, then writes each output byte. Failure preserves the complete caller slice. Success requires prior completion, sufficient copy-out fuel, matching length and fully initialized data. | The caller slice is exclusively borrowed. Prior argument, allocation, execution and access outcomes are summarized by a boolean. Fuel is the remaining budget at copy-out. |
+| `with_buffer` | The tracked commit checks all bytes before writing. A dense allocation contains only initialized bytes and commits by direct slice copy. Failure preserves the complete caller slice. Success requires prior completion, sufficient copy-out fuel, matching length and fully initialized data. | The caller slice is exclusively borrowed. Prior argument, allocation, execution and access outcomes are summarized by a boolean. Fuel is the remaining budget at copy-out. |
 
 The byte-window and commit functions use indexed loops in place of
 iterator chains. They verify bounds, checked arithmetic, termination and
@@ -139,10 +139,11 @@ Byte preservation and initialization are separate memory-model properties.
 ## Extracted commit path
 
 Run `bash scripts/prove-commit.sh`. [This script](../scripts/prove-commit.sh)
-extracts the runtime charge method and the entire buffer tail following
-the successful output access. The extracted Rust uses the production
-iterator scan and zip loop. Kani tests four arbitrary original bytes, four
-independent optional output bytes, the full range of u64 return values
+extracts the runtime charge method and both commit paths following a
+successful output lookup. A symbolic option selects a dense four-byte
+slice or a tracked four-cell slice. The extracted Rust uses the production
+slice copy, iterator scan and zip loop. Kani tests four arbitrary original
+bytes, independent output bytes, the full range of u64 return values
 and the full range of u64 copy-out budgets. Its reduced machine contains
 only the fuel field. No caller, allocator or guest execution is included.
 
@@ -152,11 +153,11 @@ checks all committed bytes and the returned result. It also checks that a
 successful charge spends four units even when validation later rejects
 uninitialized output, while insufficient fuel leaves the budget unchanged.
 
-Kani 0.69.0 with CBMC 6.11.0 and unwind 5 reported **0 failed out of 543,
-6 unreachable**. The solver reported 31.26 seconds locally. Kani warned
-about caller-location and foreign-function constructs in the unit. The
-verified paths did not reach them. This is a bounded proof with fixed
-length, complementary to the arbitrary-length indexed Verus model.
+Kani 0.69.0 with CBMC 6.11.0 and unwind 5 reported **0 failed out of
+692, 9 unreachable**. Verification took 85.88 seconds locally. The
+reported caller-location and foreign-function constructs were unreachable.
+This fixed-length check complements the arbitrary-length indexed Verus
+model.
 
 ## Heap resize admission
 
@@ -186,7 +187,7 @@ covers moved slots, retired IDs and prefix preservation.
 [The import check](../proofs/buffer_import.py) compares the source of
 `with_buffer`, the general allocator and the leaf machine against the
 modeled control flow. It extracts the argument, live-byte, object-count
-and ID limits. Z3 checks three obligations.
+and ID limits. Z3 checks four obligations.
 
 * For a fresh machine, excess arguments fail first. Insufficient fuel
   fails before the memory check. Otherwise the input charge consumes
@@ -196,16 +197,35 @@ and ID limits. Z3 checks three obligations.
   guard agrees with the widened live-byte sum. The object count is
   checked before issuing an ID. Empty inputs still need a free slot and
   ID. The source check requires a stack allocation without a heap charge.
-* Both initializers collect copied bytes as `Some`. At an arbitrary index,
+* The general machine imports a private `Vec<u8>`. Its bytes correspond
+  to `Some` in the leaf machine and the tracked representation. At an arbitrary index,
   appending one initialized byte preserves equality with a sequence of
   absent cells filled in order. The completed prefix contains the input
   byte at every index. For the empty input this property is vacuous.
 
-Eight negative controls change admission boundaries, error precedence,
+* For a copy between disjoint allocations, Z3 compares the resulting
+  cell at an arbitrary index with a snapshot of the source. Either
+  allocation may be dense or tracked. The model assumes valid source and
+  destination ranges. Same-allocation moves use the existing slice model.
+
+Ten negative controls change admission boundaries, error precedence,
 byte selection or initialization. The check models lengths representable
 as u64 and assumes a host slice length fits usize, successful host
-allocation, and the standard iterator and container semantics. It stops
-before argument staging, guest execution and copy-out.
+allocation, and the standard iterator and container semantics. It does
+not model a whole guest invocation.
+
+Dense imports retain their representation across stores, fills, moves,
+copies from read-only globals and copies from another dense allocation.
+Any request for mutable optional cells converts the destination once by
+mapping every existing byte to `Some`. This includes copying from a
+tracked allocation, even when its copied range happens to be initialized.
+The conversion preserves the guest allocation ID, byte count and fuel.
+It can temporarily hold both vectors, and a small tracked write may incur
+a full allocation conversion. The guest memory limit counts guest bytes.
+Stack allocations, writable globals and heap allocations start tracked.
+The [runtime tests](../src/template_tests.rs) compare both representations
+across scalar widths, overlapping moves, saved locations, forward copy
+prefixes and uninitialized transfers.
 
 ## Address index subtraction
 
@@ -226,7 +246,7 @@ must yield a counterexample in every variant.
 ## Extracted range checks
 
 [The range extractor](../proofs/locate.py) copies the production
-`Allocation` type, the offset expression in `Machine::locate`, the dense
+`Allocation` and `Cells` types, the length method, the offset expression in `Machine::locate`, the dense
 slot check, and every statement after the lookup through the final `Ok`. It checks
 the declaration of `Machine::storage` and keeps only that field in the
 proof unit. From the repository root, run
@@ -241,7 +261,9 @@ proof unit. From the repository root, run
 )
 ```
 
-Verus reported **2 verified, 0 errors**. Fresh allocations often occupy
+Verus reported **3 verified, 0 errors**. The proof checks the byte length
+of both representations against the corresponding vector length. Fresh
+allocations often occupy
 slot `id - 1`. The direct lookup checks both the slot bound and the stored
 allocation ID. If either check fails it uses the stack or heap lookup.
 The proof `direct_slot` assumes that any matching slot equals the fallback

@@ -45,8 +45,8 @@ def query(body):
     pred = {"eq": "=", "ne": "distinct"}
     value = {"%object": "obj", "null": "0"}
     # Number the unique descriptors by distance from the dynamic class.
-    # Source is on this path. Its strict descendant target is either
-    # below it on the path or absent, represented by -1. A successful
+    # Source is on this path. A strict descendant can be below it
+    # or absent (-1). Unrelated targets are always absent. A successful
     # step has a valid parent and cannot skip the target.
     return f"""(reset)
 (set-logic QF_LIA)

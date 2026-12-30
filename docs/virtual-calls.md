@@ -9,8 +9,10 @@ scripts/compat-virtual.sh --all
 ```
 
 Clang compiles one C++17 client at `-O2` for native execution and textual
-LLVM IR. The four configurations disable RTTI, compare a dynamic type
-with named classes, compare two dynamic types and cast base pointers. The test passes the
+LLVM IR. The five configurations disable RTTI, compare a dynamic type
+with named classes, compare two dynamic types, downcast base pointers
+and recover complete object addresses. The two cast tests also run at
+`-O0`, giving seven configurations. The test passes the
 compiler's output directly to Remelt. It checks that both concrete virtual tables, indirect
 calls and direct calls to both overrides are present in that IR.
 
@@ -41,7 +43,7 @@ root and acyclic single-inheritance descriptors using simple or nested
 source names. It checks the name strings, parent links, slot counts,
 method definitions and the exact address-point stores.
 
-Without a recognized descriptor or name comparison, the guest exposes
+Without a recognized comparison or cast, the guest exposes
 only the method slots as a read-only array. The address point is byte zero and a
 negative-slot read traps.
 
@@ -74,13 +76,35 @@ These cases use natural object layout. They exclude class exceptions,
 virtual destructors, packed base subobjects, multiple inheritance and
 virtual inheritance.
 
+## Unoptimized constructors
+
+At `-O0` the constructor chain writes the abstract base table before
+the derived one. Clang spells the address point as element two of a
+pointer array. The frontend checks the complete array length, field
+indices and relative interval before using byte 16. For abstract
+slots it requires the matching `__cxa_pure_virtual` declaration.
+A call to such a slot traps through the signature check or an
+unreachable guest instruction. The frontend rejects direct references
+outside the declaration and table entries.
+
+## Complete object addresses
+
+For `dynamic_cast<void*>(p)`, Clang reads a signed 64-bit offset from
+the address point minus 16 bytes and adds it to the original object
+pointer. The unoptimized form indexes by minus two 64-bit elements. The frontend retains the table header when that offset feeds
+a byte GEP on the same object. The offset is zero for these validated
+single-inheritance tables. The test compares each result with the
+concrete object addresses and checks null inputs separately.
+
 ## Pointer downcasts
 
 For final targets Clang compares an object's virtual pointer with the
 exact address point of a known table. For other targets the frontend
-accepts direct calls to the Itanium `__dynamic_cast` helper with a zero
-offset hint and two named descriptors. The target must be a strict
-descendant of the source in the validated single-inheritance forest.
+accepts direct calls to the Itanium `__dynamic_cast` helper with two
+named descriptors. A zero offset hint requires a strict descendant
+target in the validated single-inheritance forest. The `-2` hint
+requires two distinct types, neither an ancestor of the other.
+Such a cast must fail because a single chain cannot contain both.
 
 A [guest helper](../src/class-cast.ll) walks that object's descriptor
 chain. On success it returns the same pointer, since all supported bases
@@ -88,13 +112,15 @@ are public and at offset zero. A failed cast returns null. All loads,
 branches and calls use the normal guest memory, stack and fuel checks.
 The native comparison includes both final classes and an intermediate
 abstract class. Successful intermediate casts call an override that
-updates the original object. Zero inputs exercise the null path.
+updates the original object. An unrelated target checks the failure
+path. Zero inputs exercise the null path.
 Reference casts that throw, cross-casts, nonzero adjustments and external
 or multiple-inheritance descriptors are outside this subset.
 
 The [Z3 induction](../proofs/class_cast.py) extracts the guest helper's
 branch predicates, table offsets and return values. Given a valid object,
-a distinct descriptor for each node and a strict descendant target, each
+a distinct descriptor for each node and a target below the source
+or absent from the chain, each
 step either returns the required pointer or moves one node closer to the
 source without skipping a match. Nine negative controls alter the guards,
 loads or results. This check assumes the validated ABI layout, successful

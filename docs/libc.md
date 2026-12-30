@@ -113,6 +113,18 @@ destination untouched. [Native C tests](../tests/libc_calls.rs) compare
 4,160 cases per configuration, including the printed length, all output
 bytes and the bits obtained by scanning the floating-point output.
 
+[The symbolic I/O checks](../proofs/number_io.py) extract parameters from
+the runtime and require the surrounding code to match the modeled forms.
+For any rounded exponent that fits i32 they check both precisions, notation
+choice, fixed decimal places and the guard against trimming zeros from an
+integer. An arbitrary destination byte checks the output window, including
+the NUL, fuel consumption and unchanged memory on rejection. For a valid
+scan prefix they check whitespace classification, return values and when a
+64-bit store is requested. Eleven mutations must yield counterexamples.
+These checks assume the standard formatting and parsing routines, iterator
+semantics and the guest access and store contracts. They do not establish
+floating-point rounding or all printed digits.
+
 ## Guest comparison callbacks
 
 The LP64 ordering functions take a guest function pointer with signature

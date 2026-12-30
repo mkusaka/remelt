@@ -193,3 +193,27 @@ fn high_multiply_intrinsics_keep_lane_boundaries_and_poison() {
         }
     }
 }
+
+#[test]
+fn byte_merges_retain_width_and_type() {
+    let mut m = parse(FIELDS).unwrap();
+    for _ in 0..2 {
+        for x in [0, 1, 0x12345678, 0xffffffff] {
+            for y in [0, 1, 0x12345678, 0xffffffff] {
+                let expected = if x == y {
+                    (x & !0xff00) | 256
+                } else {
+                    x.min(y)
+                };
+                assert_eq!(run(&m, "choose", &[x, y], 128), Ok(expected));
+            }
+        }
+        opt::fold(&mut m);
+    }
+    for bad in ["i32", "b16"] {
+        assert!(parse(&FIELDS.replace("phi b32", &format!("phi {bad}"))).is_err());
+        assert!(
+            parse(&FIELDS.replace(", b32 %b\n  %same", &format!(", {bad} %b\n  %same"))).is_err()
+        );
+    }
+}

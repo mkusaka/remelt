@@ -25,6 +25,8 @@ require("src/copy_loop.rs",
 require("src/copy_prefix.rs",
         "let iterations = (end - dst - 1) / stride; let bytes = iterations * stride;",
         "let fuel = iterations * cost; if fuel > m.fuel { return Ok(0); }",
+        "if loads && let Cells::Tracked(b) = &m.storage[s].bytes "
+        "&& b[from.start..from.start + initial] .iter() .any(Option::is_none) { return Ok(0); }",
         "if s == d && gap < stride as usize { return Ok(0); }",
         "if s == d && from.start < to.start { gap.min(from.len()) } else { from.len() }",
         "if readonly_id((src >> 32) as u32) { "

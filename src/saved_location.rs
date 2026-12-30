@@ -19,9 +19,14 @@ fn read_location<const N: usize>(
     range: std::ops::Range<usize>,
 ) -> Trap<(u64, Option<usize>)> {
     let mut word = [0; 8];
-    let bytes = &m.storage[slot].bytes[range];
-    for i in 0..N {
-        word[i] = bytes[i].ok_or("uninitialized byte")?;
+    match &m.storage[slot].bytes {
+        Cells::Dense(b) => word[..N].copy_from_slice(&b[range]),
+        Cells::Tracked(b) => {
+            let bytes = &b[range];
+            for i in 0..N {
+                word[i] = bytes[i].ok_or("uninitialized byte")?;
+            }
+        }
     }
     Ok((u64::from_le_bytes(word), Some(slot)))
 }
@@ -35,7 +40,8 @@ fn write_update<const N: usize>(
 ) -> Trap<()> {
     let index = slot.ok_or("read-only global")?;
     let start = ptr as u32 as usize;
-    let dest = &mut m.storage[index].bytes[start..start + N];
-    dest.copy_from_slice(&value.to_le_bytes().map(Some)[..N]);
+    m.storage[index]
+        .bytes
+        .write(start..start + N, &value.to_le_bytes()[..N]);
     Ok(())
 }

@@ -37,12 +37,13 @@ def resize():
         let old = self.storage[index].bytes.len();
 """
     commit = """        let a = &mut self.storage[index];
+        let bytes = a.bytes.tracked()?;
         self.heap.remove(&a.id);
         self.next_id = id;
         a.id = id;
         a.exception_tag = 0;
-        a.bytes.resize(n, None);
-        a.bytes.shrink_to_fit();
+        bytes.resize(n, None);
+        bytes.shrink_to_fit();
         self.live = others + n;
         self.heap.insert(id, index);
         Ok(u64::from(id) << 32)
@@ -54,12 +55,12 @@ def resize():
         raise SystemExit("Review the resize accounting expression")
     guards = guards.replace("self.live - old;", "self.live - previous;")
     return "{\n" + guards + commit.replace(
-        "        let a = &mut self.storage[index];\n        self.heap.remove(&a.id);",
+        "        let a = &mut self.storage[index];\n        let bytes = a.bytes.tracked()?;\n        self.heap.remove(&a.id);",
         "        assert(self.indexed == self.allocation);\n        self.indexed = 0;",
     ).replace("a.id = id;", "self.allocation = id;").replace(
         "a.exception_tag = 0;", "self.exception_tag = 0;"
     ).replace(
-        "        a.bytes.resize(n, None);\n        a.bytes.shrink_to_fit();\n", ""
+        "        bytes.resize(n, None);\n        bytes.shrink_to_fit();\n", ""
     ).replace("self.heap.insert(id, index);", "self.indexed = id;").replace(
         "Ok(u64::from(id) << 32)", "Ok(id)"
     )
@@ -74,9 +75,9 @@ def allocation_policy():
     for path, fragment in [
         ("src/interpreter.rs", 'r(n).checked_mul(r(size)).ok_or("allocation overflow")?,true,'),
         ("src/codegen.rs", 'm.heap_alloc({}.checked_mul({}).ok_or("allocation overflow")?,true)?;'),
-        ("src/runtime.rs", 'self.allocate(size, true, |n| vec![zero.then_some(0); n])'),
-        ("src/runtime.rs", 'self.allocate(size, false, |n| vec![None; n])'),
-        ("src/runtime.rs", 'self.allocate(input.len() as u64, false, |_| { input.iter().copied().map(Some).collect() })'),
+        ("src/runtime.rs", 'self.allocate(size, true, |n| Cells::Tracked(vec![zero.then_some(0); n]))'),
+        ("src/runtime.rs", 'self.allocate(size, false, |n| Cells::Tracked(vec![None; n]))'),
+        ("src/runtime.rs", 'self.allocate(input.len() as u64, false, |_| Cells::Dense(input.to_vec()))'),
         ("src/runtime.rs", 'bytes: initialize(n),'),
         ("src/leaf.rs", 'self.buffer = Some(input.iter().copied().map(Some).collect());'),
         ("src/buffer.rs", 'machine.charge(size)?; let ptr = machine.alloc_buffer(bytes)?;'),

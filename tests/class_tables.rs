@@ -248,7 +248,13 @@ declare ptr @__dynamic_cast(ptr, ptr, ptr, i64)
         ir.push('\n');
     }
     let sibling = ir.replace("ptr @_ZTI1D, i64 0)", "ptr @_ZTI1E, i64 0)");
-    for (input, expected) in [(&ir, 1), (&sibling, 0)] {
+    // From D the same target E is a sibling, not a downcast.
+    let peer = sibling.replace(
+        "ptr @_ZTI1B, ptr @_ZTI1E, i64 0)",
+        "ptr @_ZTI1D, ptr @_ZTI1E, i64 -2)",
+    );
+    assert_ne!(peer, sibling);
+    for (input, expected) in [(&ir, 1), (&sibling, 0), (&peer, 0)] {
         let mut m = parser::parse(input).unwrap();
         for _ in 0..2 {
             assert_eq!(interpreter::run(&m, "call", &[1], 1000), Ok(expected));
@@ -274,5 +280,128 @@ declare ptr @__dynamic_cast(ptr, ptr, ptr, i64)
         let bad = ir.replace(from, to);
         assert_ne!(bad, ir);
         assert!(parser::parse(&bad).is_err(), "{to}");
+    }
+}
+
+#[test]
+fn offset_to_top_must_adjust_the_original_pointer() {
+    let mut ir = CLASS.split_once("  %address =").unwrap().0.to_owned();
+    ir.push_str(
+        r#"  %other = alloca ptr, align 8
+  %at = getelementptr inbounds i8, ptr %vptr, i64 -16
+  %offset = load i64, ptr %at, align 8
+  %top = getelementptr inbounds i8, ptr %obj, i64 %offset
+  %same = icmp eq ptr %top, %obj
+  %result = zext i1 %same to i32
+  ret i32 %result
+}
+"#,
+    );
+    let mut m = parser::parse(&ir).unwrap();
+    for optimized in [false, true] {
+        if optimized {
+            opt::promote(&mut m);
+            opt::fold(&mut m);
+        }
+        assert_eq!(interpreter::run(&m, "call", &[0], 1000), Ok(1));
+    }
+    let typed = ir.replace("i8, ptr %vptr, i64 -16", "i64, ptr %vptr, i64 -2");
+    assert_ne!(typed, ir);
+    let m = parser::parse(&typed).unwrap();
+    assert_eq!(interpreter::run(&m, "call", &[0], 1000), Ok(1));
+    for (from, to) in [
+        ("%obj, i64 %offset", "%other, i64 %offset"),
+        ("i8, ptr %vptr, i64 -16", "i64, ptr %vptr, i64 -1"),
+        ("i64 %offset", "i64 0"),
+        ("i64 -16", "i64 -8"),
+    ] {
+        let bad = ir.replace(from, to);
+        assert_ne!(ir, bad);
+        let m = parser::parse(&bad).unwrap();
+        let error = interpreter::run(&m, "call", &[0], 1000).unwrap_err();
+        assert!(error.contains("out of bounds"), "{error}");
+    }
+}
+
+#[test]
+fn unrelated_hint_rejects_missing_or_related_classes() {
+    let (prefix, _) = CLASS.split_once("  %address =").unwrap();
+    let root = CLASS.lines().find(|s| s.starts_with("@_ZTI1B =")).unwrap();
+    let mut ir = prefix
+        .lines()
+        .filter(|s| !s.contains("si_class_type_info"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    ir.push_str(
+        r#"
+  %p = call ptr @__dynamic_cast(ptr %obj, ptr @_ZTI1D, ptr @_ZTI1B, i64 -2)
+  %ok = icmp eq ptr %p, null
+  %result = zext i1 %ok to i32
+  ret i32 %result
+}
+declare ptr @__dynamic_cast(ptr, ptr, ptr, i64)
+"#,
+    );
+    ir = format!("{}\n{ir}", root.replace("1B", "1D"));
+    let mut m = parser::parse(&ir).unwrap();
+    for _ in 0..2 {
+        assert_eq!(interpreter::run(&m, "call", &[0], 1000), Ok(1));
+        opt::promote(&mut m);
+        opt::fold(&mut m);
+    }
+    for (from, to) in [
+        ("i64 -2", "i64 0"),
+        ("i64 -2", "i64 -1"),
+        ("i64 -2", "i64 -3"),
+        ("ptr @_ZTI1B, i64", "ptr @_ZTI1D, i64"),
+        ("ptr @_ZTI1B, i64", "ptr @_ZTI1X, i64"),
+        ("ptr %obj, ptr @_ZTI1D", "ptr %obj, ptr @_ZTI1X"),
+    ] {
+        let bad = ir.replace(from, to);
+        assert_ne!(bad, ir);
+        assert!(parser::parse(&bad).is_err(), "{to}");
+    }
+    // In CLASS, B is an ancestor of D. This is not an unrelated cast.
+    let bad = format!("{prefix}  %p ={}", ir.split_once("  %p =").unwrap().1);
+    assert!(parser::parse(&bad).is_err());
+}
+
+#[test]
+fn constructor_tables_require_exact_indices_and_pure_slots_trap() {
+    let typed = CLASS.replace(
+        "(i8, ptr @_ZTV1D, i64 16)",
+        "({ [3 x ptr] }, ptr @_ZTV1D, i32 0, i32 0, i32 2)",
+    );
+    let run = |s| interpreter::run(&parser::parse(s).unwrap(), "call", &[0], 1000);
+    assert_eq!(run(&typed), Ok(91));
+    for (from, to) in [
+        ("i32 0, i32 0, i32 2", "i32 0, i32 0, i32 1"),
+        ("i32 0, i32 0, i32 2", "i32 0, i32 1, i32 2"),
+        ("({ [3 x ptr]", "({ [4 x ptr]"),
+        ("inrange(-16, 8)", "inrange(-16, 16)"),
+    ] {
+        let bad = typed.replace(from, to);
+        assert_ne!(bad, typed);
+        assert!(parser::parse(&bad).is_err(), "{to}");
+    }
+    let decl = "declare void @__cxa_pure_virtual() unnamed_addr\n";
+    let pure = typed.replace("ptr @_ZN1D1fEv]", "ptr @__cxa_pure_virtual]");
+    assert!(parser::parse(&pure).is_err());
+    assert!(parser::parse(&format!("{typed}{decl}")).is_err());
+    let pure = format!("{pure}{decl}");
+    assert!(run(&pure).is_err());
+    let exact = pure
+        .replace(
+            "  %result = call i32 %method(ptr %obj)",
+            "  call void %method()",
+        )
+        .replace("ret i32 %result", "ret i32 0");
+    assert!(run(&exact).unwrap_err().contains("unreachable"));
+    for bad in [
+        format!("{pure}{decl}"),
+        pure.replace("declare void", "declare i32"),
+        pure.replace("ret i32 91", "call void @__cxa_pure_virtual()\nret i32 91"),
+    ] {
+        assert!(parser::parse(&bad).is_err());
     }
 }

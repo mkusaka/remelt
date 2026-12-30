@@ -381,14 +381,14 @@ count covers successful scalar stores in the traced execution only.
 
 ## Importing initialized buffers
 
-The shared adapter now asks each machine to initialize the input from
+The shared adapter asks each machine to initialize the input from
 the caller's bytes in one pass. The general machine issues a stack
 allocation through its normal size, ID and live-byte checks. The leaf
 machine keeps the input in its existing separate buffer slot. Both
 machines own the copied bytes. The commit check and fuel policy are
 unchanged. This also removes a code-generator text substitution.
 
-Run `python3 -B scripts/bench-buffer-import.py` on Linux with Ohm and
+The observations here predate dense staging. Run `python3 -B scripts/bench-buffer-import.py` on Linux with Ohm and
 mold. It compiles the previous allocate-then-fill sequence and the new
 import method together with the actual runtime. A trial stages 64 MiB
 in batches of the indicated size. The machine escapes to a compiler
@@ -502,3 +502,101 @@ Two probes on each of 65 entries instead require 130. Expansion has
 no matched sites. These are projected source-level counts for the
 recorded fixture. They exclude range checks, cold fallbacks and other
 loads. No end-to-end timing improvement is inferred.
+
+## Dense staging and transactional commit
+
+The general runtime stores a fully initialized host input in a private
+byte vector until it needs optional cells. Copying from a tracked source
+can introduce uninitialized cells, so the destination converts to the
+tracked representation before that transfer. The commit path can publish
+an intact dense buffer with one slice copy after successful execution
+and the final fuel charge. A tracked buffer still uses the original
+validation pass before publishing any result.
+
+Run `python3 scripts/bench-buffer-commit.py BEFORE_SRC AFTER_SRC` with
+the two source directories, Linux, Rust and mold. The script compiles
+both adapters into one executable. A batch performs 2,048 calls on a
+16,416-byte buffer. Each call reads and updates a moving 64-bit window.
+The fallback case also copies a missing byte into that window, checks
+that reading it fails, then writes the correct byte. Each of eight
+rounds reverses the run order. Python independently computes and checks
+all output bytes. Child CPU time includes process startup and output.
+
+| Case | Previous CPU µs min / median / max | Dense CPU µs min / median / max |
+| --- | ---: | ---: |
+| Initialized | 34.809 / 67.824 / 217.168 | 1.724 / 5.542 / 29.395 |
+| Fallback | 28.917 / 41.467 / 144.360 | 27.139 / 58.796 / 104.120 |
+
+On this shared host the dense case reduced CPU time across the observed
+range. The fallback median increased with substantial overlap between
+runs. In that case each invocation converts its entire private vector
+once, even though only a single uninitialized byte is transferred.
+
+Two LZ4 trials used 16 rounds each, reversing the order of native,
+previous and dense binaries every round. Each trial pinned all three
+processes to one logical CPU, with a different CPU for the second
+trial. Each native batch used 16,384 calls. The generated batches used
+512 calls in the first trial and 1,024 in the second. Every result
+matched the native fixture. Replacing the four changed templates in the
+candidate with the older versions recovered the previous source exactly.
+The candidate runtime also recognized an address cast absent from the
+guest. The generated dispatcher and driver were identical.
+
+| Trial | Operation | Native CPU µs median | Previous | Dense |
+| --- | --- | ---: | ---: | ---: |
+| 1 | Compress | 4.718 | 154.343 | 130.966 |
+| 1 | Expand | 1.134 | 109.634 | 73.543 |
+| 2 | Compress | 5.726 | 141.880 | 133.629 |
+| 2 | Expand | 1.968 | 84.566 | 74.833 |
+
+Both trials had lower dense medians. The ranges overlap and the
+generated calls remain far above the 2× native target. By ratio of
+medians, compression took 23–28 times native CPU time and expansion
+38–65 times. Dense compression in the first trial ranged from 89.486
+to 866.879 µs per call, illustrating contention on the shared host.
+
+One optimized build used 14.68 versus 14.78 child CPU seconds and
+218,324 versus 216,860 KiB peak RSS. The binary grew from 609,136 to
+610,152 bytes. Sampling Linux VmHWM every 5 ms in three further batches
+of 1,024 calls yielded maxima of 1,296 versus 1,292 KiB for compression
+and 1,256 versus 1,248 KiB for expansion. Differences this small do
+not establish a process memory improvement.
+
+## Memory operations on the fixture
+
+The [counter](../scripts/count-codec-memory.py) replays successful
+block-entry traces against the source that supplied their line numbers.
+Use the same split LZ4 dispatcher and driver as above. The guest has no
+continuation inside the counted instruction sequences. Keep the fixture
+check before interpreting the events.
+
+```sh
+python3 scripts/count-loop-slots.py --instrument generated.rs > trace.rs
+rustc --edition=2024 -Funsafe-code -Dwarnings trace.rs -o trace
+./trace encode 1 > compressed 2> encode.log
+./trace decode 1 > expanded 2> decode.log
+cat expanded compressed | cmp - fixture
+python3 scripts/count-codec-memory.py generated.rs encode.log decode.log
+```
+
+The recorded dispatcher's text was identical after replacing the runtime
+and helper templates. Each count weights an emitted operation by the
+number of visits to the corresponding charged block. Counts exclude
+helper internals and do not measure time spent in each operation.
+
+| Operation | Compress | Expand |
+| --- | ---: | ---: |
+| Charged blocks | 4,346 | 1,700 |
+| Guest pointer arithmetic | 5,798 | 2,063 |
+| Pointer comparisons | 1,786 | 873 |
+| Ordinary loads at 8 / 16 / 32 / 64 bits | 130 / 0 / 1,555 / 889 | 270 / 206 / 0 / 147 |
+| Ordinary stores at 8 / 16 / 32 / 64 bits | 268 / 274 / 68 / 109 | 2 / 69 / 0 / 147 |
+| Loop loads | 2,160 | 0 |
+| Other reads that save a location | 274 | 0 |
+| Writes to a saved location | 1,354 | 0 |
+| Explicit copy calls | 1 | 434 |
+
+All ordinary loads and stores in this trace have a standard word width.
+The count does not distinguish dense and tracked addresses. The
+compression loop includes a tracked hash table and the host region
+starts dense. Expansion uses no guest stack array.

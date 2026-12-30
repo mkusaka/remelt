@@ -143,7 +143,7 @@ check(runtime, """
     self.storage.push(Allocation {
         id,
         exception_tag: 0,
-        bytes: data.iter().copied().map(Some).collect(),
+        bytes: Cells::Tracked(data.iter().copied().map(Some).collect()),
     });
 """)
 

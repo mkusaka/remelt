@@ -17,6 +17,11 @@ if runtime.count(charge) != 1 or buffer.count(access) != 1:
     raise SystemExit("Review the charge and output extraction boundaries")
 start = runtime.index(charge)
 end = runtime.index("\n    }",start) + len("\n    }")
+dense = "    if let Some(output) = machine.dense_buffer(ptr, bytes.len())? {\n"
+if buffer.count(dense) != 1:
+    raise SystemExit("Review the dense commit path")
+body = buffer[buffer.index(dense):buffer.index(access)]
+body = body.replace("machine.dense_buffer(ptr, bytes.len())?", "dense")
 tail = buffer.split(access)[1]
 if not tail.startswith("    if output.iter().any(Option::is_none)") or not tail.endswith("    Ok(result)\n}\n"):
     raise SystemExit("Review the buffer commit tail")
@@ -26,8 +31,8 @@ struct Machine {fuel:u64}
 impl Machine {
 """ + runtime[start:end] + """
 }
-fn finish(bytes:&mut [u8], output:&mut [Option<u8>], result:u64) -> Trap<u64> {
-""" + tail)
+fn finish(bytes:&mut [u8], output:&mut [Option<u8>], dense:Option<&[u8]>, result:u64) -> Trap<u64> {
+""" + body + tail)
 PY
 cd "$work"
 cat >> proof.rs <<'RS'
@@ -38,11 +43,12 @@ fn checked_commit_tail() {
     let original: [u8;4] = kani::any();
     let mut host = original;
     let mut output: [Option<u8>;4] = kani::any();
-    let saved = output;
+    let dense: Option<[u8; 4]> = kani::any();
+    let saved = dense.map(|b| b.map(Some)).unwrap_or(output);
     let fuel: u64 = kani::any();
     let result: u64 = kani::any();
     let mut machine = Machine {fuel};
-    let actual = machine.charge(4).and_then(|_| finish(&mut host, &mut output, result));
+    let actual = machine.charge(4).and_then(|_| finish(&mut host, &mut output, dense.as_ref().map(|b| b.as_slice()), result));
     let ready = saved[0].is_some() && saved[1].is_some()
              && saved[2].is_some() && saved[3].is_some();
     if fuel >= 4 && ready {

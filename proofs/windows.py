@@ -15,9 +15,27 @@ def extract(source):
 
     load = body(r"load\(&mut self, ptr: u64, width: u32\) -> Trap<u64>")
     store = body(r"store\(&mut self, ptr: u64, width: u32, value: u64\) -> Trap<\(\)>")
-    access = "letbytes=self.access(ptr,width.div_ceil(8)asusize)?;"
-    _, arms = load.split(access + 'letget=|b:&Option<u8>|b.ok_or("uninitializedbyte");matchbytes{')
-    writes = "{" + access + "match(width,bytes){"
+    read = "".join("""let (index, range) = self.locate(ptr, width.div_ceil(8) as usize)?;
+        let bytes = match &self.storage[index].bytes {
+            Cells::Dense(b) => {
+                let n = range.len().min(8);
+                buf[..n].copy_from_slice(&b[range][..n]);
+                let word = u64::from_le_bytes(buf);
+                return Ok(word & mask(width));
+            }
+            Cells::Tracked(b) => &b[range],
+        };""".split())
+    write = "".join("""let (index, range) = self.locate(ptr, width.div_ceil(8) as usize)?;
+        let bytes = match &mut self.storage[index].bytes {
+            Cells::Dense(b) => {
+                let n = range.len().min(8);
+                b[range][..n].copy_from_slice(&(value & mask(width)).to_le_bytes()[..n]);
+                return Ok(());
+            }
+            Cells::Tracked(b) => &mut b[range],
+        };""".split())
+    _, arms = load.split(read + 'letget=|b:&Option<u8>|b.ok_or("uninitializedbyte");matchbytes{')
+    writes = "{" + write + "match(width,bytes){"
     orders = {}
     for width in (8, 16, 32, 64):
         names = "abcdefgh"[:width // 8]

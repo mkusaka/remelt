@@ -58,6 +58,9 @@ impl Machine {
     pub(crate) fn restore(&mut self, mark: usize) {
         self.depth = mark;
     }
+    fn dense_buffer(&self, _ptr: u64, _n: usize) -> Trap<Option<&[u8]>> {
+        Ok(None)
+    }
     pub(crate) fn access(&mut self, ptr: u64, n: usize) -> Trap<&mut [Option<u8>]> {
         let id = (ptr >> 32) as u32;
         if readonly_id(id) {

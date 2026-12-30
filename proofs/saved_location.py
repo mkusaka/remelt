@@ -26,18 +26,20 @@ require("src/codegen.rs",
         "store_pos = Some(pos + offset);", "Store(w, v, p) if store_pos == Some(pos) =>")
 require("src/runtime.rs",
         'let id = (ptr >> 32) as u32; if readonly_id(id) { return Err("read-only global"); }',
-        "let bytes = self.access(ptr, width.div_ceil(8) as usize)?; match (width, bytes) {")
+        "Cells::Tracked(b) => &mut b[range], }; match (width, bytes) {")
 require("src/saved_location.rs",
         "if readonly_id((ptr >> 32) as u32) {",
         "return Ok((m.load(ptr, (N * 8) as u32)?, None));",
         "let (slot, range) = m.locate(ptr, N)?;",
-        'let bytes = &m.storage[slot].bytes[range]; for i in 0..N { '
+        'match &m.storage[slot].bytes { Cells::Dense(b) => word[..N].copy_from_slice(&b[range]), Cells::Tracked(b) => { let bytes = &b[range]; for i in 0..N { '
         'word[i] = bytes[i].ok_or("uninitialized byte")?; }',
         "Ok((u64::from_le_bytes(word), Some(slot)))",
         'let index = slot.ok_or("read-only global")?;',
         "let start = ptr as u32 as usize;",
-        "let dest = &mut m.storage[index].bytes[start..start + N];",
-        "dest.copy_from_slice(&value.to_le_bytes().map(Some)[..N]);")
+        "m.storage[index] .bytes .write(start..start + N, &value.to_le_bytes()[..N]);")
+require("src/runtime.rs",
+        "Self::Dense(b) => b[range].copy_from_slice(input),",
+        "Self::Tracked(b) => { for (slot, &byte) in b[range].iter_mut().zip(input) { *slot = Some(byte); } }")
 
 queries = []
 

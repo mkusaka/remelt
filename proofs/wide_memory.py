@@ -83,7 +83,7 @@ def runtime(source):
         if end > self.storage[index].bytes.len() { return Err("out of bounds"); }
         Ok((index, offset..end))""")
     require(source, """let (index, range) = self.locate(ptr, n)?;
-        Ok(&mut self.storage[index].bytes[range])""")
+        Ok(&mut self.storage[index].bytes.tracked()?[range])""")
     require(source, """let sum = i64::from(ptr as i32)
         .checked_add(displacement).ok_or("offset overflow")?;
         i32::try_from(sum)""")
@@ -91,7 +91,16 @@ def runtime(source):
     require(source, "(ptr & 0xffff_ffff_0000_0000u64) | (offset as u64)")
     # Match every arm in order, including the checked partial-width path.
     # The symbolic two-word execution below uses the full-width arm.
-    require(source, """let bytes = self.access(ptr, width.div_ceil(8) as usize)?;
+    require(source, """let (index, range) = self.locate(ptr, width.div_ceil(8) as usize)?;
+        let bytes = match &self.storage[index].bytes {
+            Cells::Dense(b) => {
+                let n = range.len().min(8);
+                buf[..n].copy_from_slice(&b[range][..n]);
+                let word = u64::from_le_bytes(buf);
+                return Ok(word & mask(width));
+            }
+            Cells::Tracked(b) => &b[range],
+        };
         let get = |b: &Option<u8>| b.ok_or("uninitialized byte");
         match bytes {
             [a] if width == 8 => return Ok(get(a)? as u64),
@@ -108,7 +117,15 @@ def runtime(source):
             }
         }
         Ok(u64::from_le_bytes(buf) & mask(width))""")
-    require(source, """let bytes = self.access(ptr, width.div_ceil(8) as usize)?;
+    require(source, """let (index, range) = self.locate(ptr, width.div_ceil(8) as usize)?;
+        let bytes = match &mut self.storage[index].bytes {
+            Cells::Dense(b) => {
+                let n = range.len().min(8);
+                b[range][..n].copy_from_slice(&(value & mask(width)).to_le_bytes()[..n]);
+                return Ok(());
+            }
+            Cells::Tracked(b) => &mut b[range],
+        };
         match (width,bytes) {
             (8,[a]) => *a = Some(value as u8),
             (16,b) => b.copy_from_slice(&(value as u16).to_le_bytes().map(Some)),

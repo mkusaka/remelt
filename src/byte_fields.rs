@@ -1,4 +1,4 @@
-// First-class byte types are restricted to register casts and bit fields.
+// First-class byte types are restricted to register casts, bit fields and merges.
 // Keeping them distinct avoids accepting arithmetic directly on a byte type.
 impl Cursor<'_> {
     fn field_ty(&mut self) -> Parsed<Ty> {

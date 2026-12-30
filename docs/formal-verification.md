@@ -170,6 +170,16 @@ They assume the caller has selected the right operation and routed the
 operands. Eight mutations of the Rust source alter a guard, shift count
 or signed operand and must give counterexamples.
 
+[The entry checker](../proofs/product_entries.py) tests that routing
+assumption for 128 scalar and 1,360 vector entries in each mode. It checks
+every scalar width and each lane of every supported integer vector shape
+with distinct scalar parameters for each operand lane. It requires the
+emitted masks, fuel checks, register operands, operation, result lane and
+return to match the expected straight-line bodies. It also checks that
+the emitted helpers match the runtime. Five mutations in each mode alter
+the operation, width, operand lane, result lane or fuel threshold. These
+fixtures have defined inputs and do not cover poison propagation.
+
 ### Unsigned widening products
 
 [The widening checker](../proofs/wide.py) obtains 15 Rust entries from the

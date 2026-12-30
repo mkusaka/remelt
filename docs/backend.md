@@ -88,7 +88,11 @@ A virtual pointer packs a 32-bit allocation ID and a
 signed 32-bit byte offset. Removing an allocation never recycles its ID during
 the same run. Checked GEP arithmetic rejects offsets outside the representable
 range. Loads and stores also check the live allocation and byte range. Storage is
-little-endian with an initialization flag per byte. Loading any uninitialized byte
+little-endian with per-byte initialization state. A staged host buffer begins
+fully initialized, so the general machine uses a private byte vector. When an
+operation needs optional cells, the machine converts that allocation once,
+preserving each existing byte as initialized. A copied uninitialized cell then
+remains uninitialized at the destination. Loading any uninitialized byte
 traps. The optional [C ABI](c-abi.md) passes scalars, staged byte
 values and opaque host-side handles by value. No native pointer becomes
 a guest address. These checks do not establish general LLVM provenance.

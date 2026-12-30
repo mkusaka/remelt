@@ -28,6 +28,8 @@ fn class_tables(input: &str) -> Parsed<std::borrow::Cow<'_, str>> {
     let mut methods = BTreeSet::new();
     let mut linux = false;
     let mut inspect = false;
+    const PURE: &str = "declare void @__cxa_pure_virtual() unnamed_addr";
+    let mut pure_declaration = false;
     let mut cast_declaration = None;
     let mut casts = BTreeSet::new();
     let mut class_values = BTreeMap::new();
@@ -48,12 +50,23 @@ fn class_tables(input: &str) -> Parsed<std::borrow::Cow<'_, str>> {
         {
             methods.insert(name);
         }
+        if line == PURE {
+            if pure_declaration {
+                return Err(fail());
+            }
+            pure_declaration = true;
+            continue;
+        }
+        if line.contains("@__cxa_pure_virtual") && !line.starts_with("@_ZTV") {
+            return Err(fail());
+        }
         if line.contains("@__dynamic_cast") {
             if let Some(tail) = line.strip_prefix("declare ptr @__dynamic_cast(ptr, ptr, ptr, i64)")
             {
                 if !(tail.is_empty()
                     || tail
                         .strip_prefix(" local_unnamed_addr #")
+                        .or_else(|| tail.strip_prefix(" #"))
                         .is_some_and(|n| n.parse::<u32>().is_ok()))
                     || cast_declaration.replace(line).is_some()
                 {
@@ -71,7 +84,7 @@ fn class_tables(input: &str) -> Parsed<std::borrow::Cow<'_, str>> {
         if line.starts_with('%') && line.contains("@_ZTV") {
             inspect = true;
         }
-        if !inspect && dynamic_type_comparison(line, &mut class_values) {
+        if !inspect && observes_class_header(line, &mut class_values) {
             inspect = true;
         }
         if !line.starts_with("@_ZT") {
@@ -174,15 +187,27 @@ fn class_tables(input: &str) -> Parsed<std::borrow::Cow<'_, str>> {
         resolved.extend(path);
     }
     if cast_declaration.is_some() == casts.is_empty()
-        || casts
-            .iter()
-            .any(|(base, derived)| !class_downcast(&parents, base, derived))
+        || casts.iter().any(|&(source, target, hint)| match hint {
+            CastHint::Zero => !class_downcast(&parents, source, target),
+            CastHint::Unrelated => {
+                !parents.contains_key(source)
+                    || !parents.contains_key(target)
+                    || source == target
+                    || class_downcast(&parents, source, target)
+                    || class_downcast(&parents, target, source)
+            }
+        })
     {
         return Err(fail());
     }
+    let mut pure_slot = false;
     for (code, (_, slots)) in &tables {
         if !parents.contains_key(code)
             || !slots.split(", ").all(|entry| {
+                if entry == "ptr @__cxa_pure_virtual" {
+                    pure_slot = true;
+                    return true;
+                }
                 entry
                     .strip_prefix("ptr @")
                     .is_some_and(|f| valid_name(f) && methods.contains(f))
@@ -191,9 +216,16 @@ fn class_tables(input: &str) -> Parsed<std::borrow::Cow<'_, str>> {
             return Err(fail());
         }
     }
+    if pure_slot != pure_declaration {
+        return Err(fail());
+    }
     let mut out = String::with_capacity(input.len());
     for line in lines() {
-        if Some(line) == cast_declaration {
+        if line == PURE {
+            // Calling a pure method during construction has no defined
+            // result. Keep a distinct function identity and always trap.
+            out.push_str("define void @__cxa_pure_virtual() {\nunreachable\n}\n");
+        } else if Some(line) == cast_declaration {
             out.push('\n');
         } else if descriptors.contains(line) {
             if !inspect {
@@ -255,12 +287,23 @@ fn class_tables(input: &str) -> Parsed<std::borrow::Cow<'_, str>> {
                 continue;
             }
             let prefix = format!("store ptr {point}, ptr %");
-            let rest = line.strip_prefix(&prefix).ok_or_else(fail)?;
+            let rest = if let Some(rest) = line.strip_prefix(&prefix) {
+                rest
+            } else {
+                // At -O0 the same byte-16 address point is expressed as
+                // the third pointer within the table's single array.
+                let typed = format!(
+                    "store ptr getelementptr inbounds inrange(-16, {}) ({{ [{} x ptr] }}, ptr @_ZTV{code}, i32 0, i32 0, i32 2), ptr %",
+                    n * 8,
+                    n + 2
+                );
+                line.strip_prefix(&typed).ok_or_else(fail)?
+            };
             if rest.contains('@') {
                 return Err(fail());
             }
             if inspect {
-                writeln!(out, "{line}").unwrap();
+                writeln!(out, "{prefix}{rest}").unwrap();
             } else {
                 writeln!(out, "store ptr @_ZTV{code}, ptr %{rest}").unwrap();
             }
@@ -269,27 +312,38 @@ fn class_tables(input: &str) -> Parsed<std::borrow::Cow<'_, str>> {
         }
     }
     if cast_declaration.is_some() {
+        if !has_child {
+            // The helper tests the derived-class marker even in a
+            // forest of unrelated roots. No descriptor uses it here.
+            writeln!(
+                out,
+                "{CHILD} = private constant [0 x i8] zeroinitializer, align 8"
+            )
+            .unwrap();
+        }
         out.push_str(include_str!("class-cast.ll"));
     }
     Ok(Cow::Owned(out))
 }
 
-// A comparison of two dynamic types has no reference to a named
+// Dynamic type comparisons and void pointer casts do not name a
 // descriptor. Track Clang's pointer loads within each function. These
 // facts only select the table representation. Every instruction is still
 // parsed, validated and executed with its original pointer and fuel checks.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ClassPointer {
-    Vptr,
+enum ClassPointer<'a> {
+    Vptr(&'a str),
+    TopSlot(&'a str),
+    TopOffset(&'a str),
     InfoSlot,
     Info,
     NameSlot,
     Name,
 }
 
-fn dynamic_type_comparison<'a>(
+fn observes_class_header<'a>(
     line: &'a str,
-    values: &mut BTreeMap<&'a str, ClassPointer>,
+    values: &mut BTreeMap<&'a str, ClassPointer<'a>>,
 ) -> bool {
     use ClassPointer::*;
     if line.starts_with("define ") || line == "}" {
@@ -306,14 +360,30 @@ fn dynamic_type_comparison<'a>(
         let kind = match values.get(first(src)) {
             Some(InfoSlot) => Info,
             Some(NameSlot) => Name,
-            _ => Vptr,
+            _ => Vptr(first(src)),
         };
         values.insert(dst, kind);
+    } else if let Some(src) = rhs.strip_prefix("load i64, ptr ")
+        && let Some(TopSlot(object)) = values.get(first(src)).copied()
+    {
+        values.insert(dst, TopOffset(object));
+    } else if let Some(args) = rhs.strip_prefix("getelementptr inbounds i64, ptr ")
+        && let Some((base, offset)) = args.split_once(", i64 ")
+        && first(offset) == "-2"
+        && let Some(Vptr(object)) = values.get(base).copied()
+    {
+        values.insert(dst, TopSlot(object));
     } else if let Some(args) = rhs.strip_prefix("getelementptr inbounds i8, ptr ")
         && let Some((base, offset)) = args.split_once(", i64 ")
     {
-        match (values.get(base), first(offset)) {
-            (Some(Vptr), "-8") => {
+        if values.get(first(offset)) == Some(&TopOffset(base)) {
+            return true;
+        }
+        match (values.get(base).copied(), first(offset)) {
+            (Some(Vptr(object)), "-16") => {
+                values.insert(dst, TopSlot(object));
+            }
+            (Some(Vptr(_)), "-8") => {
                 values.insert(dst, InfoSlot);
             }
             (Some(Info), "8") => {
@@ -332,10 +402,15 @@ fn dynamic_type_comparison<'a>(
     false
 }
 
-// Only public nonvirtual downcasts with a statically checked zero
-// adjustment. Both descriptor operands must be constants. Do not infer
-// a cast from the function name or a nonnegative ABI hint alone.
-fn class_cast_call(line: &str) -> Option<(&str, &str)> {
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum CastHint {
+    Zero,
+    Unrelated,
+}
+
+// Both descriptor operands must be constants. Check the ABI hint
+// against the complete single-inheritance forest before lowering.
+fn class_cast_call(line: &str) -> Option<(&str, &str, CastHint)> {
     let (_, rhs) = line.strip_prefix('%')?.split_once(" = ")?;
     let rhs = rhs.strip_prefix("tail ").unwrap_or(rhs);
     let mut args = Cursor(rhs.strip_prefix("call ptr @__dynamic_cast(")?);
@@ -348,17 +423,22 @@ fn class_cast_call(line: &str) -> Option<(&str, &str)> {
         args.take("nonnull");
         args.name('@').ok()?.strip_prefix("_ZTI")
     };
-    let base = descriptor()?;
-    let derived = descriptor()?;
+    let source = descriptor()?;
+    let target = descriptor()?;
     args.expect(",").ok()?;
     args.expect("i64").ok()?;
-    args.expect("0").ok()?;
+    let hint = if args.take("-2") {
+        CastHint::Unrelated
+    } else {
+        args.expect("0").ok()?;
+        CastHint::Zero
+    };
     args.expect(")").ok()?;
     if !args.0.trim().is_empty() {
         args.name('#').ok()?.parse::<u32>().ok()?;
         args.end().ok()?;
     }
-    Some((base, derived))
+    Some((source, target, hint))
 }
 
 // The class graph is already validated as a forest before this check.

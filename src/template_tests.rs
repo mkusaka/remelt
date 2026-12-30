@@ -107,3 +107,72 @@ fn cached_load_rechecks_bytes_and_defers_readonly_store_errors() {
     );
     assert_eq!(m.load(ro, 16), Ok(value));
 }
+
+#[test]
+fn staged_cells_match_tracked_accesses() {
+    let mut packed = Machine::new(100_000);
+    let mut tracked = Machine::new(100_000);
+    let input: Vec<u8> = (0..32).map(|x| (x * 37) as u8).collect();
+    let p = packed.alloc_buffer(&input).unwrap();
+    let q = packed.alloc_buffer(&input).unwrap();
+    for base in [p, q] {
+        assert_eq!(tracked.alloc(32), Ok(base));
+        for (i, &byte) in input.iter().enumerate() {
+            tracked.store(base + i as u64, 8, byte.into()).unwrap();
+        }
+    }
+    for width in 1..=64 {
+        let value = 0xe318_b007_2abc_650d_u64.rotate_left(width);
+        for offset in [0, 1, 24, 25, 31, 32] {
+            let ptr = p + offset;
+            assert_eq!(
+                packed.store(ptr, width, value),
+                tracked.store(ptr, width, value)
+            );
+            assert_eq!(packed.load(ptr, width), tracked.load(ptr, width));
+        }
+    }
+    let ro = u64::from(GLOBAL_BASE) << 32;
+    for m in [&mut packed, &mut tracked] {
+        m.install_global(&input).unwrap();
+        m.fill(p + 4, 0x17a, 7).unwrap();
+        m.copy(q + 3, p + 1, 25, false).unwrap();
+        m.copy(p + 7, ro + 5, 11, false).unwrap();
+        m.copy(p, p + 1, 31, true).unwrap();
+        m.copy(q + 1, q, 31, true).unwrap();
+        assert_eq!(m.copy(q + 1, q, 31, false), Err("overlapping memcpy"));
+        assert_eq!(copy_prefix(m, p, p + 3, p + 30, 2, 8, true), Ok(26));
+        let (value, slot) = read_for_update::<4>(m, q + 7).unwrap();
+        write_update::<4>(m, q + 7, slot, value ^ 0x5555_5555).unwrap();
+        assert_eq!(
+            loop_load::<4>(m, q + 7, slot),
+            Ok((value ^ 0x5555_5555, slot))
+        );
+    }
+    for base in [p, q] {
+        assert!(packed.dense_buffer(base, 32).unwrap().is_some());
+        for i in 0..32 {
+            assert_eq!(packed.load(base + i, 8), tracked.load(base + i, 8));
+        }
+    }
+    // Include a hole in a tracked source. Copying into a previously dense
+    // range must import the hole without disturbing neighboring bytes.
+    for m in [&mut packed, &mut tracked] {
+        let temp = m.alloc(12).unwrap();
+        m.copy(temp + 1, q + 2, 10, false).unwrap();
+        m.copy(p + 5, temp, 12, false).unwrap();
+        assert_eq!(m.dense_buffer(p, 32), Ok(None));
+        assert_eq!(m.load(p + 5, 8), Err("uninitialized byte"));
+        assert_eq!(m.load(p + 16, 8), Err("uninitialized byte"));
+        m.copy(q, p + 5, 12, false).unwrap();
+        assert_eq!(m.load(q, 8), Err("uninitialized byte"));
+        m.fill(p + 5, 0x99, 1).unwrap();
+        m.copy(p + 16, ro, 1, false).unwrap();
+        m.copy(q, p + 5, 12, false).unwrap();
+        assert_eq!(m.load(q, 8), Ok(0x99));
+    }
+    assert_eq!(packed.fuel, tracked.fuel);
+    for base in [p, q] {
+        assert_eq!(packed.access(base, 32), tracked.access(base, 32));
+    }
+}

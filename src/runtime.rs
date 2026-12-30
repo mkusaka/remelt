@@ -23,7 +23,44 @@ pub(crate) struct Machine {
 struct Allocation {
     id: u32,
     exception_tag: u8,
-    bytes: Vec<Option<u8>>,
+    bytes: Cells,
+}
+
+// Only an initialized host import starts dense. Mutable access to optional
+// cells converts it once, preserving all bytes and the allocation identity.
+enum Cells {
+    Dense(Vec<u8>),
+    Tracked(Vec<Option<u8>>),
+}
+
+impl Cells {
+    fn len(&self) -> usize {
+        match self {
+            Self::Dense(b) => b.len(),
+            Self::Tracked(b) => b.len(),
+        }
+    }
+
+    fn tracked(&mut self) -> Trap<&mut Vec<Option<u8>>> {
+        if let Self::Dense(b) = self {
+            *self = Self::Tracked(b.iter().copied().map(Some).collect());
+        }
+        match self {
+            Self::Tracked(b) => Ok(b),
+            Self::Dense(_) => Err("invalid allocation"),
+        }
+    }
+
+    fn write(&mut self, range: std::ops::Range<usize>, input: &[u8]) {
+        match self {
+            Self::Dense(b) => b[range].copy_from_slice(input),
+            Self::Tracked(b) => {
+                for (slot, &byte) in b[range].iter_mut().zip(input) {
+                    *slot = Some(byte);
+                }
+            }
+        }
+    }
 }
 
 impl Machine {
@@ -92,7 +129,7 @@ impl Machine {
         &mut self,
         size: u64,
         heap: bool,
-        initialize: impl FnOnce(usize) -> Vec<Option<u8>>,
+        initialize: impl FnOnce(usize) -> Cells,
     ) -> Trap<u64> {
         let n = usize::try_from(size).map_err(|_| "allocation size")?;
         self.check_allocation(n)?;
@@ -117,19 +154,17 @@ impl Machine {
     }
 
     pub(crate) fn alloc(&mut self, size: u64) -> Trap<u64> {
-        self.allocate(size, false, |n| vec![None; n])
+        self.allocate(size, false, |n| Cells::Tracked(vec![None; n]))
     }
 
     // Construct the initialized cells once, after the normal size and ID
     // checks. The host slice is never exposed to guest execution.
     pub(crate) fn alloc_buffer(&mut self, input: &[u8]) -> Trap<u64> {
-        self.allocate(input.len() as u64, false, |_| {
-            input.iter().copied().map(Some).collect()
-        })
+        self.allocate(input.len() as u64, false, |_| Cells::Dense(input.to_vec()))
     }
 
     pub(crate) fn heap_alloc(&mut self, size: u64, zero: bool) -> Trap<u64> {
-        self.allocate(size, true, |n| vec![zero.then_some(0); n])
+        self.allocate(size, true, |n| Cells::Tracked(vec![zero.then_some(0); n]))
     }
 
     pub(crate) fn tag_exception(&mut self, ptr: u64, tag: u8, bytes: u8) -> Trap<()> {
@@ -239,12 +274,13 @@ impl Machine {
         self.charge(size)?;
         // All guest-visible checks precede invalidation of the old ID.
         let a = &mut self.storage[index];
+        let bytes = a.bytes.tracked()?;
         self.heap.remove(&a.id);
         self.next_id = id;
         a.id = id;
         a.exception_tag = 0;
-        a.bytes.resize(n, None);
-        a.bytes.shrink_to_fit();
+        bytes.resize(n, None);
+        bytes.shrink_to_fit();
         self.live = others + n;
         self.heap.insert(id, index);
         Ok(u64::from(id) << 32)
@@ -285,7 +321,15 @@ impl Machine {
 
     pub(crate) fn access(&mut self, ptr: u64, n: usize) -> Trap<&mut [Option<u8>]> {
         let (index, range) = self.locate(ptr, n)?;
-        Ok(&mut self.storage[index].bytes[range])
+        Ok(&mut self.storage[index].bytes.tracked()?[range])
+    }
+
+    pub(crate) fn dense_buffer(&self, ptr: u64, n: usize) -> Trap<Option<&[u8]>> {
+        let (index, range) = self.locate(ptr, n)?;
+        Ok(match &self.storage[index].bytes {
+            Cells::Dense(b) => Some(&b[range]),
+            Cells::Tracked(_) => None,
+        })
     }
 
     pub(crate) fn fill(&mut self, dest: u64, byte: u64, count: u64) -> Trap<()> {
@@ -294,7 +338,11 @@ impl Machine {
         }
         self.charge(count)?;
         let n = usize::try_from(count).map_err(|_| "out of bounds")?;
-        self.access(dest, n)?.fill(Some(byte as u8));
+        let (index, range) = self.locate(dest, n)?;
+        match &mut self.storage[index].bytes {
+            Cells::Dense(b) => b[range].fill(byte as u8),
+            Cells::Tracked(b) => b[range].fill(Some(byte as u8)),
+        }
         Ok(())
     }
 
@@ -307,9 +355,7 @@ impl Machine {
         let (d, dst) = self.locate(dest, n)?;
         if readonly_id((src >> 32) as u32) {
             let bytes = Self::global_slice(&self.globals, src, n)?;
-            for (slot, &byte) in self.storage[d].bytes[dst].iter_mut().zip(bytes) {
-                *slot = Some(byte);
-            }
+            self.storage[d].bytes.write(dst, bytes);
             return Ok(());
         }
         let (s, source) = self.locate(src, n)?;
@@ -318,7 +364,10 @@ impl Machine {
             if !is_move && dst.start != source.start && dst.start.abs_diff(source.start) < n {
                 return Err("overlapping memcpy");
             }
-            self.storage[d].bytes.copy_within(source, dst.start);
+            match &mut self.storage[d].bytes {
+                Cells::Dense(b) => b.copy_within(source, dst.start),
+                Cells::Tracked(b) => b.copy_within(source, dst.start),
+            }
         } else {
             let (to, from) = if d < s {
                 let (left, right) = self.storage.split_at_mut(s);
@@ -327,7 +376,10 @@ impl Machine {
                 let (left, right) = self.storage.split_at_mut(d);
                 (&mut right[0], &left[s])
             };
-            to.bytes[dst].copy_from_slice(&from.bytes[source]);
+            match &from.bytes {
+                Cells::Dense(b) => to.bytes.write(dst, &b[source]),
+                Cells::Tracked(b) => to.bytes.tracked()?[dst].copy_from_slice(&b[source]),
+            }
         }
         Ok(())
     }
@@ -384,7 +436,16 @@ impl Machine {
         // Resolve the complete range before testing any initialization bit.
         // Fixed-width arms expose the byte order to the optimizer without
         // alignment assumptions. Partial-width loads keep the final mask.
-        let bytes = self.access(ptr, width.div_ceil(8) as usize)?;
+        let (index, range) = self.locate(ptr, width.div_ceil(8) as usize)?;
+        let bytes = match &self.storage[index].bytes {
+            Cells::Dense(b) => {
+                let n = range.len().min(8);
+                buf[..n].copy_from_slice(&b[range][..n]);
+                let word = u64::from_le_bytes(buf);
+                return Ok(word & mask(width));
+            }
+            Cells::Tracked(b) => &b[range],
+        };
         let get = |b: &Option<u8>| b.ok_or("uninitialized byte");
         match bytes {
             [a] if width == 8 => return Ok(get(a)? as u64),
@@ -414,7 +475,15 @@ impl Machine {
     }
 
     pub(crate) fn store(&mut self, ptr: u64, width: u32, value: u64) -> Trap<()> {
-        let bytes = self.access(ptr, width.div_ceil(8) as usize)?;
+        let (index, range) = self.locate(ptr, width.div_ceil(8) as usize)?;
+        let bytes = match &mut self.storage[index].bytes {
+            Cells::Dense(b) => {
+                let n = range.len().min(8);
+                b[range][..n].copy_from_slice(&(value & mask(width)).to_le_bytes()[..n]);
+                return Ok(());
+            }
+            Cells::Tracked(b) => &mut b[range],
+        };
         match (width, bytes) {
             (8, [a]) => *a = Some(value as u8),
             (16, b) => b.copy_from_slice(&(value as u16).to_le_bytes().map(Some)),
@@ -586,7 +655,7 @@ impl Machine {
         self.storage.push(Allocation {
             id,
             exception_tag: 0,
-            bytes: data.iter().copied().map(Some).collect(),
+            bytes: Cells::Tracked(data.iter().copied().map(Some).collect()),
         });
         self.live += data.len();
         Ok(())

@@ -1969,10 +1969,10 @@ impl Decoder<'_, '_> {
                 if c.0.trim_start().starts_with('<') {
                     return self.vector_select(c, dst, Some(cond));
                 }
-                let t = c.ty()?;
+                let t = c.field_ty()?;
                 let x = self.merge_operand(&mut c, t)?;
                 c.expect(",")?;
-                let other = c.ty()?;
+                let other = c.field_ty()?;
                 let y = self.merge_operand(&mut c, other)?;
                 if t != other {
                     return Err("select types differ".into());
@@ -1980,7 +1980,7 @@ impl Decoder<'_, '_> {
                 Inst::Select(self.define(dst, t)?, cond, x, y)
             }
             "phi" => {
-                let t = c.ty()?;
+                let t = c.field_ty()?;
                 let mut pairs = Vec::new();
                 loop {
                     c.expect("[")?;

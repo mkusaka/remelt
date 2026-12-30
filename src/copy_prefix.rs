@@ -48,7 +48,8 @@ fn copy_prefix(
         from.len()
     };
     if loads
-        && m.storage[s].bytes[from.start..from.start + initial]
+        && let Cells::Tracked(b) = &m.storage[s].bytes
+        && b[from.start..from.start + initial]
             .iter()
             .any(Option::is_none)
     {
