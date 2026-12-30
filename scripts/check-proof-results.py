@@ -25,13 +25,24 @@ def compare(tool, log, suites):
     elif tool == "kani":
         expected = Counter(p["name"] for s in suites if s["tool"].startswith("Kani")
                            for p in s["properties"] for _ in range(p.get("runs", 1)))
-        actual = Counter(re.findall(r"Checking harness (?:\w+::)*(\w+)\.\.\.", log))
+        harness = re.compile(r"Checking harness (?:\w+::)*(\w+)\.\.\.")
+        summary = re.compile(r"Complete - (\d+) successfully verified harnesses, 0 failures, (\d+) total\.")
+        lines = log.splitlines()
+        actual = Counter(m[1] for line in lines if (m := harness.fullmatch(line)))
         if not expected or actual != expected:
             raise ValueError(f"Missing {expected - actual}, unexpected {actual - expected}")
-        totals = re.findall(r"Complete - (\d+) successfully verified harnesses, 0 failures, (\d+) total\.", log)
-        if (log.count("Complete - ") != len(totals) or
-                any(n != t or int(t) == 0 for n, t in totals) or
-                sum(int(t) for _, t in totals) != sum(expected.values())):
+        # Separate invocations append to the same log. Do not let a summary
+        # cover harnesses belonging to a different invocation.
+        pending = 0
+        for line in lines:
+            if harness.fullmatch(line):
+                pending += 1
+            elif "Complete - " in line:
+                result = summary.fullmatch(line)
+                if not result or not pending or result[1] != result[2] or int(result[1]) != pending:
+                    raise ValueError("Kani summaries do not match the preceding harnesses")
+                pending = 0
+        if pending:
             raise ValueError("Kani summaries do not confirm every harness")
         print(f"Verified {len(expected)} harnesses across {sum(expected.values())} executions")
     else:

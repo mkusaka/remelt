@@ -51,6 +51,20 @@ class ProofResults(unittest.TestCase):
             with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, "Kani summaries"):
                 compare("kani", PLAIN + REPEAT + TWO + REPEAT + ONE + extra, SUITES)
 
+    def test_kani_accounts_for_each_invocation_before_resetting(self):
+        # Every case has the right aggregate counts and one summary per batch.
+        for log in [PLAIN + ONE + TWO + REPEAT + REPEAT,
+                    PLAIN + TWO + REPEAT + REPEAT + ONE,
+                    PLAIN + REPEAT + ONE + REPEAT + TWO,
+                    PLAIN + REPEAT + TWO + REPEAT + ONE.rstrip() + " incomplete\n"]:
+            with self.subTest(log=log), self.assertRaisesRegex(ValueError, "Kani summaries"):
+                compare("kani", log, SUITES)
+
+    def test_kani_accepts_progress_between_checks(self):
+        with redirect_stdout(StringIO()):
+            compare("kani", REPEAT + ONE + "Running verifier\n" + PLAIN +
+                    "VERIFICATION:- SUCCESSFUL\n" + REPEAT + TWO.rstrip(), SUITES)
+
     def test_kani_accepts_multiple_runs_and_summaries(self):
         with redirect_stdout(StringIO()) as output:
             compare("kani", PLAIN + REPEAT + TWO + REPEAT + ONE, SUITES)
