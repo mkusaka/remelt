@@ -38,6 +38,29 @@ For multiple translation units, supply `--link` before generating one
 package. Use one package per final executable, since packages share
 a header guard, runtime and exported name convention.
 
+## Linking a shared library
+
+To produce both the static archive and a Linux shared library, use
+`--shared` on the **first** build of a fresh package. With the same
+consumer and translation as above, run
+
+```sh
+python3 generated/build.py --shared
+clang -std=c11 -fuse-ld=mold -Igenerated consumer.c -Lgenerated -lremelt \
+    -Wl,-rpath,'$ORIGIN/generated' -o consumer
+./consumer
+```
+
+Store the matching `libremelt.so` beside the generated headers in a trusted
+deployment directory. The SONAME is fixed. Do not mix builds, load more
+than one package in a process or unload the library during use. Select
+Clang with `CLANG` if needed. The build pairs each public C declaration
+with a verified Rust bridge symbol and compiles C forwarders. A linker
+version script hides all other definitions. The build compares the ELF
+dynamic exports against the selected symbols before publishing either
+library. Combine `--shared` with `--native` and/or `--sessions` to expose
+the same optional APIs from both libraries.
+
 ## Compare one call inside Docker
 
 With the [Linux container launcher](../SECURITY.md#compilation-and-differential-execution-in-a-container)

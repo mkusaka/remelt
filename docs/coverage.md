@@ -4,7 +4,7 @@ This inventory follows the [LLVM 19.1.7 instruction definitions](https://github.
 IDs 58 and 59 are internal pass placeholders, leaving 65 assembly opcodes.
 The table uses assembly spellings. `subset` means at least one covered form
 has an executable example. `reject` means the frontend rejects the opcode
-itself. The totals (60 and 5) measure syntax categories, not program coverage
+itself. The totals (65 and 0) measure syntax categories, not program coverage
 or proof of semantic equivalence.
 
 Run `cargo test --locked --test contract` with the selected frontend. The test
@@ -12,8 +12,8 @@ reads the table below, checks unique IDs and mnemonics, and exercises each row.
 A change in status requires an accompanying fixture. Accepted cases check
 interpretation before and after optimization and source emission. Compilation
 and native differential testing are separate checks in `tests/clang.rs`.
-Rejected cases probe instruction dispatch, including fragments that require
-additional context to be valid standalone LLVM programs.
+Negative tests retain the rejection diagnostics for Windows funclet
+fragments without a valid scope or personality.
 
 | ID | Opcode | Status | Family |
 | ---: | --- | --- | --- |
@@ -24,9 +24,9 @@ additional context to be valid standalone LLVM programs.
 | 5 | `invoke` | subset | term |
 | 6 | `resume` | subset | term |
 | 7 | `unreachable` | subset | term |
-| 8 | `cleanupret` | reject | term |
-| 9 | `catchret` | reject | term |
-| 10 | `catchswitch` | reject | term |
+| 8 | `cleanupret` | subset | term |
+| 9 | `catchret` | subset | term |
+| 10 | `catchswitch` | subset | term |
 | 11 | `callbr` | subset | term |
 | 12 | `fneg` | subset | unary |
 | 13 | `add` | subset | binary |
@@ -67,8 +67,8 @@ additional context to be valid standalone LLVM programs.
 | 48 | `inttoptr` | subset | cast |
 | 49 | `bitcast` | subset | cast |
 | 50 | `addrspacecast` | subset | cast |
-| 51 | `cleanuppad` | reject | funcletpad |
-| 52 | `catchpad` | reject | funcletpad |
+| 51 | `cleanuppad` | subset | funcletpad |
+| 52 | `catchpad` | subset | funcletpad |
 | 53 | `icmp` | subset | other |
 | 54 | `fcmp` | subset | other |
 | 55 | `phi` | subset | other |
@@ -148,12 +148,12 @@ python3 -B scripts/opcode_fixtures.py
 ```
 
 The script uses the literal match arms in [contract.rs](../tests/contract.rs).
-It checks both fixture sets against the inventory, assembles the 60 positive
-examples and builds a native Clang -O2 executable. It also emits two Rust
-programs with default and `--opt` translation, then builds both with rustc.
-Each of the three executables must print one matching name and expected
-return value per positive row, in order. Negative fragments stay in the
-Rust rejection tests. Run the contract test separately for their diagnostics.
+It assembles 60 Linux rows and five Windows rows in separate modules.
+The Linux probes run natively under Clang -O2. The Windows probes
+cross-compile to a COFF object, with native execution in the Windows
+portability job. Both modules are translated with default and `--opt`
+settings, compiled with rustc and executed. Each output must contain
+the expected name and value per row in order.
 
 The reader accepts only the current literal tuple and string syntax.
 A change in syntax, a missing or duplicate fixture, a new or reclassified
@@ -208,4 +208,6 @@ The [Itanium integer exception path](exceptions.md) additionally executes
 37, runs a cleanup that stores 5, then catches the exception and returns
 42. The same IR is linked against the native C++ runtime and compared
 with the interpreter and both Rust emission modes. The five Windows
-funclet opcodes are still rejected.
+funclet opcodes have a [separate probe](../tests/funclets.ll) with the
+same observable behavior and an MSVC-specific exception descriptor.
+See [exception handling](exceptions.md) for the supported forms.

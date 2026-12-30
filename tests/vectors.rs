@@ -61,7 +61,7 @@ fn reject_unvalidated_vector_operations() {
         "%v = call <2 x i16> @llvm.smin.v2i8(<2 x i16> zeroinitializer, <2 x i16> zeroinitializer)",
         "%v = load <vscale x 4 x i16>, ptr %p",
         "%v = load <0 x i8>, ptr %p",
-        "%v = load <8 x i1>, ptr %p",
+        "%v = load <7 x i1>, ptr %p",
         "%v = load <4 x float>, ptr %p",
         "%v = insertelement <2 x i8> poison, i8 1, i32 2",
         "%v = extractelement <2 x i8> poison, i64 0",
@@ -168,6 +168,44 @@ define i16 @f(i8 %x, i1 %swap) {
         ir.replace("2 x i1> %m", "3 x i1> %m"),
         ir.replace("2 x i1> %m", "2 x i8> %m"),
         ir.replace("  %p =", "  store <2 x i1> %m, ptr null\n  %p ="),
+    ] {
+        assert!(parser::parse(&bad).is_err());
+    }
+}
+
+#[test]
+fn packed_memory_and_lane_bitcasts() {
+    let source = r#"
+define i16 @swap(ptr %p, i16 %x) {
+  %mask = load <16 x i1>, ptr %p, align 1
+  %old = bitcast <16 x i1> %mask to i16
+  %bytes = bitcast i16 %x to <2 x i8>
+  %rev = shufflevector <2 x i8> %bytes, <2 x i8> poison, <2 x i32> <i32 1, i32 0>
+  %new = bitcast <2 x i8> %rev to <16 x i1>
+  store <16 x i1> %new, ptr %p, align 1
+  ret i16 %old
+}
+"#;
+    let mut module = parser::parse(source).unwrap();
+    for _ in 0..2 {
+        for i in 0..256u16 {
+            let x = i * 251;
+            let mut buf = (!x).to_le_bytes();
+            assert_eq!(
+                interpreter::run_with_buffer(&module, "swap", &mut buf, &[x.into()], 500),
+                Ok(u64::from(!x))
+            );
+            assert_eq!(buf, x.to_be_bytes());
+        }
+        let mut short = [42];
+        assert!(interpreter::run_with_buffer(&module, "swap", &mut short, &[1], 500).is_err());
+        assert_eq!(short, [42]);
+        opt::fold(&mut module);
+    }
+    for bad in [
+        source.replace("to i16", "to i32"),
+        source.replace("to <2 x i8>", "to <3 x i8>"),
+        source.replace("bitcast i16 %x", "bitcast ptr %p"),
     ] {
         assert!(parser::parse(&bad).is_err());
     }

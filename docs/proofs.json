@@ -267,6 +267,11 @@
           "name": "floating_sign_payload_and_fuel",
           "scope": "Generated f32 and f64 fabs and copysign in both emission modes. For arbitrary input words and fuel, check raw payloads, signed zeros, NaNs, and the two- and four-instruction fuel thresholds.",
           "unwind": 16
+        },
+        {
+          "name": "guest_exception_transfer",
+          "unwind": 24,
+          "scope": "Extracted dispatcher of a local throw with cleanup, resume and caller catch. Any payload, branch, entry and fuel. One projected caller, no stack objects and one heap word."
         }
       ]
     },
@@ -739,7 +744,7 @@
       "kind": "model",
       "source": "proofs/calls.rs",
       "contract": "docs/proof-calls.md",
-      "verified_obligations": 16,
+      "verified_obligations": 20,
       "functions": [
         "packing",
         "disjoint",
@@ -749,7 +754,11 @@
         "restore",
         "callback_witness",
         "charge_order",
-        "recursive_boundary"
+        "recursive_boundary",
+        "start_search",
+        "unwind_step",
+        "unique_handler",
+        "catch_transfer"
       ]
     },
     {
@@ -914,7 +923,7 @@
     "src/libc.rs": "60a2eeb3c7a0bc7f5015c16fbe974b9962dc58c391c162582a7ced3236ce4a39",
     "src/main.rs": "69ed7c89379349b9ea81506be05a3d39340b74e373683547af349fe4ea170884",
     "src/opt.rs": "59f872abf5b46b17a8ed1498785295aeb8db18d1bee23f35193b4c1537961368",
-    "src/parser.rs": "6454ecb0a8b9288a78e1e726aa033ceb24f26c112efb82f5ff47e2f3ca2b344c",
+    "src/parser.rs": "ea6af1c261fb3f8cfdc27e8b7d50d81e1ee076dec23744281e0e2a1d594cdfdc",
     "src/poison.rs": "fe30a56b77afd5d23a7962a01741b0740e0ed3842a795e1f5ded61d669ef1424",
     "src/proofs.rs": "6d2b009a736cf2f6fad45798cb750cbc2cac8f3c9dcac1ef50b1032c4b4c5814",
     "src/properties.rs": "84d49dd491f5ee16306b4f1f6ffc0d4c0e0a4d520c44df44a2723b8b9604ebca",
@@ -922,13 +931,13 @@
     "src/runtime.rs": "74dc7388a2520e955bda763974faaf71aedee5fb3d60dd4208b0468c050beff6",
     "src/session.rs": "4993388763397caeef1d7b8c05783d09afd1cc52d6143d9ea1fd67750901455d",
     "src/variadic.rs": "b161823f571a3258b25da25886876a17a4a4518df52ded9586b1ba145638bc85",
-    "src/vector.rs": "f33d510bb3911906b55f8bcc00d6313109124441e254729ba5e5bce057ea8d1b",
+    "src/vector.rs": "49f0a612f72c2ab4a3a634f89cb95e8c8e9d3f5e0eaf97127d54f4afcd20fab5",
     "src/libc.ll": "d732b21500ee0c4a5a737b7aaa076c3651c9077a94ee89176483f95deabfc48d",
-    "src/driver/build_abi.py": "260b27ef1bddca4d34a68fb0eea5426080dc2dbc4574bd276239f3d2570a205f",
+    "src/driver/build_abi.py": "7939eddb530da94000b68351732f2331bdc60f6cec9546786da4df07f3031af3",
     "proofs/atomic.rs": "169c00cfb4161470b940c8e6abd4d4fdf8c182cde363523a9de2e7f41d7225ab",
     "proofs/borrowed.rs": "652ebf5f154789d398d86c56ddd8fd61d7cc34e820b0e3531622c8ca13509218",
     "proofs/byte_scan.rs": "188869fc95661dd5bd1fc05759009406b66a2b23cdebcaec22b7fafe215ddafd",
-    "proofs/calls.rs": "28e76be426fbaf55cba867806f48dce37817c0c722cb25b7ef991f25cc4000a4",
+    "proofs/calls.rs": "b284491fc8d995396c1a363ebcc989dc7cc5da1ad219fcc5907a085811bcc728",
     "proofs/count_words.rs": "aa695ddd8df6ec16288c9da54f2c3c501e0f0bb9b7586bf828445b760fa87712",
     "proofs/counted.rs": "27b99440dbf88a294f58981d1bff9ed9f5d67324243dbd486ffbdbe02c504461",
     "proofs/division.rs": "b9e3da1f149281bcab31898bc2df3aee33068511dbf20a02edbff3486ecb53ee",
@@ -975,7 +984,7 @@
     "scripts/prove-c-pair.sh": "8bb824f5a96f3c0746da8ccaa536fb3028276b83d9af7a4fb050afbbb6be955c",
     "scripts/prove-commit.sh": "cde496dd28bfcab7d081d6fc91789e7d973f331776d3de5a059247617aff4b32",
     "scripts/prove-fields.sh": "70e4b053d714c9370d6ec463518b43ec9b27b06260bbae6a7085a9b200a48c3d",
-    "scripts/prove-generated.sh": "8500b2631e247e9792f8d78968faf75f3810f092858b626adaf337baa4b7c927",
+    "scripts/prove-generated.sh": "f79f8e89c25de7f2320393f2bad2ea15d14f81dc28fe22a12f75c05ec3b6710a",
     "scripts/prove-instance.sh": "2b8ddcdc68b5460ad6cfcef8223f33f33704345b9b3db73d6a4fd7b3fd02c1c0",
     "scripts/prove-interpreter.sh": "608bb527f291e670d1bd302fb2a3b65a2e2fa8d9f14039dbf3f3898fad5e091c",
     "scripts/prove-intrinsics.sh": "1e0ffc8fa794f2f11b0f6854bec4a311e36475594594eb26c91a1066450327c9",
@@ -994,9 +1003,11 @@
     "src/driver/abi_span_pure.rs": "66c02cae0ba5a17e60b8f6b9b71ba403a591c994779e56fb3ad4b379a1844cf4",
     "src/driver/abi_span_machine.rs": "969a0e5537ef3c9b1018910e3f0a946b9df401dbdc0469cd3aba644f633b7814",
     "src/driver/abi_host.rs": "f327d435879dda8efad559a543a8fd1d78b632316de844b449e4da5a7d78b3d2",
-    "src/exceptions.rs": "6b2252b9b58b36486039b5822ca5af322d9fc2e5f434c6c6e8cee92fbd127ddf",
+    "src/exceptions.rs": "fceda8e3cf03fa1042d7e96a48ad3b69dcf15ec67436a134c71d33aa5395c52c",
     "proofs/stack.py": "1271a8064baca2f1d77f35487bdc291d8852593e39ce3330631ee557848a39f9",
-    "src/driver/bindings.py": "ce5eb498593831b811bd398c613103c88c44d1adaaf26cd59441f56079177587"
+    "src/driver/bindings.py": "59eba2ca2f2c7ba2100a6ddc253441a8d47bdc0d2950cee5378085691681b1fa",
+    "src/funclets.rs": "fc33fefab4693abdaebdb407e31c66c50fda038198ce28a8ee606d88c75a6b9b",
+    "src/msvc-int.ll": "18adbfd977ca5b354f33869283992a662f646d7393716f5193ac0e0e48fc3138"
   },
   "not_proven": [
     "Universal correctness of arbitrary LLVM input, parsing, code generation or lowering.",

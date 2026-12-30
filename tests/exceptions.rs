@@ -86,6 +86,24 @@ fn invalid_handlers_are_rejected() {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn unchanged_cpp_unwinds_through_a_cleanup() {
+    compare_cpp("itanium")
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn clang_msvc_funclets_match_native_cpp() {
+    compare_cpp("msvc")
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn clang_cl_repeated_and_shared_handlers() {
+    compare_cpp("cl")
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn compare_cpp(driver: &str) {
+    let msvc = driver != "itanium";
     use std::{env, fs, path::PathBuf, process::Command};
     struct Temp(PathBuf);
     impl Drop for Temp {
@@ -93,7 +111,7 @@ fn unchanged_cpp_unwinds_through_a_cleanup() {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
-    let path = env::temp_dir().join(format!("remelt-throws-{}", std::process::id()));
+    let path = env::temp_dir().join(format!("remelt-throws-{driver}-{}", std::process::id()));
     fs::create_dir(&path).unwrap();
     let dir = Temp(path);
     let run = |name: &str, args: &[&str]| {
@@ -139,6 +157,23 @@ extern "C" int any(int x) {
     int a = 5;
     try { return middle(x, &a); } catch (...) { return a + 10; }
 }
+extern "C" __attribute__((noinline)) int checked(int x) {
+    if ((x & 3) == 1) throw x * 2;
+    if ((x & 3) == 2) throw -x;
+    return x + 3;
+}
+extern "C" int sum(int start) {
+    int n = 0;
+    for (int i=0; i<8+(start&3); ++i) {
+        try { n += checked(start + i); }
+        catch (int v) { n -= v; }
+    }
+    return n;
+}
+extern "C" int once(int a) {
+    try { return checked(a) + checked(a + 3); }
+    catch (...) { return 20; }
+}
 "#,
     )
     .unwrap();
@@ -149,24 +184,64 @@ extern "C" int any(int x) {
 extern "C" int entry(int);
 extern "C" int local(int);
 extern "C" int any(int);
+extern "C" int sum(int);
+extern "C" int once(int);
 int main() {
-    for (int x=-128;x<128;x++) printf("%d %d %d\n",entry(x),any(x),local(x));
+    for (int x=-128;x<128;x++) printf("%d %d %d %d %d\n",entry(x),any(x),local(x),sum(x),once(x));
 }
 "#,
     )
     .unwrap();
-    for level in ["-O0", "-O1", "-O2", "-O3", "-Os", "-Oz"] {
+    let levels: &[&str] = match driver {
+        "cl" => &["/O1", "/O2", "/Ox"],
+        "msvc" => &["-O1", "-O2", "-O3", "-Os", "-Oz"],
+        _ => &["-O0", "-O1", "-O2", "-O3", "-Os", "-Oz"],
+    };
+    for &level in levels {
+        let mut compile = vec![level, "-S", "-emit-llvm", "throw.cc", "-o", "throw.ll"];
+        let input = if msvc {
+            compile.push("--target=x86_64-pc-windows-msvc");
+            "throw.cc"
+        } else {
+            "throw.ll"
+        };
+        if driver == "cl" {
+            // /EHs permits extern C functions to propagate exceptions.
+            run(
+                "clang",
+                &[
+                    "--driver-mode=cl",
+                    "/EHs",
+                    level,
+                    "/clang:-S",
+                    "/clang:-emit-llvm",
+                    "/clang:-o",
+                    "/clang:throw.ll",
+                    "throw.cc",
+                ],
+            );
+        } else {
+            run("clang++", &compile);
+        }
         run(
             "clang++",
-            &[level, "-S", "-emit-llvm", "throw.cc", "-o", "throw.ll"],
-        );
-        run(
-            "clang++",
-            &["throw.ll", "driver.cc", "-fuse-ld=mold", "-o", "native"],
+            &[input, "driver.cc", "-fuse-ld=mold", "-o", "native"],
         );
         let native = run("./native", &[]);
         let ir = fs::read_to_string(dir.0.join("throw.ll")).unwrap();
-        assert!(ir.contains("landingpad") && ir.contains("resume "));
+        if msvc {
+            for op in [
+                "catchpad",
+                "catchret",
+                "catchswitch",
+                "cleanuppad",
+                "cleanupret",
+            ] {
+                assert!(ir.contains(op), "missing {op} at {level}");
+            }
+        } else {
+            assert!(ir.contains("landingpad") && ir.contains("resume "));
+        }
         let mut module = parser::parse(&ir).unwrap_or_else(|e| panic!("{level}: {e}"));
         for optimized in [false, true] {
             if optimized {
@@ -181,10 +256,12 @@ int main() {
                 use std::fmt::Write;
                 writeln!(
                     expected,
-                    "{} {} {}",
+                    "{} {} {} {} {}",
                     call("entry"),
                     call("any"),
-                    call("local")
+                    call("local"),
+                    call("sum"),
+                    call("once")
                 )
                 .unwrap();
             }
@@ -196,7 +273,7 @@ fn main() {
     let mut persistent=Instance::new();
     for x in -128i32..128 {
         let mut call=|name|persistent.run(name,&[x as u64],2000).unwrap() as i32;
-        println!("{} {} {}",call("entry"),call("any"),call("local"));
+        println!("{} {} {} {} {}",call("entry"),call("any"),call("local"),call("sum"),call("once"));
     }
     assert_eq!(run("leaf",&[u64::MAX],2000),Err("uncaught exception".into()));
     assert_eq!(run("entry",&[u64::MAX],1),Err("out of fuel".into()));

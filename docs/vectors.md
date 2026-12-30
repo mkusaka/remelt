@@ -17,9 +17,10 @@ to the Rust compiler.
 | Reductions | `llvm.vector.reduce` with add, mul, and, or, xor, smin, smax, umin or umax |
 | Comparison and selection | Integer icmp predicates produce i1 lanes. Select takes a scalar i1 or a matching i1 vector and two matching concrete vectors. |
 | Binary | Integer add, sub, mul, and, or, xor under the defined-execution contract |
+| Repartition | bitcast between fixed integer vectors of equal total width or to and from an equal-width scalar integer up to 64 bits |
 | Casts | Lane-wise zext, sext and trunc with equal lane counts and compatible widths |
 | Intrinsics | Funnel shifts, unsigned saturating add/sub and signed or unsigned min/max with matching operand shapes |
-| Memory | Plain load and store using consecutive little-endian lanes of at least eight bits |
+| Memory | Plain load and store using consecutive little-endian lanes of at least eight bits, or 8 or 16 packed i1 lanes |
 
 An all-poison input or a typed list with individual poison elements may
 seed an insertion or serve as an unused shuffle operand. Only insertion and permutation can preserve a missing lane.
@@ -132,3 +133,22 @@ checked the returned destination offset and every byte of the 320-byte
 region against native musl. The disjoint ranges respect memcpy's contract.
 The [lane tests](../tests/vector_funnel.rs) exercise both directions,
 including dynamic counts, against Clang and a wide integer oracle.
+
+
+## Bit layout
+
+The least significant bit of lane zero comes first. Repartitioning splits
+words with logical shifts and truncations or joins zero-extended words
+using shifts and disjoint OR. Whole vectors need no host integer of their
+aggregate width. Packed memory uses one little-endian byte or word and
+rejects partial bytes. These operations require concrete lanes.
+
+The [symbolic lane test](../tests/repack.rs) parses 1392 source, target
+and result lane combinations including one-lane vectors. It tracks each
+bit through the lowered instructions as a distinct variable or constant
+zero, rejects overlapping OR inputs and checks the original position of
+every result bit. This covers the scalar lowering for these straight-line
+fixtures under ordinary bit-vector semantics. It assumes the scalar
+instructions are implemented correctly and excludes poison and memory.
+[Execution tests](../tests/vectors.rs) exercise packed memory, lane order
+and short buffers separately.

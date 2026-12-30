@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TABLE = ROOT / "docs/coverage.md"
 CONTRACT = ROOT / "tests/contract.rs"
 # LLVM 19.1.7 rows, normalized to LF. Review IDs, status and family before updating.
-ROW_SHA256 = "6dec39b62c4aff842cba9cf77ea09dd4a846993407b70e745752972ef537c7e6"
+ROW_SHA256 = "68bc01d3be2ad8261ddc568ad5ebd63ca37231ad09d8ea0cc5685d5722e9d987"
 
 
 def inventory(markdown):
@@ -30,7 +30,7 @@ def fixtures(source, rows):
     seen = set()
     string = r'"(?:[^"\\]|\\.)*"'
     names = r'("[a-z0-9_]+"(?:\s*\|\s*"[a-z0-9_]+")*)'
-    for function, status in [("accepted", "subset"), ("rejected", "reject")]:
+    for function, status in [("accepted", "subset")]:
         section = re.search(rf"^fn {function}\(.*?match op \{{(.*?)_ => panic!", source, re.M | re.S)
         if not section:
             raise ValueError(f"missing {function} fixture table")
@@ -73,6 +73,33 @@ def exercise(work, cases, remelt):
     def run(*args, capture=False):
         return subprocess.run(args, cwd=work, check=True, timeout=180, text=True,
                               stdout=subprocess.PIPE if capture else None).stdout
+
+    funclets = ("catchswitch", "catchpad", "catchret", "cleanuppad", "cleanupret")
+    windows = {name: cases[name] for name in funclets}
+    cases = {name: probe for name, probe in cases.items() if name not in funclets}
+    if len({windows[name] for name in funclets[:3]}) != 1 or windows["cleanupret"] != windows["cleanuppad"]:
+        raise ValueError("the shared funclet fixtures must match")
+    module = (ROOT / "tests/funclets.ll").read_text()
+    module = module.replace("; INSERT_RTTI", (ROOT / "src/msvc-int.ll").read_text())
+    module = module.replace("; INSERT_CATCH", windows["catchret"][0])
+    module = module.replace("; INSERT_CLEANUP", windows["cleanupret"][0])
+    (work / "windows.ll").write_text(module)
+    run(os.getenv("LLVM_AS", "llvm-as"), "windows.ll", "-o", "windows.bc")
+    # Cross-compile the original IR on Linux. The Windows portability job
+    # links and runs the native executable from this same fixture.
+    run(os.getenv("CLANG", "clang"), "--target=x86_64-pc-windows-msvc",
+        "-O2", "-c", "windows.bc", "-o", "windows.obj")
+    for mode, flags in [("win_default", []), ("win_optimized", ["--opt"])]:
+        source = work / f"{mode}.rs"
+        run(remelt, "emit", "windows.ll", *flags, "-o", source.name)
+        with source.open("a") as out:
+            out.write("\nfn main() {\n")
+            for name in windows:
+                out.write(f'println!("{name} {{}}", run("probe_{name}", &[], 500).unwrap());\n')
+            out.write("}\n")
+        run("rustc", "--edition=2024", "-Dwarnings", "-C", "link-arg=-fuse-ld=mold",
+            source.name, "-o", mode)
+        compare(mode, run(f"./{mode}", capture=True), windows)
 
     ir = ['target datalayout = "e-p:64:64-i64:64"', 'target triple = "x86_64-pc-linux-gnu"',
            "define i8 @helper() {\nret i8 11\n}"]

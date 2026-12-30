@@ -51,8 +51,20 @@ fn unchanged_consumer_links_against_checked_wrappers() {
         "-fuse-ld=mold",
         "-O2",
     ];
+    run(
+        root,
+        &clang,
+        &[
+            "-std=c11",
+            "-O2",
+            "-c",
+            "bound_consumer.c",
+            "-o",
+            "client.o",
+        ],
+    );
     let mut native = flags.to_vec();
-    native.extend(["bound_consumer.c", "definitions.c", "-o", "native"]);
+    native.extend(["client.o", "definitions.c", "-o", "native"]);
     run(root, &clang, &native);
     let expected = run(root, "./native", &[]);
     for level in ["-O0", "-O2"] {
@@ -112,22 +124,58 @@ fn unchanged_consumer_links_against_checked_wrappers() {
         let header = fs::read(&generated).unwrap();
         reject("host_types.h", r#"{"square":{}}"#);
         assert_eq!(fs::read(generated).unwrap(), header);
-        run(root, "python3", &["package/build.py"]);
+        let shared = level == "-O2";
+        if shared {
+            run(root, "python3", &["package/build.py", "--shared"]);
+        } else {
+            run(root, "python3", &["package/build.py"]);
+        }
+        let object = [
+            "package/bindings.py",
+            "host_types.h",
+            "profile.json",
+            "--object",
+            "--clang",
+            &clang,
+        ];
+        run(root, "python3", &object);
+        let original = fs::read(root.join("package/remelt_bindings.o")).unwrap();
+        assert!(
+            !Command::new("python3")
+                .current_dir(root)
+                .args(object)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        assert_eq!(
+            fs::read(root.join("package/remelt_bindings.o")).unwrap(),
+            original
+        );
         let mut consumer = flags.to_vec();
         consumer.extend([
             "-I.",
             "-include",
             "package/remelt_bindings.h",
             "bound_consumer.c",
-            "package/libremelt.a",
-            "-pthread",
-            "-ldl",
-            "-lm",
-            "-o",
-            "bound",
         ]);
+        let libraries = if shared {
+            fs::remove_file(root.join("package/libremelt.a")).unwrap();
+            vec!["-Lpackage", "-lremelt", "-Wl,-rpath,$ORIGIN/package"]
+        } else {
+            vec!["package/libremelt.a"]
+        };
+        consumer.extend_from_slice(&libraries);
+        consumer.extend(["-pthread", "-ldl", "-lm", "-o", "bound"]);
         run(root, &clang, &consumer);
         assert_eq!(run(root, "./bound", &[]), expected);
+        let mut relink = flags.to_vec();
+        relink.extend(["client.o", "package/remelt_bindings.o"]);
+        relink.extend_from_slice(&libraries);
+        relink.extend(["-pthread", "-ldl", "-lm", "-o", "relinked"]);
+        run(root, &clang, &relink);
+        assert_eq!(run(root, "./relinked", &[]), expected);
         fs::remove_dir_all(root.join("package")).unwrap();
     }
 }

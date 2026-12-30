@@ -17,8 +17,8 @@ class OpcodeFixtures(unittest.TestCase):
 
     def test_current_inventory(self):
         cases = check.fixtures(self.source, self.rows)
-        self.assertEqual(len(cases), 60)
-        self.assertEqual(len(self.rows.keys() - cases.keys()), 5)
+        self.assertEqual(len(cases), 65)
+        self.assertEqual(len(self.rows.keys() - cases.keys()), 0)
         self.assertEqual(cases["load"], cases["getelementptr"])
         self.assertEqual(check.inventory(self.markdown.replace("\n", "\r\n")), self.rows)
 
@@ -35,8 +35,8 @@ class OpcodeFixtures(unittest.TestCase):
             ('"load" | ', '"store" | '),
             ('"load" | ', '"unknown" | '),
             ('"load" | ', '"catchret" | '),
-            ('"catchret" =>', '"cleanupret" =>'),
-            ('"catchret" =>', '"ret" =>'),
+            ('"catchret" |', '"cleanupret" =>'),
+            ('"catchret" |', '"ret" =>'),
             ('"ret" => (', '"ret" => build_fixture('),
             ('"ret i8 42", 42', '"ret i8 42", 256'),
             ('"ret i8 42", 42', '"br label %exit", 42'),
@@ -44,9 +44,8 @@ class OpcodeFixtures(unittest.TestCase):
             with self.subTest(change=new), self.assertRaises(ValueError):
                 check.fixtures(self.source.replace(old, new, 1), self.rows)
 
-    def test_missing_rejection_arm(self):
-        changed = "\n".join(line for line in self.source.splitlines()
-                            if not line.strip().startswith('"catchret" =>'))
+    def test_missing_funclet_arm(self):
+        changed = self.source.replace('"catchret" | ', "")
         with self.assertRaisesRegex(ValueError, "missing fixtures"):
             check.fixtures(changed, self.rows)
 

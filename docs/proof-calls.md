@@ -1,8 +1,8 @@
 # Indirect calls and continuations
 
-Run `verus proofs/calls.rs` from the repository root. Verus
-`0.2026.12.27.fb52791` reported **16 verified, 0 errors** for
-[the model](../proofs/calls.rs), including helper obligations.
+Run `verus proofs/calls.rs` from the repository root. The
+[proof inventory](proofs.json) records the Verus version and expected
+obligations for [the model](../proofs/calls.rs), including helpers.
 
 The premise-free `callback_witness` exercises a nonempty saved stack,
 a two-target list, a return into the second register and depth exhaustion.
@@ -175,3 +175,32 @@ The smaller extracted path exposed a separate bound issue. With unwind
 10 the solver rejected the loop in the error string comparison. At
 unwind 14 the comparison and fuel checks passed. Changing the depth
 guard to 62 in a temporary source copy failed both error and fuel checks.
+
+## Guest exception transfer
+
+The handler model uses a sequence ordered from oldest to newest and a
+cursor counting unexamined callers. The initial suffix is empty.
+At each unwind step a missing handler extends the scanned suffix by one.
+A present handler is the unique nearest target, and an exhausted search
+implies there was no handler. Transferring control to that block starts
+at instruction zero and clears the result destination. The saved registers,
+function, predecessor and stack mark are preserved. These are local
+invariants for arbitrary sequences. They do not prove the parser supplies
+the correct target, or that every saved entry is restored by the machine.
+
+The [generated proof](../scripts/prove-generated.sh) emits a conditional
+throw with a local cleanup, resume and caller catch. It checks both entry
+points with either branch, any input word and any fuel budget. Normal
+return costs two units directly and four through the caller. A throw
+costs ten directly, including the four-byte allocation, and eighteen
+through the caller. A completed catch returns the low 32 bits and frees
+the payload. Direct propagation retains the pending object. Exhaustion
+before either threshold must propagate as a fuel trap.
+
+The Kani projection keeps emitted dispatch arms and charge subtraction.
+It bounds storage to nine registers per frame, one suspended caller and
+one heap word. There are no globals, PHIs or stack allocations. It
+specializes identity casts and zero offsets. The same contract runs on
+the complete emitted runtime for 420 combinations of entry, branch,
+word and budget. This fixture does not establish arbitrary C++ exception
+matching, destructors or equivalence of the full interpreter and emitter.

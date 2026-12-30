@@ -1,4 +1,4 @@
-"""Build a Linux ELF static library with checked C exports."""
+"""Build a Linux ELF static and optional shared libraries with checked C exports."""
 from pathlib import Path
 import argparse
 import os
@@ -16,6 +16,28 @@ def symbols(archive):
     return [row.split()[-1] for row in output.splitlines() if " T " in row]
 
 
+def forwarders(exports, mapping):
+    # The Rust objects may have hidden ELF visibility. Refer to the original
+    # symbols by their checked names and expose C functions with public linkage.
+    declarations = {}
+    lines = []
+    for header in ("remelt.h", "remelt_host.h", "remelt_native.h", "remelt_sessions.h"):
+        lines.append(f'#include "{header}"')
+        for line in Path(header).read_text().splitlines():
+            match = re.fullmatch(r"((?:struct )?\w+) (remelt_\w+)\(([^()]*)\);", line)
+            if match:
+                declarations[match[2]] = (match[1], match[3])
+    for index, (key, name) in enumerate(exports.items()):
+        if name not in declarations:
+            sys.exit(f"No matching declaration for {name}")
+        result, params = declarations[name]
+        args = "" if params == "void" else ", ".join(a.split()[-1] for a in params.split(","))
+        prefix = "" if result == "void" else "return "
+        lines.append(f'extern {result} bridge{index}({params}) __asm__("{mapping[key]}");')
+        lines.append(f"{result} {name}({params}) {{ {prefix}bridge{index}({args}); }}")
+    return "\n".join(lines) + "\n"
+
+
 def main():
     if sys.platform != "linux":
         sys.exit("The C ABI archive builder requires Linux and GNU binutils")
@@ -24,8 +46,12 @@ def main():
                         help="also export direct scalar calls that abort on traps")
     parser.add_argument("--sessions", action="store_true",
                         help="also export stateful checked scalar calls")
+    parser.add_argument("--shared", action="store_true",
+                        help="also link libremelt.so with Clang and mold")
     args = parser.parse_args()
     os.chdir(Path(__file__).resolve().parent)
+    if os.path.lexists("libremelt.a") or (args.shared and os.path.lexists("libremelt.so")):
+        sys.exit("Output already exists, build in a fresh directory")
     exports = {}
     for row in Path("exports.txt").read_text().splitlines():
         match = re.fullmatch(r"([0-9]+|new|write|read|free|size|store|load) (remelt_(?:buffer_|region_)?call_[A-Za-z_0-9]+|remelt_buffer_(?:new|write|read|free|size|store|load))", row)
@@ -53,6 +79,7 @@ def main():
             "rustc", "--edition=2024", "--crate-name=remelt_c", "--crate-type=staticlib",
             "-Funsafe-code", "-O", "-Ccodegen-units=1", "-Clink-dead-code=yes",
             "-Csymbol-mangling-version=v0", "-Clink-arg=-fuse-ld=mold",
+            *(["-Crelocation-model=pic"] if args.shared else []),
             *(["--cfg", "remelt_native"] if args.native else []),
             *(["--cfg", "remelt_sessions"] if args.sessions else []),
             "lib.rs", "-o", archive,
@@ -72,6 +99,25 @@ def main():
         subprocess.run(["objcopy", f"--redefine-syms={names}", archive, result], check=True)
         if sorted(s for s in symbols(result) if s.startswith(("remelt_call_", "remelt_native_", "remelt_buffer_", "remelt_region_", "remelt_session_", "remelt_span_"))) != sorted(exports.values()):
             sys.exit("C symbol list does not match the generated header")
+        if args.shared:
+            shared = Path(work) / "result.so"
+            source = Path(work) / "bridge.c"
+            source.write_text(forwarders(exports, mapping))
+            script = Path(work) / "exports.map"
+            script.write_text("{ global: " + "; ".join(exports.values()) + "; local: *; };\n")
+            subprocess.run([
+                os.environ.get("CLANG", "clang"), "-fuse-ld=mold", "-shared",
+                "-Wl,-z,defs,-z,relro,-z,now,-soname,libremelt.so",
+                f"-Wl,--version-script={script}",
+                "-std=c11", "-fPIC", "-O2", "-Werror", "-I.", source, archive,
+                "-pthread", "-ldl", "-lm", "-lutil", "-lrt", "-o", shared,
+            ], check=True)
+            dynamic = subprocess.check_output([
+                "nm", "-D", "--defined-only", "--extern-only", shared,
+            ], text=True, env=dict(os.environ, LC_ALL="C"))
+            if sorted(line.split()[-1] for line in dynamic.splitlines()) != sorted(exports.values()):
+                sys.exit("ELF dynamic symbols do not match the generated header")
+            os.link(shared, "libremelt.so")
         os.link(result, "libremelt.a")
 
 

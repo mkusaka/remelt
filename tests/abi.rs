@@ -430,10 +430,24 @@ int main() {
             ],
         );
         let define = if level == "-O2" {
+            let shared = root.join("package/libremelt.so");
+            fs::write(&shared, b"keep").unwrap();
+            assert!(
+                !Command::new("python3")
+                    .current_dir(root)
+                    .args(["package/build.py", "--shared"])
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+            assert_eq!(fs::read(&shared).unwrap(), b"keep");
+            assert!(!root.join("package/libremelt.a").exists());
+            fs::remove_file(shared).unwrap();
             ok(
                 root,
                 "python3",
-                &["package/build.py", "--native", "--sessions"],
+                &["package/build.py", "--native", "--sessions", "--shared"],
             );
             "-DNATIVE"
         } else {
@@ -462,6 +476,35 @@ int main() {
             ],
         );
         ok(root, "./consumer", &[]);
+        if level == "-O2" {
+            fs::remove_file(root.join("package/libremelt.a")).unwrap();
+            ok(
+                root,
+                "clang",
+                &[
+                    "-std=c11",
+                    define,
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-fuse-ld=mold",
+                    "-Ipackage",
+                    "consumer.c",
+                    "math.c",
+                    "-Lpackage",
+                    "-lremelt",
+                    "-Wl,-rpath,$ORIGIN/package",
+                    "-pthread",
+                    "-ldl",
+                    "-lm",
+                    "-o",
+                    "dynamic",
+                ],
+            );
+            ok(root, "./dynamic", &[]);
+        } else {
+            assert!(!root.join("package/libremelt.so").exists());
+        }
         assert!(
             !Command::new(BIN)
                 .current_dir(root)

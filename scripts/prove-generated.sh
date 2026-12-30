@@ -365,3 +365,176 @@ for mode in default optimized; do
     fi
     echo "Normal-edge equivalence and negative control passed ($mode)"
 done
+
+# Exercise the guest throw, local cleanup and cross-frame catch on one path.
+cat > transfer.ll <<'IR'
+@_ZTIi = external constant ptr
+declare i32 @__gxx_personality_v0(...)
+declare void @__cxa_throw(ptr, ptr, ptr)
+declare ptr @__cxa_allocate_exception(i64)
+declare ptr @__cxa_begin_catch(ptr)
+declare void @__cxa_end_catch()
+define i64 @step(i1 %flag, i32 %value) personality ptr @__gxx_personality_v0 {
+entry:
+  br i1 %flag, label %fail, label %ok
+fail:
+  %obj = call ptr @__cxa_allocate_exception(i64 4)
+  store i32 %value, ptr %obj
+  invoke void @__cxa_throw(ptr %obj, ptr @_ZTIi, ptr null) to label %dead unwind label %clean
+dead:
+  unreachable
+clean:
+  %pad = landingpad { ptr, i32 } cleanup
+  resume { ptr, i32 } %pad
+ok:
+  ret i64 42
+}
+define i64 @outer(i1 %flag, i32 %value) personality ptr @__gxx_personality_v0 {
+entry:
+  %result = invoke i64 @step(i1 %flag, i32 %value) to label %normal unwind label %caught
+normal:
+  ret i64 %result
+caught:
+  %pad = landingpad { ptr, i32 } catch ptr null
+  %obj = extractvalue { ptr, i32 } %pad, 0
+  %ptr = call ptr @__cxa_begin_catch(ptr %obj)
+  %i = load i32, ptr %ptr
+  %v = zext i32 %i to i64
+  call void @__cxa_end_catch()
+  ret i64 %v
+}
+IR
+"$compiler" emit transfer.ll -o transfer.rs
+cat > contract.rs <<'RS'
+fn check_transfer(outer: bool, flag: bool, word: u64, budget: u64) {
+    let entry = if outer { "outer" } else { "step" };
+    let mut m = Machine::new(budget);
+    let result = execute(entry, &[u64::from(flag), word], &mut m);
+    let cost = match (outer, flag) {
+        (false, false) => 2,
+        (true, false) => 4,
+        (false, true) => 10,
+        (true, true) => 18,
+    };
+    if budget < cost {
+        assert_eq!(result, Err("out of fuel"));
+        return;
+    }
+    assert_eq!(m.fuel, budget - cost);
+    if flag && !outer {
+        assert_eq!(result, Err("uncaught exception"));
+        assert_eq!(m.exception, Some(1 << 32));
+        assert_eq!(m.live, 4);
+    } else {
+        assert_eq!(result, Ok(if flag { word & 0xffff_ffff } else { 42 }));
+        assert_eq!(m.exception, None);
+        assert_eq!(m.live, 0);
+    }
+}
+RS
+# Replay the contract on the complete generated runtime, including storage.
+cat transfer.rs contract.rs > replay.rs
+cat >> replay.rs <<'RS'
+fn main() {
+    for outer in [false, true] {
+        for flag in [false, true] {
+            for word in [0, 1, 1 << 31, 1 << 32, u64::MAX] {
+                for budget in (0..=19).chain([u64::MAX]) {
+                    check_transfer(outer, flag, word, budget);
+                }
+            }
+        }
+    }
+}
+RS
+rustc --edition=2024 -Funsafe-code -C link-arg=-fuse-ld=mold replay.rs -o replay
+./replay
+# The fixture needs one caller, no PHIs or stack objects, and one heap word.
+# Keep the generated dispatch arms and fuel subtraction intact.
+python3 - <<'PY'
+from pathlib import Path
+
+source = Path("transfer.rs").read_text()
+def section(start, end):
+    if source.count(start) != 1:
+        raise SystemExit(f"Review transfer projection at {start}")
+    body = source[source.index(start):]
+    return body[:body.index(end)]
+
+frame = section("struct Frame {", "#[inline]")
+dispatch = section("fn execute(", "\n        }\n    }\n}\n") + "\n        }\n    }\n}\n"
+for old, new in [
+    ("regs: Vec<u64>", "regs: [u64; 9]"),
+    ("regs: vec![0; count]", "regs: { assert!(count <= 9); [0; 9] }"),
+]:
+    if frame.count(old) != 1:
+        raise SystemExit(f"Review frame projection at {old}")
+    frame = frame.replace(old, new)
+for old, new in [
+    ("if m.first_entry() { install(m)?; }", ""),
+    ("Vec::<Frame>::new()", "Callers(None)"),
+    ("let mut phis = Vec::<(usize,u64)>::new();", ""),
+]:
+    if dispatch.count(old) != 1:
+        raise SystemExit(f"Review dispatcher projection at {old}")
+    dispatch = dispatch.replace(old, new)
+charge = section("pub(crate) fn charge(", "    fn check_allocation(")
+mask = section("pub(crate) fn mask(", "#[inline]")
+Path("unwind.rs").write_text("""
+#![forbid(unsafe_code)]
+type Trap<T> = Result<T, &'static str>;
+struct Callers(Option<Frame>);
+impl Callers {
+    fn len(&self) -> usize { usize::from(self.0.is_some()) }
+    fn push(&mut self, fr: Frame) { assert!(self.0.replace(fr).is_none()); }
+    fn pop(&mut self) -> Option<Frame> { self.0.take() }
+}
+struct Machine {
+    fuel: u64, live: usize, value: Option<u64>, exception: Option<u64>,
+}
+impl Machine {
+    fn new(fuel: u64) -> Self { Self { fuel, live: 0, value: None, exception: None } }
+    fn mark(&self) -> usize { 0 }
+    fn restore(&mut self, mark: usize) { assert_eq!(mark, 0); }
+    fn heap_alloc(&mut self, size: u64, zero: bool) -> Trap<u64> {
+        assert!(size == 4 && !zero && self.live == 0);
+        self.charge(size)?;
+        self.live = 4;
+        Ok(1 << 32)
+    }
+    fn store(&mut self, p: u64, w: u32, v: u64) -> Trap<()> {
+        assert!(p == 1 << 32 && w == 32 && self.live == 4);
+        self.value = Some(v & 0xffff_ffff);
+        Ok(())
+    }
+    fn load(&self, p: u64, w: u32) -> Trap<u64> {
+        assert!(p == 1 << 32 && w == 32 && self.live == 4);
+        Ok(self.value.unwrap())
+    }
+    fn heap_free(&mut self, p: u64) -> Trap<()> {
+        assert!(p == 1 << 32 && self.live == 4);
+        self.live = 0;
+        self.value = None;
+        Ok(())
+    }
+""" + charge + """
+}
+fn cast(op: &str, width: u32, value: u64, out: u32) -> Trap<u64> {
+    assert!(op == "bitcast" && width == 64 && out == 64);
+    Ok(value)
+}
+fn gep(p: u64, stride: usize, width: u32, index: u64) -> Trap<u64> {
+    assert!(stride == 1 && width == 64 && index == 0);
+    Ok(p)
+}
+""" + mask + frame + dispatch + Path("contract.rs").read_text())
+PY
+cat >> unwind.rs <<'RS'
+
+#[kani::proof]
+#[kani::unwind(24)]
+fn guest_exception_transfer() {
+    check_transfer(kani::any(), kani::any(), kani::any(), kani::any());
+}
+RS
+RUSTFLAGS=--edition=2024 "$verifier" --output-format terse unwind.rs

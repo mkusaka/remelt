@@ -43,10 +43,21 @@ fn exception_edges(input: &str) -> Parsed<String> {
         }
         if s.starts_with("define ") {
             let sig = header(s)?;
-            if sig.name.starts_with("__cxa_") || matches!(sig.name, "malloc" | "free") {
+            if sig.name.starts_with("__cxa_")
+                || matches!(
+                    sig.name,
+                    "malloc"
+                        | "free"
+                        | "__CxxFrameHandler3"
+                        | "__gxx_personality_v0"
+                        | "__gcc_personality_v0"
+                        | "llvm.eh.typeid.for.p0"
+                )
+            {
                 return Err(fail());
             }
             personality = s.ends_with("personality ptr @__gxx_personality_v0 {")
+                || s.ends_with("personality ptr @__CxxFrameHandler3 {")
                 || s.ends_with("personality ptr @__gcc_personality_v0 {");
         }
         if (s == "}" || s.ends_with(':')) && active.is_some() {
@@ -155,7 +166,9 @@ fn exception_args(call: &str) -> Parsed<&str> {
     let (args, attrs) = tail.rsplit_once(')').ok_or("invalid ABI arguments")?;
     let mut c = Cursor(attrs);
     if attrs.trim_start().starts_with('#') {
-        c.next()?;
+        c.name('#')?
+            .parse::<u32>()
+            .map_err(|_| "invalid exception attribute group")?;
     }
     c.end()?;
     Ok(args)
@@ -206,6 +219,22 @@ impl Decoder<'_, '_> {
     ) -> Parsed<()> {
         let mut split = BTreeMap::new();
         for (id, block) in blocks.iter().enumerate() {
+            // A catchpad may only be reached by its own catchswitch.
+            // The normalized graph contains a plain branch here, so
+            // check the original marker before forgetting the token.
+            if let Some(lines) = self.body.blocks.get(id)
+                && let Some(pos) = lines
+                    .iter()
+                    .position(|(_, s)| s.ends_with(" = \x01catchpad"))
+                && (pos != 0
+                    || preds[id].len() != 1
+                    || !matches!(blocks[preds[id][0]].last(), Some(Inst::Br(dest)) if *dest == id)
+                    || !blocks[preds[id][0]]
+                        .iter()
+                        .any(|i| matches!(i, Inst::Landing(_))))
+            {
+                return Err("invalid catchpad predecessor".into());
+            }
             let pad = block.iter().position(|i| matches!(i, Inst::Landing(_)));
             if let Some(pos) = pad
                 && (id == 0

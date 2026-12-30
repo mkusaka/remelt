@@ -34,6 +34,37 @@ exercises 256 byte inputs and all 289 source and destination starts in
 a 17-byte array. It also checks rejection of bad prototypes and profiles,
 and refusal to overwrite the generated header.
 
+## Relinking an existing object
+
+If a client is already compiled against the original header, use
+`--object` to define the selected C symbols in a separate position-independent
+object. Keep the client's object unchanged. In the fixture above, compile
+it once without any Remelt headers. Link the wrapper object before the
+library.
+
+```sh
+clang -std=c11 -O2 -c bound_consumer.c -o client.o
+python3 package/bindings.py host_types.h profile.json --object
+clang -fuse-ld=mold client.o package/remelt_bindings.o package/libremelt.a \
+    -pthread -ldl -lm -o relinked
+./relinked
+```
+
+The same wrapper object can link against the
+[shared library](c-abi.md#linking-a-shared-library). The fixture tests
+both combinations with the same client object used for native execution.
+The generator compares externally defined symbols with the selected
+names using `nm` and refuses to overwrite an existing object.
+
+Choose ordinary application symbols under your control. Do not expose
+names used by the system libraries, runtime or other linked code. Some
+common allocator and memory names are rejected automatically. The
+original object must use the same target, calling convention, C types
+and ABI options. Replacing definitions at link time cannot redirect
+calls already inlined into the client. Keep only one definition of each
+symbol. This mode uses the same byte counts, budget, state and trap
+policy as the inline wrappers.
+
 ## Profile
 
 The profile is a JSON object keyed by selected function name. It can

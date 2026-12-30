@@ -1,6 +1,8 @@
 """Generate opt-in C11 wrappers from a trusted C header and explicit extents."""
 import argparse
 import json
+import os
+import tempfile
 from pathlib import Path
 import re
 import subprocess
@@ -168,7 +170,7 @@ static inline void remelt_bind_commit(const struct remelt_span *arg,
 """
 
 
-def wrapper(name, types, ir, spec):
+def wrapper(name, types, ir, spec, external):
     require([t[1] for t in types] == ir, f"C and LLVM signatures differ for {name}")
     require(isinstance(spec, dict) and not spec.keys() - {"bytes", "fuel", "result"},
             f"unknown option for {name}")
@@ -185,6 +187,8 @@ def wrapper(name, types, ir, spec):
              f'_Static_assert(_Generic(&{name}, {ret} (*)({names}): 1, default: 0),',
              f'               "prototype drift for {name}");',
              f"static inline {ret} remelt_bound_{name}({params}) {{"]
+    if external:
+        lines[-1] = f"{ret} {name}({params}) {{"
     span_ids = {}
     values = [f"UINT64_C({fuel})"]
     for i, (_, ty, const) in enumerate(args):
@@ -241,6 +245,8 @@ def main():
     parser.add_argument("profile", type=Path)
     parser.add_argument("-I", action="append", type=Path, default=[], dest="includes")
     parser.add_argument("--clang", default="clang")
+    parser.add_argument("--object", action="store_true",
+                        help="emit remelt_bindings.o defining the selected symbols instead of a header")
     options = parser.parse_args()
     header = options.header.resolve(strict=True)
     require(re.fullmatch(r"[A-Za-z_0-9.+-]+", header.name), "use a plain C header basename")
@@ -252,9 +258,14 @@ def main():
         require(NAME.fullmatch(name) and not name.startswith(("remelt_", "REMELT_"))
                 and name not in ("abort", "main") and name in signatures,
                 f"unavailable C export {name}")
-    flags = [options.clang, "-std=c11", "-x", "c", "-fsyntax-only", "-fno-builtin", "-Werror",
+        if options.object:
+            require(not name.startswith("_") and name not in (
+                "malloc", "calloc", "aligned_alloc", "posix_memalign", "realloc", "free",
+                "memcpy", "memmove", "memcmp", "memset", "memchr", "strlen",
+            ), f"reserved runtime name {name}")
+    flags = [options.clang, "-std=c11", "-x", "c", "-fno-builtin", "-Werror",
              *("-I" + str(p.resolve(strict=True)) for p in options.includes)]
-    tree = json.loads(subprocess.check_output([*flags, "-Xclang", "-ast-dump=json", header]))
+    tree = json.loads(subprocess.check_output([*flags, "-fsyntax-only", "-Xclang", "-ast-dump=json", header]))
     declared = load_header(tree, profile)
     out = ["#ifndef REMELT_BINDINGS_H", "#define REMELT_BINDINGS_H",
            f'#include "{header.name}"', '#include "remelt_host.h"', "#include <stdlib.h>",
@@ -263,14 +274,26 @@ def main():
         out.append(ALIAS_HELPERS)
     for name, spec in profile.items():
         require(name in declared, f"missing C declaration for {name}")
-        out.append(wrapper(name, declared[name], signatures[name], spec))
-    out.extend(["#ifndef REMELT_KEEP_NAMES", *(f"#define {name} remelt_bound_{name}" for name in profile),
-                "#endif", "#endif", ""])
-    code = "\n".join(out)
-    subprocess.run([*flags, "-I" + str(ROOT), "-I" + str(header.parent), "-"],
-                   input=code, text=True, check=True)
-    with (ROOT / "remelt_bindings.h").open("x") as file:
-        file.write(code)
+        out.append(wrapper(name, declared[name], signatures[name], spec, options.object))
+    if not options.object:
+        out.extend(["#ifndef REMELT_KEEP_NAMES", *(f"#define {name} remelt_bound_{name}" for name in profile),
+                    "#endif"])
+    code = "\n".join([*out, "#endif", ""])
+    flags += ["-I" + str(ROOT), "-I" + str(header.parent)]
+    if options.object:
+        with tempfile.TemporaryDirectory(dir=ROOT) as work:
+            result = Path(work) / "bindings.o"
+            subprocess.run([*flags, "-O2", "-fPIC", "-c", "-", "-o", result],
+                           input=code, text=True, check=True)
+            symbols = subprocess.check_output(
+                ["nm", "--defined-only", "--extern-only", result], text=True)
+            require(sorted(row.split()[-1] for row in symbols.splitlines()) == sorted(profile),
+                    "object exports differ from selected names")
+            os.link(result, ROOT / "remelt_bindings.o")
+    else:
+        subprocess.run([*flags, "-fsyntax-only", "-"], input=code, text=True, check=True)
+        with (ROOT / "remelt_bindings.h").open("x") as file:
+            file.write(code)
 
 
 if __name__ == "__main__":

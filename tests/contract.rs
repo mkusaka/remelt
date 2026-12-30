@@ -9,6 +9,14 @@ fn accepted(op: &str) -> (&'static str, u64) {
             "callbr void asm sideeffect \"jmp ${0:l}\", \"!i\"() to label %skip [label %take]\nskip:\nret i8 1\ntake:\nret i8 23",
             23,
         ),
+        "cleanupret" | "cleanuppad" => (
+            "invoke void @raise() to label %ok unwind label %clean\nok:\nret void\nclean:\n%e = cleanuppad within none []\nstore i8 5, ptr @seen\ncleanupret from %e unwind to caller",
+            42,
+        ),
+        "catchret" | "catchswitch" | "catchpad" => (
+            "invoke void @relay() to label %bad unwind label %dispatch\nbad:\nret i8 0\ndispatch:\n%sw = catchswitch within none [label %caught] unwind to caller\ncaught:\n%pad = catchpad within %sw [ptr @\"??_R0H@8\", i32 0, ptr %dest]\n%value = load i32, ptr %dest\n%small = trunc i32 %value to i8\ncatchret from %pad to label %done\ndone:\n%v = load i8, ptr @seen\n%r = add i8 %v, %small\nret i8 %r",
+            42,
+        ),
         "landingpad" | "resume" => (
             "invoke void @throw_int() to label %ok unwind label %clean\nok:\nret void\nclean:\n%e = landingpad { ptr, i32 }\ncleanup\nstore i8 5, ptr @seen\nresume { ptr, i32 } %e",
             42,
@@ -158,7 +166,7 @@ fn accepted(op: &str) -> (&'static str, u64) {
     }
 }
 
-fn rejected(op: &str) -> &'static str {
+fn invalid_funclet(op: &str) -> &'static str {
     match op {
         "cleanupret" => "cleanupret from %pad unwind to caller",
         "catchret" => "catchret from %pad to label %next",
@@ -207,9 +215,16 @@ fn documented_llvm19_inventory() {
                         "define i8 @{symbol}() {{\nentry:\n{body}\n}}\ndefine i8 @helper() {{\nret i8 11\n}}"
                     )
                 };
-                let ir = format!(
-                    "target datalayout = \"e-p:64:64-i64:64\"\ntarget triple = \"x86_64-pc-linux-gnu\"\n{case}"
-                );
+                let ir = if matches!(
+                    op,
+                    "catchret" | "catchswitch" | "catchpad" | "cleanupret" | "cleanuppad"
+                ) {
+                    funclet_ir()
+                } else {
+                    format!(
+                        "target datalayout = \"e-p:64:64-i64:64\"\ntarget triple = \"x86_64-pc-linux-gnu\"\n{case}"
+                    )
+                };
                 let mut m = parser::parse(&ir).unwrap_or_else(|e| panic!("{op}: {e}"));
                 for optimized in [false, true] {
                     if optimized {
@@ -220,21 +235,11 @@ fn documented_llvm19_inventory() {
                     assert!(codegen::generate(&m).is_ok(), "{op}");
                 }
             }
-            "reject" => {
-                let example = rejected(op);
-                assert!(example.split_whitespace().any(|s| s == op));
-                let ir = format!("define void @probe() {{\n{example}\n}}");
-                assert_eq!(
-                    parser::parse(&ir).unwrap_err(),
-                    "line 2: unsupported instruction",
-                    "{op}"
-                );
-            }
             _ => panic!("unrecognized status {status} for {op}"),
         }
     }
     assert_eq!(ids, (1..=67).filter(|id| !matches!(id, 58 | 59)).collect());
-    assert_eq!(supported, 60);
+    assert_eq!(supported, 65);
 }
 
 #[test]
@@ -428,5 +433,164 @@ fn saturating_unsigned_intrinsics() {
         assert_eq!(interpreter::run(&m, "f", &[], 100), Ok(expected));
         opt::fold(&mut m);
         assert_eq!(interpreter::run(&m, "f", &[], 100), Ok(expected));
+    }
+}
+
+#[test]
+fn funclets_require_a_valid_personality_and_scope() {
+    for op in [
+        "catchpad",
+        "catchswitch",
+        "catchret",
+        "cleanuppad",
+        "cleanupret",
+    ] {
+        let example = invalid_funclet(op);
+        let ir = format!("define void @probe() {{\n{example}\n}}");
+        assert_eq!(
+            parser::parse(&ir).unwrap_err(),
+            "line 2: unsupported instruction",
+            "{op}"
+        );
+    }
+}
+
+fn funclet_ir() -> String {
+    include_str!("funclets.ll")
+        .replace("; INSERT_RTTI", include_str!("../src/msvc-int.ll"))
+        .replace("; INSERT_CLEANUP", accepted("cleanupret").0)
+        .replace("; INSERT_CATCH", accepted("catchret").0)
+}
+
+#[test]
+fn malformed_funclet_graphs_are_rejected() {
+    let ir = funclet_ir();
+    for (from, to) in [
+        ("windows-msvc", "linux-gnu"),
+        ("windows-msvc", "windows-msvc-invalid"),
+        (
+            "@_CxxThrowException(ptr, ptr)",
+            "@_CxxThrowException(i32, ptr)",
+        ),
+        ("@__CxxFrameHandler3(...)", "@__CxxFrameHandler3(ptr)"),
+        (
+            "store i8 5, ptr @seen",
+            "%leak = extractvalue { ptr, i32 } %e, 0\nstore i8 5, ptr @seen",
+        ),
+        (
+            "catchret from %pad",
+            "%leak = extractvalue { ptr, i32 } %sw, 0\ncatchret from %pad",
+        ),
+        ("bad:\nret i8 0", "bad:\nbr label %caught"),
+        ("caught:", "caught:\n%before = add i32 1, 2"),
+        (
+            "catchret from %pad",
+            "call void @raise()\ncatchret from %pad",
+        ),
+        (
+            "catchret from %pad to label %done",
+            "catchret from %pad to label %caught",
+        ),
+        ("%pad", "%dest"),
+        ("ptr @_TI1H)", "ptr @_TI1H) #invalid"),
+        ("within none []", "within %pad []"),
+        ("unwind to caller", "unwind label %bad"),
+        ("within %sw", "within %e"),
+        ("from %pad", "from %wrong"),
+        ("from %e", "from %wrong"),
+        ("[label %caught]", "[label %bad]"),
+        ("ptr @_TI1H", "ptr @_TI1D"),
+        ("i32 0, ptr %dest", "i32 8, ptr %dest"),
+        ("i32 4, i32 0 }", "i32 8, i32 0 }"),
+        ("%dest", "%remelt.eh.fake"),
+    ] {
+        let bad = ir.replace(from, to);
+        assert_ne!(bad, ir);
+        assert!(parser::parse(&bad).is_err(), "{to}");
+    }
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[test]
+fn native_windows_funclets() {
+    use std::{env, fs, path::PathBuf, process::Command};
+    struct Temp(PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let path = env::temp_dir().join(format!("remelt-funclets-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let dir = Temp(path);
+    let run = |name: &str, args: &[&str]| {
+        let exe = if name.ends_with(".exe") {
+            dir.0.join(name)
+        } else {
+            PathBuf::from(name)
+        };
+        let out = Command::new(exe)
+            .args(args)
+            .current_dir(&dir.0)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    };
+    let ir = funclet_ir();
+    fs::write(dir.0.join("funclets.ll"), &ir).unwrap();
+    fs::write(
+        dir.0.join("driver.cpp"),
+        r#"
+#include <stdio.h>
+extern "C" unsigned char dispatch();
+int main() {
+    for (int i = 0; i < 100; ++i) {
+        unsigned char result = dispatch();
+        if (result != 42) return 1;
+        putchar(result);
+    }
+}
+"#,
+    )
+    .unwrap();
+    run(
+        "clang++",
+        &["-O2", "funclets.ll", "driver.cpp", "-o", "native.exe"],
+    );
+    let native = run("native.exe", &[]);
+    assert_eq!(native, vec![42; 100]);
+    let mut module = parser::parse(&ir).unwrap();
+    for optimized in [false, true] {
+        if optimized {
+            opt::promote(&mut module);
+            opt::narrow_unsigned(&mut module);
+            opt::fold(&mut module);
+        }
+        let mut code = codegen::generate(&module).unwrap();
+        code.push_str(
+            r#"
+fn main() {
+    let mut m = Instance::new();
+    for _ in 0..100 { print!("{}", m.run("dispatch",&[],500).unwrap() as u8 as char); }
+}
+"#,
+        );
+        fs::write(dir.0.join("translated.rs"), code).unwrap();
+        run(
+            "rustc",
+            &[
+                "--edition=2024",
+                "-Dwarnings",
+                "translated.rs",
+                "-o",
+                "translated.exe",
+            ],
+        );
+        assert_eq!(run("translated.exe", &[]), native);
     }
 }

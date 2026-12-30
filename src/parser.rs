@@ -1302,6 +1302,9 @@ impl Decoder<'_, '_> {
             return self.atomic_inst(op, c, dst);
         }
         if op != "select" && c.0.trim_start().starts_with('<') {
+            if op == "bitcast" {
+                return self.vector_bitcast(c, dst, None);
+            }
             return self.vector_inst(op, c, dst);
         }
         if matches!(op, "insertvalue" | "extractvalue") || (op == "call" && c.peek() == Some("{")) {
@@ -1310,6 +1313,12 @@ impl Decoder<'_, '_> {
         let ins = match op {
             "va_arg" => self.va_arg(&mut c, dst)?,
             "unreachable" => Inst::Unreachable,
+            "\x01catchpad" => {
+                self.define(dst, Ty::Void)?;
+                Inst::Nop
+            }
+            "\x01exception.alloc" => Inst::Malloc(self.define(dst, Ty::Ptr)?, Val::Imm(4)),
+            "\x01exception.free" if dst.is_none() => Inst::Free(self.pointer(&mut c)?),
             "\x01landing" => {
                 let selector = int_literal(c.next()?, 32)?;
                 let object = self.temp_reg()?;
@@ -1418,6 +1427,9 @@ impl Decoder<'_, '_> {
                 }
                 let (from, x) = self.typed(&mut c)?;
                 c.expect("to")?;
+                if op == "bitcast" && c.0.trim_start().starts_with('<') {
+                    return self.vector_bitcast(c, dst, Some((from, x)));
+                }
                 let to = c.ty()?;
                 let valid = match (op, from, to) {
                     ("fptoui" | "fptosi", Ty::Float(_), Ty::Int(_))
@@ -2204,6 +2216,7 @@ impl Decoder<'_, '_> {
 include!("cleanup.rs");
 include!("callbr.rs");
 include!("exceptions.rs");
+include!("funclets.rs");
 
 /// Parse and validate scalar Clang assembly. Reject unsupported constructs before emission.
 pub fn parse(input: &str) -> Parsed<Module> {
@@ -2214,6 +2227,12 @@ pub fn parse(input: &str) -> Parsed<Module> {
         return Err("reserved internal opcode".into());
     }
     let normalized = if input.lines().any(|line| {
+        strip_comment(line)
+            .trim()
+            .ends_with("personality ptr @__CxxFrameHandler3 {")
+    }) {
+        std::borrow::Cow::Owned(msvc_edges(input)?)
+    } else if input.lines().any(|line| {
         let s = strip_comment(line).trim();
         (s.starts_with("define ") && s.ends_with("personality ptr @__gxx_personality_v0 {"))
             || s.starts_with("declare void @__cxa_throw(")

@@ -11,15 +11,15 @@ carry forward to a new revision.
 | --- | --- | --- |
 | [Sign operations](../tests/float_sign.rs) and [generated checks](../scripts/prove-generated.sh) | Bit preservation, both precisions and fuel for the selected functions | Other floating intrinsics, constrained rounding and arithmetic NaN choices |
 | [Nonnegative conversions](nonnegative-casts.md) and [native comparison](../tests/clang.rs) | Selected signed C conversions and generated unsigned conversions on the promised domain | Other flags and poison when promises are violated |
-| [C cleanup](../tests/computed_goto.rs) and [shared unwind destination](../tests/cleanup.rs) | Normal return, PHI selection, fuel, ordinary guest failure and unsupported edges | Foreign exception delivery, arbitrary catch types and Windows funclets |
+| [C cleanup](../tests/computed_goto.rs) and [shared unwind destination](../tests/cleanup.rs) | Normal return, PHI selection, fuel, ordinary guest failure and unsupported edges | Foreign exception delivery, arbitrary catch types and nested Windows funclets |
 | [Positioned calls](positioned-search.md) | Checked region and argument placement in the measured programs | Arbitrary native ABI layout, callbacks, shared state and whole-library performance |
 
 ## Remaining work by stage
 
-- **Frontend.** The [instruction inventory](coverage.md) counts 60 opcodes
-  with one or more supported forms. Five Windows funclet opcodes
-  remain unsupported. [Guest exception handling](exceptions.md) covers
-  integer throws, cleanup and resumption with restricted Itanium handlers.
+- **Frontend.** The [instruction inventory](coverage.md) counts 65 opcodes
+  with one or more supported forms. [Guest exception handling](exceptions.md) covers
+  integer throws, cleanup and resumption with restricted Itanium
+  and x64 MSVC handlers.
   Broader exception types and personalities still require separate validation.
   Track general poison, target layouts, vectors and pointer
   provenance separately from opcode counts.

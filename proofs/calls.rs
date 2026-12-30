@@ -212,5 +212,60 @@ proof fn recursive_boundary(fuel: u64)
     charge_order(0,fuel as nat,2);
 }
 
+// Saved callers are ordered from oldest to most recent. A cursor counts
+// pending frames. The suffix above the cursor has already been examined.
+spec fn scanned(h: Seq<Option<nat>>, cursor: nat) -> bool {
+    &&& cursor <= h.len()
+    &&& forall|i: int| cursor <= i < h.len() ==> #[trigger] h[i] == None
+}
+
+spec fn nearest(h: Seq<Option<nat>>, index: nat, target: nat) -> bool {
+    &&& index < h.len()
+    &&& h[index as int] == Some(target)
+    &&& scanned(h, index + 1)
+}
+
+proof fn start_search(h: Seq<Option<nat>>)
+    ensures scanned(h, h.len()),
+{}
+
+proof fn unwind_step(h: Seq<Option<nat>>, cursor: nat)
+    requires scanned(h, cursor),
+    ensures
+        cursor == 0 ==> (forall|i: int| 0 <= i < h.len() ==> #[trigger] h[i] == None),
+        cursor > 0 ==> match h[cursor - 1] {
+            None => scanned(h, (cursor - 1) as nat),
+            Some(target) => nearest(h, (cursor - 1) as nat, target),
+        },
+{
+    if cursor > 0 && h[cursor - 1] == None {
+        assert forall|i: int| cursor - 1 <= i < h.len() implies #[trigger] h[i] == None by {
+            if i != cursor - 1 { assert(i >= cursor); }
+        }
+    }
+}
+
+proof fn unique_handler(h: Seq<Option<nat>>, i: nat, j: nat, t: nat, u: nat)
+    requires nearest(h, i, t), nearest(h, j, u),
+    ensures i == j, t == u,
+{
+    if i < j { assert(h[j as int] == None); }
+    if j < i { assert(h[i as int] == None); }
+}
+
+spec fn land(f: Frame, target: nat) -> Frame {
+    Frame { block: target, resume: 0, dest: None, ..f }
+}
+
+proof fn catch_transfer(f: Frame, target: nat, value: u64)
+    ensures ({
+        let caught = land(f, target);
+        &&& caught.fid == f.fid && caught.prev == f.prev && caught.mark == f.mark
+        &&& caught.block == target && caught.resume == 0
+        &&& caught.dest == None && caught.regs == f.regs
+        &&& deliver(caught, value) == caught
+    }),
+{}
+
 }
 fn main() {}

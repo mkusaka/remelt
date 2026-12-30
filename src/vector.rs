@@ -223,6 +223,126 @@ impl Decoder<'_, '_> {
             .ok_or_else(|| "invalid vector reduction".into())
     }
 
+    // Fixed integer lane widths are powers of two. Every target lane
+    // therefore splits exactly one source or joins complete adjacent lanes.
+    // Keep even 1024-bit vectors in ordinary guest words throughout.
+    fn repack(&mut self, input: Vec<Option<Val>>, from: u32, to: u32) -> Parsed<Vec<Option<Val>>> {
+        let mut output = Vec::new();
+        if from == to {
+            for v in input {
+                output.push(Some(concrete(v)?));
+            }
+        } else if from > to {
+            for value in input {
+                let x = concrete(value)?;
+                for part in 0..from / to {
+                    let shifted = if part == 0 {
+                        x
+                    } else {
+                        let tmp = self.temp_reg()?;
+                        self.lowered_prefix.push(Inst::Bin(
+                            tmp,
+                            "lshr".into(),
+                            from,
+                            x,
+                            Val::Imm((part * to).into()),
+                        ));
+                        Val::Reg(tmp)
+                    };
+                    let d = self.temp_reg()?;
+                    self.lowered_prefix
+                        .push(Inst::Cast(d, "trunc".into(), from, shifted, to));
+                    output.push(Some(Val::Reg(d)));
+                }
+            }
+        } else {
+            for group in input.chunks((to / from) as usize) {
+                let mut acc = None;
+                for (i, &part) in group.iter().enumerate() {
+                    let d = self.temp_reg()?;
+                    self.lowered_prefix.push(Inst::Cast(
+                        d,
+                        "zext".into(),
+                        from,
+                        concrete(part)?,
+                        to,
+                    ));
+                    acc = Some(if let Some(prev) = acc {
+                        let high = self.temp_reg()?;
+                        self.lowered_prefix.push(Inst::Bin(
+                            high,
+                            "shl".into(),
+                            to,
+                            Val::Reg(d),
+                            Val::Imm(i as u64 * u64::from(from)),
+                        ));
+                        let merged = self.temp_reg()?;
+                        self.lowered_prefix.push(Inst::Bin(
+                            merged,
+                            "or".into(),
+                            to,
+                            prev,
+                            Val::Reg(high),
+                        ));
+                        Val::Reg(merged)
+                    } else {
+                        Val::Reg(d)
+                    });
+                }
+                output.push(acc);
+            }
+        }
+        Ok(output)
+    }
+
+    pub(super) fn vector_bitcast(
+        &mut self,
+        mut c: Cursor<'_>,
+        dst: Option<usize>,
+        scalar: Option<(Ty, Val)>,
+    ) -> Parsed<Inst> {
+        let (from, values) = if let Some((ty, x)) = scalar {
+            (
+                Shape {
+                    n: 1,
+                    w: ty.integer()?,
+                },
+                vec![Some(x)],
+            )
+        } else {
+            let shape = c.shape()?;
+            let values = self.vector_operand(&mut c, shape)?;
+            c.expect("to")?;
+            (shape, values)
+        };
+        let vector = c.0.trim_start().starts_with('<');
+        let to = if vector {
+            c.shape()?
+        } else {
+            Shape {
+                n: 1,
+                w: c.ty()?.integer()?,
+            }
+        };
+        c.end()?;
+        if from.n * from.w as usize != to.n * to.w as usize {
+            return Err("vector bitcast size mismatch".into());
+        }
+        let lanes = self.repack(values, from.w, to.w)?;
+        if !vector {
+            return Ok(Inst::Cast(
+                self.define(dst, Ty::Int(to.w))?,
+                "bitcast".into(),
+                to.w,
+                concrete(lanes[0])?,
+                to.w,
+            ));
+        }
+        let id = self.define(dst, Ty::Void)?;
+        self.vectors.insert(id, Vector { shape: to, lanes });
+        Ok(self.lowered_prefix.pop().unwrap_or(Inst::Nop))
+    }
+
     pub(super) fn vector_select(
         &mut self,
         mut c: Cursor<'_>,
@@ -313,6 +433,23 @@ impl Decoder<'_, '_> {
         let mut lanes = Vec::with_capacity(n);
         match op {
             "phi" => lanes = self.phi_lanes(&mut c, shape)?,
+            "load" | "store" if w == 1 && matches!(n, 8 | 16) => {
+                if op == "store" {
+                    let values = self.vector_operand(&mut c, shape)?;
+                    lanes = self.repack(values, 1, n as u32)?;
+                }
+                c.expect(",")?;
+                let p = self.pointer(&mut c)?;
+                c.memory_suffix()?;
+                if op == "load" {
+                    let r = self.temp_reg()?;
+                    self.lowered_prefix.push(Inst::Load(r, n as u32, p));
+                    lanes = self.repack(vec![Some(Val::Reg(r))], n as u32, 1)?;
+                } else {
+                    self.lowered_prefix
+                        .push(Inst::Store(n as u32, concrete(lanes[0])?, p));
+                }
+            }
             "load" | "store" if w == 1 => return Err("packed mask memory unsupported".into()),
             "load" | "store" => {
                 if op == "store" {
