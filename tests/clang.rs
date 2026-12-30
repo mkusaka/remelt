@@ -130,3 +130,108 @@ fn clang_native_interpreter_and_emitted_rust_agree() {
         );
     }
 }
+
+#[test]
+fn nonnegative_float_rounding_matches_native_signed_casts() {
+    let path = env::temp_dir().join(format!("remelt-casts-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let fixture = Fixture(path);
+    let dir = &fixture.0;
+    // Exercise both tie directions and adjacent inputs at every inexact exponent.
+    let mut cases = vec![0, 1, i32::MAX as u64, i64::MAX as u64];
+    for precision in [24, 53] {
+        for e in precision..63 {
+            let spacing = 1u64 << (e + 1 - precision);
+            for k in [0, 1] {
+                let tie = (1u64 << e) + k * spacing + spacing / 2;
+                cases.extend([tie - 1, tie, tie + 1]);
+            }
+        }
+    }
+    cases.sort_unstable();
+    cases.dedup();
+    let words: Vec<_> = cases.iter().map(u64::to_string).collect();
+    let values = words.join(",");
+    // A separate signed C conversion supplies the oracle. Compare raw bits
+    // so formatting and decimal conversion cannot hide one-ulp differences.
+    let driver = r#"
+        #include <stdint.h>
+        #include <stdio.h>
+        #include <string.h>
+        static volatile int64_t values[] = { INPUTS };
+        int main(void) {
+            for (unsigned i = 0; i < sizeof(values) / sizeof(values[0]); ++i) {
+                int64_t x = values[i];
+                int32_t small = (int32_t)(x & INT32_MAX);
+                float a = small, b = x;
+                double c = small, d = x;
+                uint32_t ab, bb;
+                uint64_t cb, db;
+                memcpy(&ab, &a, sizeof ab);
+                memcpy(&bb, &b, sizeof bb);
+                memcpy(&cb, &c, sizeof cb);
+                memcpy(&db, &d, sizeof db);
+                printf("%u %u %llu %llu ", (unsigned)ab, (unsigned)bb,
+                       (unsigned long long)cb, (unsigned long long)db);
+            }
+        }
+    "#;
+    fs::write(dir.join("casts.c"), driver.replace("INPUTS", &values)).unwrap();
+    let native = dir.join(format!("native{}", env::consts::EXE_SUFFIX));
+    let mut cc = Command::new(env::var_os("CLANG").unwrap_or_else(|| "clang".into()));
+    if cfg!(target_os = "linux") {
+        cc.arg("-fuse-ld=mold");
+    }
+    cc.current_dir(dir).args(["-O2", "casts.c", "-o"]);
+    checked(cc.arg(&native));
+    let expected = checked(&mut Command::new(&native));
+    let mut module = parser::parse(
+        "define float @a(i32 %x) {
+            %r = uitofp nneg i32 %x to float
+            ret float %r
+        }
+        define float @b(i64 %x) {
+            %r = uitofp nneg i64 %x to float
+            ret float %r
+        }
+        define double @c(i32 %x) {
+            %r = uitofp nneg i32 %x to double
+            ret double %r
+        }
+        define double @d(i64 %x) {
+            %r = uitofp nneg i64 %x to double
+            ret double %r
+        }",
+    )
+    .unwrap();
+    let main = r#"
+        fn main() {
+            for x in [INPUTS] {
+                let small = x & 0x7fff_ffffu64;
+                print!("{} {} {} {} ", run("a", &[small], 2).unwrap(), run("b", &[x], 2).unwrap(),
+                       run("c", &[small], 2).unwrap(), run("d", &[x], 2).unwrap());
+            }
+        }
+    "#;
+    for fold in [false, true] {
+        if fold {
+            opt::promote(&mut module);
+            opt::fold(&mut module);
+        }
+        let mut rust = codegen::generate(&module).unwrap();
+        rust.push_str(&main.replace("INPUTS", &values));
+        fs::write(dir.join("casts.rs"), rust).unwrap();
+        let emitted = dir.join(format!("casts-rust{}", env::consts::EXE_SUFFIX));
+        let mut rc = Command::new("rustc");
+        if cfg!(target_os = "linux") {
+            rc.args(["-C", "link-arg=-fuse-ld=mold"]);
+        }
+        checked(
+            rc.current_dir(dir)
+                .args(["--edition=2024", "-Dwarnings", "casts.rs", "-o"])
+                .arg(&emitted),
+        );
+        let actual = checked(&mut Command::new(&emitted));
+        assert_eq!(actual, expected, "signed conversion reference, fold={fold}");
+    }
+}

@@ -306,3 +306,62 @@ fn floating_sign_payload_and_fuel() {
 }
 RS
 RUSTFLAGS=--edition=2024 "$verifier" --output-format terse signs.rs
+
+# Compare full emissions including the call stack and fuel path.
+cat > invoke.ll <<'IR'
+declare i32 @__gcc_personality_v0(...)
+define i64 @step(i64 %x, i64 %delta) {
+  %r = add i64 %x, %delta
+  ret i64 %r
+}
+define i64 @choose(i1 %flag, i64 %x) personality ptr @__gcc_personality_v0 {
+entry:
+  br i1 %flag, label %left, label %right
+left:
+  %a = invoke i64 @step(i64 %x, i64 1)
+    to label %join unwind label %cleanup
+right:
+  %b = invoke i64 @step(i64 %x, i64 -1)
+    to label %join unwind label %cleanup
+join:
+  %result = phi i64 [ %a, %left ], [ %b, %right ]
+  ret i64 %result
+cleanup:
+  %ex = landingpad { ptr, i32 }
+    cleanup
+  resume { ptr, i32 } %ex
+}
+IR
+cat > calls.ll <<'IR'
+define i64 @step(i64 %x, i64 %delta) {
+  %r = add i64 %x, %delta
+  ret i64 %r
+}
+define i64 @choose(i1 %flag, i64 %x) {
+entry:
+  br i1 %flag, label %left, label %right
+left:
+  %a = call i64 @step(i64 %x, i64 1)
+  br label %join
+right:
+  %b = call i64 @step(i64 %x, i64 -1)
+  br label %join
+join:
+  %result = phi i64 [ %a, %left ], [ %b, %right ]
+  ret i64 %result
+}
+IR
+sed 's/i64 -1)/i64 -2)/' calls.ll > changed.ll
+for mode in default optimized; do
+    flags=()
+    if [[ $mode == optimized ]]; then flags+=(--opt); fi
+    for module in invoke calls changed; do
+        "$compiler" emit "$module.ll" "${flags[@]}" -o "$module.rs"
+    done
+    cmp invoke.rs calls.rs
+    if cmp -s invoke.rs changed.rs; then
+        echo "Changed right edge was not detected" >&2
+        exit 1
+    fi
+    echo "Normal-edge equivalence and negative control passed ($mode)"
+done

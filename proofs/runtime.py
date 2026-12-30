@@ -1,4 +1,4 @@
-"""Extract the checked fuel and allocation-ID methods into a Verus unit."""
+"""Verify fuel, ID issuance and the non-null heap resize transition."""
 from pathlib import Path
 import re
 
@@ -19,16 +19,58 @@ constants = re.findall(r"^const GLOBAL_BASE: u32 = 0x8000_0000;$", source, re.MU
 if len(constants) != 1:
     raise SystemExit("Review the allocation-ID partition")
 
-# The output names the return values for contracts and projects Machine
-# onto the only two fields referenced by these unmodified method bodies.
+def resize():
+    # Start after resolution and size conversion. Project the heap map
+    # onto the unique ID for this slot. Zero is an absent key. Check the
+    # order of the real remove/insert calls before replacing them.
+    body = method("pub(crate) fn heap_resize(&mut self, ptr: u64, size: u64) -> Trap<u64>")
+    prefix = """{
+        if ptr == 0 {
+            return self.heap_alloc(size, false);
+        }
+        if size == 0 {
+            self.heap_free(ptr)?;
+            return Ok(0);
+        }
+        let index = self.heap_index(ptr)?;
+        let n = usize::try_from(size).map_err(|_| "allocation size")?;
+        let old = self.storage[index].bytes.len();
+"""
+    commit = """        let a = &mut self.storage[index];
+        self.heap.remove(&a.id);
+        self.next_id = id;
+        a.id = id;
+        a.bytes.resize(n, None);
+        a.bytes.shrink_to_fit();
+        self.live = others + n;
+        self.heap.insert(id, index);
+        Ok(u64::from(id) << 32)
+    }"""
+    if not body.startswith(prefix) or not body.endswith(commit):
+        raise SystemExit("Review the heap resize projection")
+    guards = body[len(prefix):-len(commit)]
+    if guards.count("self.live - old;") != 1:
+        raise SystemExit("Review the resize accounting expression")
+    guards = guards.replace("self.live - old;", "self.live - previous;")
+    return "{\n" + guards + commit.replace(
+        "        let a = &mut self.storage[index];\n        self.heap.remove(&a.id);",
+        "        assert(self.indexed == self.allocation);\n        self.indexed = 0;",
+    ).replace("a.id = id;", "self.allocation = id;").replace(
+        "        a.bytes.resize(n, None);\n        a.bytes.shrink_to_fit();\n", ""
+    ).replace("self.heap.insert(id, index);", "self.indexed = id;").replace(
+        "Ok(u64::from(id) << 32)", "Ok(id)"
+    )
+
+
+[limit] = [line for line in source.splitlines() if line.startswith("const MEMORY_LIMIT:")]
 print("""
 #![forbid(unsafe_code)]
 use vstd::prelude::*;
 
 verus! {
 type Trap<T> = Result<T, &'static str>;
-""", constants[0], """
-struct Machine { fuel: u64, next_id: u32 }
+""", constants[0], limit, """
+struct Machine { fuel: u64, next_id: u32, live: usize, allocation: u32, indexed: u32 }
 
 impl Machine {
     fn new_id(&self) -> (r: Trap<u32>)
@@ -43,7 +85,34 @@ impl Machine {
             r is Ok ==> final(self).fuel + n == old(self).fuel,
             r is Err ==> final(self).fuel == old(self).fuel,
             final(self).next_id == old(self).next_id,
+            final(self).live == old(self).live,
+            final(self).allocation == old(self).allocation,
+            final(self).indexed == old(self).indexed,
     """, method("pub(crate) fn charge(&mut self, n: u64) -> Trap<()>"), """
+
+    fn resize_resolved(&mut self, previous: usize, n: usize, size: u64) -> (r: Trap<u32>)
+        requires
+            previous <= old(self).live <= 16777216,
+            0 < old(self).allocation <= old(self).next_id,
+            old(self).indexed == old(self).allocation,
+            0 < size, size as int == n as int,
+        ensures
+            r is Ok <==> (old(self).live - previous + n <= 16777216 &&
+                old(self).next_id < 2147483647 && size <= old(self).fuel),
+            r is Err ==> final(self).fuel == old(self).fuel,
+            r is Err ==> final(self).next_id == old(self).next_id,
+            r is Err ==> final(self).live == old(self).live,
+            r is Err ==> final(self).indexed == old(self).indexed,
+            r is Err ==> final(self).allocation == old(self).allocation,
+            r is Ok ==> final(self).fuel + size == old(self).fuel,
+            r is Ok ==> final(self).live == old(self).live - previous + n,
+            r is Ok ==> final(self).live <= 16777216,
+            r is Ok ==> final(self).next_id == old(self).next_id + 1,
+            r is Ok ==> r->Ok_0 == final(self).next_id,
+            r is Ok ==> final(self).indexed == r->Ok_0,
+            r is Ok ==> final(self).allocation == r->Ok_0,
+            r is Ok ==> final(self).indexed > old(self).indexed,
+    """, resize(), """
 }
 }
 fn main() {}

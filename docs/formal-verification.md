@@ -44,7 +44,7 @@ A matching digest alone proves no property.
 
 The [result checker](../scripts/check-proof-results.py) also compares
 the per-unit Verus counts and the names and totals from Kani logs to
-the inventory. This revision expects 229 obligations in 31 units and
+the inventory. This revision expects 231 obligations in 31 units and
 50 Kani harnesses in 56 executions. Three lane proofs run in both
 emission modes and the [parity proof](compat-compiler-rt.md) runs four times. CI requires successful exits and matching logs.
 The parser depends on the pinned tool versions. Review changes to
@@ -71,8 +71,16 @@ standalone replay script. [Generated checks](ci.md) cover branches, PHI
 swaps, private slots, [shifts](shift-proof.md), [two-slot promotion](promotion-proof.md)
 and a two-lane saturating subtraction. The [buffer commit check](../scripts/prove-commit.sh) extracts the actual
 post-access code and tests four symbolic output bytes with all initialization
-patterns, all budgets and return values. [Two extracted methods](../proofs/runtime.py)
-are checked in Verus for all fuel charges and allocation ID watermarks.
+patterns, all budgets and return values. [Runtime checks](../proofs/runtime.py)
+extract the fuel and allocation ID methods and use them in the non-null,
+positive-size resize path. Starting after heap lookup and size conversion,
+the proof checks the acceptance threshold, exact fuel and live byte
+accounting, fresh ID installation, and unchanged state on failure. It
+models the heap index by the unique key of the resolved slot. The extractor
+checks the sequence of removal, resize and insertion before projecting
+those operations. This assumes a consistent starting index and successful
+host allocation. It does not verify the map implementation, the byte
+contents, or the null and zero-size branches.
 [Allocation admission](../proofs/limits.py) extracts the production guard
 and both limits. It uses vectors of unit values because the guard reads
 only their lengths. Given valid starting totals, Verus proves for every
@@ -249,3 +257,12 @@ checks every argument bit pattern and budget for these four functions,
 including zero and NaN payloads. The borrowed-load harness also moves
 the buffer token to argument one and requires identical traps for the
 same arbitrary load address, with the base token returned on success.
+
+### Two invokes with a shared cleanup
+
+The generated harness compares the complete Rust source for a diamond
+with two local invokes and a PHI against an independent call-and-branch
+module in both modes. Equal source includes identical execution and fuel
+paths for all arguments to that pair. A changed right-hand argument must
+break equality. This is translation validation for one closed pair. It
+does not establish support for throwing calls or unwinding.

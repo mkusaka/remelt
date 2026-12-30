@@ -20,7 +20,15 @@ fn nonnegative_unsigned_conversion_matches_signed_conversion() {
             opt::fold(&mut module);
         }
         codegen::generate(&module).unwrap();
-        for x in [0, 1, 16_777_215, 16_777_216, 16_777_217, 16_777_219, i32::MAX] {
+        for x in [
+            0,
+            1,
+            16_777_215,
+            16_777_216,
+            16_777_217,
+            16_777_219,
+            i32::MAX,
+        ] {
             let args = [x as u64];
             let wide = interpreter::run(&module, "wide", &args, 2).unwrap();
             let rounded = interpreter::run(&module, "rounded", &args, 2).unwrap();
