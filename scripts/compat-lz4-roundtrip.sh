@@ -49,7 +49,10 @@ int main(void) {
             int n = sizes[j];
             int m = LZ4_compress_default(src, packed, n, sizeof packed);
             if (m<=0 || LZ4_decompress_safe(packed, dst, m, sizeof dst)!=n || memcmp(src,dst,n)) return 1;
-            printf("%d %d\n", n, m);
+            if (LZ4_decompress_safe(packed, dst, m, n)!=n || memcmp(src,dst,n)) return 2;
+            int short_result = n ? LZ4_decompress_safe(packed, dst, m, n-1) : -1;
+            if (short_result >= 0) return 3;
+            printf("%d %d %d\n", n, m, short_result);
             fwrite(src,1,n,stdout);
             fwrite(packed,1,m,stdout);
         }
@@ -108,14 +111,18 @@ fn compare(run_with_region: impl Fn(&str,&mut [u8],&[RegionArg],u64)->Result<u64
     loop {
         let mut line = String::new();
         if input.read_line(&mut line).unwrap()==0 {break}
-        let (n,m) = line.trim().split_once(' ').unwrap();
+        let mut fields = line.split_whitespace();
+        let n = fields.next().unwrap();
+        let m = fields.next().unwrap();
+        let short: i32 = fields.next().unwrap().parse().unwrap();
+        assert!(fields.next().is_none());
         let n:usize = n.parse().unwrap();
         let m:usize = m.parse().unwrap();
         let mut src = vec![0;n];
         let mut packed = vec![0;m];
         input.read_exact(&mut src).unwrap();
         input.read_exact(&mut packed).unwrap();
-        let mut data = vec![0xa5;16448];
+        let mut data = vec![0xa5;16512];
         data[64..64+n].copy_from_slice(&src);
         let c = run_with_region(
             "LZ4_compress_default", &mut data,
@@ -130,6 +137,24 @@ fn compare(run_with_region: impl Fn(&str,&mut [u8],&[RegionArg],u64)->Result<u64
         );
         assert_eq!(d, Ok(n as u64), "decode case {count}, {n} bytes");
         assert_eq!(&data[12352..12352+n], &src, "output case {count}");
+        // A fresh destination catches missing writes and stores past the declared capacity.
+        for capacity in [n, n.saturating_sub(1)] {
+            data[12352..].fill(0xa5);
+            let before = data[..12352].to_vec();
+            let value = run_with_region(
+                "LZ4_decompress_safe", &mut data,
+                &[Offset(4160), Offset(12352), Scalar(m as u64), Scalar(capacity as u64)],
+                10_000_000,
+            ).unwrap() as i32;
+            assert_eq!(value, if capacity == n { n as i32 } else { short },
+                       "decode case {count}, capacity {capacity}");
+            assert_eq!(&data[..12352], before.as_slice());
+            assert!(data[12352+capacity..].iter().all(|&b| b == 0xa5));
+            if capacity == n {
+                assert_eq!(&data[12352..12352+n], &src);
+            }
+            if n == 0 { break; }
+        }
         count+=1;
     }
     assert_eq!(count,57);

@@ -95,3 +95,14 @@ after Remelt optimization (684 comparisons). The modules contained 69,
 binary also matched all 57 cases. The native compressed lengths and bytes
 are checked before decompression, so mutually cancelling errors in the
 encoder and decoder would still fail the test.
+
+## Decoder capacity boundaries
+
+Each run also compares 57 exact-capacity calls and 54 calls with one byte
+too little space. The native oracle records the signed error returned by
+the pinned implementation for each short destination. This exact code
+is a differential check for this revision, not a portable LZ4 guarantee.
+No assumption is made about bytes inside a failed destination. The driver
+checks that the source and the prefix stay unchanged, that the suffix
+retains its sentinel, and that a successful decode reproduces the input.
+The zero-length cases use a non-null destination with zero capacity.
