@@ -52,6 +52,35 @@ int main(void) {
         printf("%u %llu %llu %llu\n", a.len, (unsigned long long)a.seed,
                (unsigned long long)h.low64, (unsigned long long)h.high64);
     }
+    const XXH128_hash_t values[] = {
+        {0, 0}, {1, 0}, {0xffffffff, 0}, {0x100000000ULL, 0},
+        {0x7fffffffffffffffULL, 0}, {0x8000000000000000ULL, 0},
+        {~0ULL, 0}, {0, 1}, {0, 0x7fffffffffffffffULL},
+        {0, 0x8000000000000000ULL}, {~0ULL, ~0ULL},
+        {0x0123456789abcdefULL, 0xfedcba9876543210ULL}
+    };
+    for (unsigned i = 0; i < COUNT(values); ++i) {
+        XXH128_hash_t x = values[i];
+        XXH32_canonical_t c32;
+        XXH64_canonical_t c64;
+        XXH128_canonical_t c128;
+        XXH32_canonicalFromHash(&c32, (XXH32_hash_t)x.low64);
+        XXH64_canonicalFromHash(&c64, x.low64);
+        XXH128_canonicalFromHash(&c128, x);
+        XXH128_hash_t decoded = XXH128_hashFromCanonical(&c128);
+        if (XXH32_hashFromCanonical(&c32) != (XXH32_hash_t)x.low64 ||
+            XXH64_hashFromCanonical(&c64) != x.low64 ||
+            decoded.low64 != x.low64 || decoded.high64 != x.high64) return 7;
+        printf("%llu %llu", (unsigned long long)x.low64, (unsigned long long)x.high64);
+        for (unsigned k = 0; k < sizeof c32.digest; ++k) printf(" %u", (unsigned)c32.digest[k]);
+        for (unsigned k = 0; k < sizeof c64.digest; ++k) printf(" %u", (unsigned)c64.digest[k]);
+        for (unsigned k = 0; k < sizeof c128.digest; ++k) printf(" %u", (unsigned)c128.digest[k]);
+        putchar('\n');
+    }
+    for (unsigned i = 0; i < COUNT(values); ++i)
+        for (unsigned j = 0; j < COUNT(values); ++j)
+            printf("%u %u\n", (unsigned)XXH128_cmp(&values[i], &values[j]),
+                   (unsigned)XXH128_isEqual(values[i], values[j]));
     return ferror(stdout);
 }
 C
@@ -108,6 +137,47 @@ fn compare(run: impl Fn(&str, &mut [u8], &[RegionArg], u64) -> Result<u64, Strin
         assert_eq!(data[16..24],[0xcc;8]);
         assert!(data[24..]==original[..len as usize]);
     }
+    let mut values = Vec::new();
+    for _ in 0..12 {
+        let mut row = answers.next().unwrap().split_ascii_whitespace();
+        let [lo, hi] = std::array::from_fn(|_| row.next().unwrap().parse::<u64>().unwrap());
+        values.push((lo, hi));
+        let mut expected = [0xcc; 64];
+        let mut data = expected;
+        // Compare bytes before decoding, so matching inverse bugs cannot cancel.
+        for (name, offset, width) in [("XXH32", 0, 4), ("XXH64", 8, 8), ("XXH128", 16, 16)] {
+            for byte in &mut expected[offset..offset+width] {
+                *byte = row.next().unwrap().parse().unwrap();
+            }
+            let args = [Offset(offset as u64), Scalar(lo), Scalar(hi)];
+            let n = if width == 16 { 3 } else { 2 };
+            assert_eq!(run(&format!("{name}_canonicalFromHash"), &mut data, &args[..n], 500), Ok(0));
+            assert_eq!(data, expected, "{name} canonical bytes and guards");
+        }
+        assert!(row.next().is_none());
+        assert_eq!(run("XXH32_hashFromCanonical", &mut data, &[Offset(0)], 500), Ok(lo as u32 as u64));
+        assert_eq!(run("XXH64_hashFromCanonical", &mut data, &[Offset(8)], 500), Ok(lo));
+        assert_eq!(run("XXH128_hashFromCanonical", &mut data, &[Offset(40), Offset(16)], 500), Ok(0));
+        expected[40..48].copy_from_slice(&lo.to_le_bytes());
+        expected[48..56].copy_from_slice(&hi.to_le_bytes());
+        assert_eq!(data, expected, "decoded words and guards");
+    }
+    for &(a, b) in &values {
+        for &(x, y) in &values {
+            let mut row = answers.next().unwrap().split_ascii_whitespace();
+            let [cmp, equal] = std::array::from_fn(|_| row.next().unwrap().parse::<u64>().unwrap());
+            assert!(row.next().is_none());
+            let mut data = [0; 32];
+            for (slot, word) in data.as_chunks_mut::<8>().0.iter_mut().zip([a,b,x,y]) {
+                *slot = word.to_le_bytes();
+            }
+            let original = data;
+            assert_eq!(run("XXH128_cmp", &mut data, &[Offset(0), Offset(16)], 500), Ok(cmp));
+            assert_eq!(data, original);
+            assert_eq!(run("XXH128_isEqual", &mut data, &[a,b,x,y].map(Scalar), 500), Ok(equal));
+        }
+    }
+    println!("72 canonical conversions and 288 comparisons matched native C");
     assert!(answers.next().is_none());
     println!("8322 XXH32, 8322 XXH64, 8322 XXH3-64 and 12483 XXH3-128 vectors matched");
 }

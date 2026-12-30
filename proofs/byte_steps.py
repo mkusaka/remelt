@@ -204,4 +204,60 @@ check_copy(copy, "unsat")
 for original, changed in [("store i8 %c", "store i8 0"), ("icmp eq", "icmp ne"),
                           ("%i, 1", "%i, 2"), ("ret ptr %d", "ret ptr %s")]:
     check_copy(copy.replace(original, changed), "sat")
-print("9 guest byte scans, strcpy transition and negative controls verified")
+
+
+def check_duplicate(body, expected):
+    # One step under the live input bound. Model the malloc result as an
+    # arbitrary word and compare requests, copy length and null handling.
+    pattern = r"""entry:
+  br label %loop
+loop:
+  %i = phi i64 \[ 0, %entry \], \[ %next, %loop \]
+  %p = getelementptr i8, ptr %a, i64 %i
+  %x = load i8, ptr %p
+  %next = add i64 %i, ([12])
+  %zero = icmp (eq|ne) i8 %x, 0
+  br i1 %zero, label %copy, label %loop
+copy:
+  %d = call ptr @malloc\(i64 %(next|i)\)
+  %missing = icmp (eq|ne) ptr %d, null
+  br i1 %missing, label %done, label %write
+write:
+  call void @llvm\.memcpy\.p0\.p0\.i64\(ptr %d, ptr %a, i64 %(next|i), i1 false\)
+  br label %done
+done:
+  ret ptr %d"""
+    match = re.fullmatch(pattern, body)
+    if not match:
+        raise ValueError("review the strdup loop")
+    stride, test, request, null_test, amount = match.groups()
+    op = {"eq": "=", "ne": "distinct"}
+    query = f"""(set-logic QF_BV)
+(define-sort Word () (_ BitVec 64))
+(declare-const x (_ BitVec 8))
+(declare-const i Word)
+(declare-const d Word)
+(assert (bvult i #x0000000001000000))
+(define-fun next () Word (bvadd i (_ bv{stride} 64)))
+(define-fun size () Word (bvadd i (_ bv1 64)))
+(define-fun done () Bool ({op[test]} x #x00))
+(define-fun missing () Bool ({op[null_test]} d (_ bv0 64)))
+(assert (or
+    (distinct done (= x #x00))
+    (and (not done) (distinct next size))
+    (and done (distinct {request} size))
+    (and done (distinct missing (= d (_ bv0 64))))
+    (and done (not missing) (distinct {amount} size))))
+(check-sat)"""
+    answer = subprocess.check_output([sys.argv[1], "-in"], input=query, text=True, timeout=20)
+    if answer.strip() != expected:
+        raise ValueError(f"strdup: expected {expected}, got {answer}")
+
+
+duplicate, = re.findall(r"^define ptr @strdup\(ptr %a\) \{\n(.*?)\n\}", ir, re.M | re.S)
+check_duplicate(duplicate, "unsat")
+for original, changed in [("%i, 1", "%i, 2"), ("icmp eq i8", "icmp ne i8"),
+                          ("malloc(i64 %next)", "malloc(i64 %i)"),
+                          ("icmp eq ptr", "icmp ne ptr"), ("%next, i1", "%i, i1")]:
+    check_duplicate(duplicate.replace(original, changed), "sat")
+print("9 guest byte scans, strcpy and strdup transitions and negative controls verified")

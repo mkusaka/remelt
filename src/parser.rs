@@ -1017,6 +1017,30 @@ fn constant_global(mut c: Cursor<'_>, budget: usize, env: &GlobalInit<'_, '_>) -
             env.pointer(&mut c)?
         };
         address.to_le_bytes().to_vec()
+    } else if c.take("<") {
+        // Clang splits a byte table into packed runs of bytes and zero fills.
+        // All fields have alignment one, so the natural offsets are exact.
+        let record = c.storage(env.layout, types)?;
+        c.expect(">")?;
+        if record.fields.is_empty()
+            || !record
+                .fields
+                .iter()
+                .all(|(_, f)| matches!(f, Member::Fixed(1, _, Ty::Int(8))))
+        {
+            return Err("expected packed byte arrays".into());
+        }
+        if c.take("zeroinitializer") {
+            if record.size > budget {
+                return Err("global byte budget exceeded".into());
+            }
+            vec![0; record.size]
+        } else {
+            c.expect("<")?;
+            let data = global_record(&mut c, &record, budget, env)?;
+            c.expect(">")?;
+            data
+        }
     } else if c.peek() == Some("{") {
         let record = c.storage(env.layout, types)?;
         global_record(&mut c, &record, budget, env)?
@@ -2164,18 +2188,22 @@ impl Decoder<'_, '_> {
                         // Neither hint reads memory or changes a guest value.
                         return Ok(Inst::Nop);
                     }
-                    if intrinsic == "assume" {
+                    if matches!(intrinsic, "assume" | "trap") {
                         if fast
                             || dst.is_some()
                             || ret != Ty::Void
                             || self.signatures.contains_key(name)
                         {
-                            return Err("invalid assume signature".into());
+                            return Err(format!("invalid {intrinsic} signature"));
                         }
                         c.expect("(")?;
-                        c.expect("i1")?;
-                        c.attributes()?;
-                        let condition = self.value(&mut c, Ty::Int(1))?;
+                        let condition = if intrinsic == "trap" {
+                            None
+                        } else {
+                            c.expect("i1")?;
+                            c.attributes()?;
+                            Some(self.value(&mut c, Ty::Int(1))?)
+                        };
                         c.expect(")")?;
                         if c.0.trim_start().starts_with('#') {
                             c.name('#')?
@@ -2183,6 +2211,9 @@ impl Decoder<'_, '_> {
                                 .map_err(|_| "invalid attribute group")?;
                         }
                         c.end()?;
+                        let Some(condition) = condition else {
+                            return Ok(Inst::Guard(Val::Imm(1)));
+                        };
                         let neg = self.temp_reg()?;
                         self.lowered_prefix.push(Inst::Cmp(
                             neg,
@@ -2386,6 +2417,9 @@ impl Decoder<'_, '_> {
                 let &(id, sig) = self.signatures.get(name).ok_or("unresolved call")?;
                 if sig.variadic {
                     return Err("expected explicit variadic signature".into());
+                }
+                if sig.fast != fast {
+                    return Err("call convention mismatch".into());
                 }
                 if sig.pair.is_some() || sig.ret != ret {
                     return Err("call result type mismatch".into());

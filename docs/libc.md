@@ -1,7 +1,7 @@
 # Guest C library
 
 The linker recognizes LP64 declarations of memcpy, memmove, memset,
-memcmp, bcmp, strcpy, strcmp, strncmp, strlen, strnlen, memchr, strchr, strrchr,
+memcmp, bcmp, strcpy, strdup, strcmp, strncmp, strlen, strnlen, memchr, strchr, strrchr,
 qsort, bsearch, tolower and strtod. It appends matching [byte helpers](../src/libc.ll),
 [ordering helpers](../src/libc-order.ll) and a [decimal wrapper](../src/libc.rs)
 after user functions.
@@ -11,6 +11,10 @@ validation. No native function or host address is required.
 Each helper runs under normal guest initialization, allocation, depth and
 fuel checks. Memory transfers use the existing intrinsics. Byte loops
 stop at the first applicable bound, mismatch, terminator or match.
+The guest `strdup` scans through the first NUL, requests that many bytes
+including the terminator from guest `malloc` and copies them on success.
+A null result from a guest allocator is returned without a write. The
+normal guest resource limits still trap. See the [copy tests](../tests/guest_copies.rs).
 For `strrchr`, the scan records the last matching byte and stops only
 after checking the first NUL. The search key is truncated to eight bits.
 A zero key returns the terminator itself, and a missing key returns null.
@@ -40,6 +44,10 @@ must give a counterexample for every function. This links guest source
 to the mathematical recurrence. It still trusts the small checker and
 LLVM validation and assumes successful loads when a byte is required.
 
+The guest `strdup` scans through the first NUL, requests that many bytes
+including the terminator from guest `malloc` and copies them on success.
+A null result from a guest allocator is returned without a write. The
+normal guest resource limits still trap. See the [copy tests](../tests/guest_copies.rs).
 For the ninth loop, `strrchr`, the checker extracts both comparisons
 and the pointer selection from the guest IR. It verifies that each step
 keeps the previous pointer on a miss, records the current pointer on a
@@ -227,3 +235,12 @@ the caller must supply disjoint accessible ranges. The
 exit predicate, increment and returned pointer. Z3 checks one iteration
 at an arbitrary byte index and observes an arbitrary destination byte.
 Changing any of the four extracted operations must yield a counterexample.
+
+### Floating remainder
+
+The exact declarations `double fmod(double, double)` and
+`float fmodf(float, float)` lower to guest LLVM `frem` at the same
+precision. This covers result values, including the dividend's sign
+when the remainder is zero. Host errno, floating exception flags,
+NaN payload identity and alternate rounding environments are outside
+the guest contract.

@@ -218,3 +218,31 @@ fn literal_array_member_uses_the_element_alignment() {
     .unwrap();
     assert_eq!(remelt::interpreter::run(&module, "f", &[], 256), Ok(321));
 }
+
+#[test]
+fn packed_byte_tables_preserve_run_boundaries() {
+    let ty = "<{ [2 x i8], [3 x i8], [1 x i8] }>";
+    let data = r#"<{ [2 x i8] c"Az", [3 x i8] zeroinitializer, [1 x i8] c"!" }>"#;
+    let module = |ty: &str, data: &str| {
+        parser::parse(&format!(
+            "{LAYOUT}\n@bytes = internal constant {ty} {data}, align 1
+        define i8 @get(i64 %i) {{
+        %p = getelementptr inbounds [6 x i8], ptr @bytes, i64 0, i64 %i
+        %v = load i8, ptr %p
+        ret i8 %v
+        }}"
+        ))
+    };
+    for (init, expected) in [(data, b"Az\0\0\0!"), ("zeroinitializer", &[0; 6])] {
+        let m = module(ty, init).unwrap();
+        for (i, &v) in expected.iter().enumerate() {
+            assert_eq!(interpreter::run(&m, "get", &[i as u64], 32), Ok(v.into()));
+        }
+        assert!(interpreter::run(&m, "get", &[6], 32).is_err());
+    }
+    for bad in ["<{ i8, i32 }>", "<{ [3 x i16] }>", "<{ [6 x i8] }"] {
+        assert!(module(bad, "zeroinitializer").is_err());
+    }
+    assert!(module(ty, data.trim_end_matches('>')).is_err());
+    assert!(module(ty, &data.replace("3 x", "4 x")).is_err());
+}

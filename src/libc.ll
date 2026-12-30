@@ -1,3 +1,13 @@
+define double @fmod(double %a, double %b) {
+entry:
+  %r = frem double %a, %b
+  ret double %r
+}
+define float @fmodf(float %a, float %b) {
+entry:
+  %r = frem float %a, %b
+  ret float %r
+}
 define i32 @tolower(i32 %c) {
 entry:
   %delta = sub i32 %c, 65
@@ -37,6 +47,26 @@ step:
   %next = add i64 %i, 1
   br label %copy
 end:
+  ret ptr %d
+}
+define ptr @strdup(ptr %a) {
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %p = getelementptr i8, ptr %a, i64 %i
+  %x = load i8, ptr %p
+  %next = add i64 %i, 1
+  %zero = icmp eq i8 %x, 0
+  br i1 %zero, label %copy, label %loop
+copy:
+  %d = call ptr @malloc(i64 %next)
+  %missing = icmp eq ptr %d, null
+  br i1 %missing, label %done, label %write
+write:
+  call void @llvm.memcpy.p0.p0.i64(ptr %d, ptr %a, i64 %next, i1 false)
+  br label %done
+done:
   ret ptr %d
 }
 define i64 @strlen(ptr %a) {
@@ -242,6 +272,7 @@ step:
 done:
   ret ptr %best
 }
+declare ptr @malloc(i64)
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1 immarg)
 declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1 immarg)
 declare void @llvm.memset.p0.i64(ptr, i8, i64, i1 immarg)

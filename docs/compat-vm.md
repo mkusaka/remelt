@@ -1,4 +1,4 @@
-# Lua 5.4.7 integer shift operation
+# Lua 5.4.7 VM operations and bytecode finalization
 
 [The VM comparison script](../scripts/compat-vm.sh) uses the public
 [Lua 5.4.7 source archive](https://www.lua.org/ftp/lua-5.4.7.tar.gz).
@@ -45,3 +45,48 @@ After adding variable-shift poison handling, the offline run on x86-64
 Linux with LLVM 19.1.7, Ohm 1.100.0-18 and mold passed all 500,736
 comparisons. Each of -O0, -O1, -O2, -O3, -Os and -Oz passed both with
 and without Remelt's `--opt`. The check includes the failing count 65.
+
+## Values, source locations and bytecode
+
+The [value and bytecode driver](../scripts/compat-lua-values.sh) uses
+the same archive digest. It links unmodified lvm.c, lobject.c, lctype.c and
+lcode.c with a small C client. LLVM internalization and global dead code
+elimination keep the functions reachable from the client. Use matching
+Clang, llvm-link and opt from LLVM 19 on x86-64 Linux.
+
+```sh
+for mode in --interpret --whole --opt; do
+    bash scripts/compat-lua-values.sh "$mode"
+done
+```
+
+Each comparison checks the result and all 192 buffer bytes, including
+untouched canaries. The first 1,417 samples cover integer conversion of
+double and tagged values in all three rounding modes, signed floating
+remainder with Lua's correction, UTF-8 escapes, hexadecimal digit values,
+ceiling log base two and source descriptions. The native executable and
+the translated code use the same Lua source files and host data layout.
+
+Another 288 cases run Lua's final compiler pass on synthetic instruction
+arrays with up to 40 entries. They combine forward chains or cycles of
+jumps, four return and tail call forms, varargs and pending closes.
+The client implements the syntax error callback as a trap. The jump
+distances fit the instruction format by construction. No valid case
+should call the callback. The test compares every rewritten instruction,
+and does not execute the arrays as programs or load arbitrary chunks.
+
+## Binary chunk writer
+
+Run `bash scripts/compat-lua-dump.sh --all` to compile the entire
+upstream ldump.c translation unit with a checked in-memory writer.
+The callback returns a nonzero status before any write beyond its
+specified capacity. The driver records the exact status, length and
+all 256 bytes, including the prefix retained on errors and the untouched
+suffix. Inputs include integers, floats, nil, booleans, optional child
+functions, line information and stripped debug sections.
+
+The native Lua loader and VM execute each complete native chunk and
+check its integer return. Of 256 cases, 156 loaded and executed and
+100 reached the writer's capacity limit. Both interpreter configurations
+matched all 256 native records on x86-64 Linux with Clang 19. The loader
+only receives locally constructed native output.

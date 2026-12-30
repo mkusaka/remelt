@@ -23,13 +23,22 @@ to the Rust compiler.
 | Intrinsics | abs, ctlz, cttz, ctpop, bitreverse, bswap (16/32/64 bits), funnel shifts, signed and unsigned saturating add/sub and signed or unsigned min/max with matching operand shapes |
 | Memory | Plain load and store using consecutive little-endian lanes of at least eight bits, or 8 or 16 packed i1 lanes |
 
+Plain loads and stores also accept one to sixteen default-address-space
+`ptr` lanes. A store must use a register of the same pointer shape. The
+load snapshots all lanes before a following store, even for overlapping
+ranges. Integer vectors of the same width remain distinct. See the
+[overlapping transfer test](../tests/guest_copies.rs).
+
 On x86-64 Linux, `llvm.x86.sse2.pslli.q` and `llvm.x86.sse2.psrli.q`
 shift both 64-bit lanes using one unsigned 32-bit count. A count of
 64 or more clears both lanes. The [native comparison](../tests/vector_funnel.rs)
 checks both directions for 0 through 256 and the largest 32-bit count.
 
 An all-poison input or a typed list with individual poison elements may
-seed an insertion or serve as an unused shuffle operand. Only insertion and permutation can preserve a missing lane.
+seed an insertion or serve as an unused shuffle operand. Insertion and permutation can preserve a missing lane.
+A vector PHI transfers each lane and its poison flag from the same predecessor.
+An overwrite or an unselected arm can discard that flag. Returning a selected
+poison value traps in the checked execution model.
 A poison mask element makes just that output lane missing. In particular,
 Clang can create a vector with an unspecified head before inserting the
 preceding word and applying a three-operand funnel shift. Shift counts

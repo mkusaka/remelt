@@ -75,3 +75,17 @@ jobs:
         run: bash scripts/compat-stack-vm.sh
       - name: Compare Lua VM shifts
         run: bash scripts/compat-vm.sh
+      - name: Compare Lua numeric conversions and source formatting
+        run: bash scripts/compat-lua-values.sh --all
+      - name: Compare Lua chunks with the upstream loader and VM
+        run: bash scripts/compat-lua-dump.sh --all
+      - name: Compare libyaml tokens and events
+        run: |
+          for mode in --interpret --whole --opt; do
+            bash scripts/compat-libyaml.sh "$mode"
+          done
+      - name: Compare libpng scanlines and header primitives
+        run: |
+          for mode in --interpret --whole --opt; do
+            bash scripts/compat-libpng.sh "$mode"
+          done

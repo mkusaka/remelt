@@ -36,8 +36,22 @@ The interpreter runs the original and optimized modules. The other
 modes compile standalone Rust with Remelt's optimization passes disabled
 (`--whole`) or enabled (`--opt`). Each configuration checks 37,449
 one-shot results. Across the four configurations this repeats the
-same input set for 149,796 comparisons. Canonical conversions and custom
-secret tables are outside this check.
+same input set for 149,796 comparisons. User-provided secrets are outside
+this check.
+
+## Canonical bytes and ordering
+
+The same script also runs 72 conversions per configuration. For each of
+12 values it compares the canonical byte sequence with native C at 32,
+64 and 128 bits, then decodes the bytes and checks the resulting words.
+The checks include the bytes surrounding the destinations. Comparing
+the encoded bytes before decoding catches matching errors in the two
+directions.
+
+All 144 ordered pairs of these values go through both `XXH128_cmp` and
+`XXH128_isEqual`, for 288 comparisons per configuration. The cases
+include equal inputs, values differing only in the low or high word,
+unsigned sign boundaries and a non-symmetric byte pattern.
 
 ## Streaming checksums
 

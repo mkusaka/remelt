@@ -34,7 +34,12 @@ impl Decoder<'_, '_> {
         let sig = &self.body.sig;
         for (i, passing) in sig.passing.iter().enumerate() {
             let Some(attr) = passing else { continue };
-            if !self.sysv || sig.variadic || sig.fast {
+            // A byval copy is private to the callee under either convention.
+            // Explicit return slots still require the public C convention.
+            if !self.sysv
+                || sig.variadic
+                || (sig.fast && matches!(attr, RecordPassing::ReturnSlot(_)))
+            {
                 return Err("record parameters require a fixed x86-64 Linux C function".into());
             }
             let (RecordPassing::ByValue(name) | RecordPassing::ReturnSlot(name)) = attr;

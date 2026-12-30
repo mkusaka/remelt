@@ -7,18 +7,31 @@ struct Shape {
     n: usize,
     w: u32,
     float: bool,
+    pointer: bool,
 }
 
 impl Shape {
     fn new(n: usize, ty: Ty) -> Parsed<Self> {
         match ty {
-            Ty::Int(w) => Ok(Self { n, w, float: false }),
-            Ty::Float(w @ (32 | 64)) => Ok(Self { n, w, float: true }),
+            Ty::Int(w) => Ok(Self {
+                n,
+                w,
+                float: false,
+                pointer: false,
+            }),
+            Ty::Float(w @ (32 | 64)) => Ok(Self {
+                n,
+                w,
+                float: true,
+                pointer: false,
+            }),
             _ => Err("expected numeric lane".into()),
         }
     }
     fn ty(self) -> Ty {
-        if self.float {
+        if self.pointer {
+            Ty::Ptr
+        } else if self.float {
             Ty::Float(self.w)
         } else {
             Ty::Int(self.w)
@@ -35,7 +48,7 @@ impl Shape {
     }
 }
 
-// Only insertion and permutation may retain an unobserved poison lane.
+// Insertion and permutation keep missing lanes. PHIs lower them to scalar poison.
 #[derive(Clone)]
 pub(super) struct Vector {
     shape: Shape,
@@ -58,13 +71,28 @@ impl<'a> Cursor<'a> {
     }
 
     fn shape(&mut self) -> Parsed<Shape> {
+        self.operand_shape(false)
+    }
+
+    // Pointer lanes may be moved through memory but never used as numbers.
+    fn operand_shape(&mut self, memory: bool) -> Parsed<Shape> {
         let mut c = self.angles()?;
         let n = c
             .next()?
             .parse::<usize>()
             .map_err(|_| "invalid vector length")?;
         c.expect("x")?;
-        let shape = Shape::new(n, c.ty()?)?;
+        let ty = c.ty()?;
+        let shape = if memory && ty == Ty::Ptr {
+            Shape {
+                n,
+                w: ty.bits(),
+                float: false,
+                pointer: true,
+            }
+        } else {
+            Shape::new(n, ty)?
+        };
         c.end()?;
         if !(1..=16).contains(&n) || !matches!(shape.w, 1 | 8 | 16 | 32 | 64) {
             return Err("unsupported vector shape".into());
@@ -167,6 +195,9 @@ impl Decoder<'_, '_> {
             }
             return Ok(v.lanes.clone());
         }
+        if shape.pointer {
+            return Err("expected loaded pointer lanes".into());
+        }
         Ok(c.constants(shape)?
             .into_iter()
             .map(|v| v.map(Val::Imm))
@@ -188,7 +219,7 @@ impl Decoder<'_, '_> {
                         if source.shape != shape {
                             return Err("vector phi shape mismatch".into());
                         }
-                        *input = concrete(source.lanes[lane])?;
+                        *input = source.lanes[lane].unwrap_or(Val::Poison);
                     }
                 }
             }
@@ -218,7 +249,7 @@ impl Decoder<'_, '_> {
                 u.pos = usize::MAX;
             }
             for (incoming, x) in edges.iter_mut().zip(values) {
-                incoming.push((pred, concrete(x)?));
+                incoming.push((pred, x.unwrap_or(Val::Poison)));
             }
             c.expect("]")?;
             if !c.take(",") {
@@ -532,6 +563,7 @@ impl Decoder<'_, '_> {
                     n: shape.n,
                     w: 1,
                     float: false,
+                    pointer: false,
                 },
                 lanes,
             },
@@ -547,7 +579,7 @@ impl Decoder<'_, '_> {
         mut c: Cursor<'_>,
         dst: Option<usize>,
     ) -> Parsed<Inst> {
-        let mut shape = c.shape()?;
+        let mut shape = c.operand_shape(matches!(op, "load" | "store"))?;
         let Shape { n, w, .. } = shape;
         let mut lanes = Vec::with_capacity(n);
         match op {

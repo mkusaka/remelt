@@ -752,3 +752,35 @@ define i1 @copy(ptr %out) {
     assert_eq!(data, [65, 255, 0, 23, 23]);
     assert!(interpreter::run_with_buffer(&m, "copy", &mut data[..2], &[], 256).is_err());
 }
+
+#[test]
+fn libm_remainder_uses_truncation_and_preserves_signed_zero() {
+    for (name, ty) in [("fmod", "double"), ("fmodf", "float")] {
+        let src = format!(
+            "define {ty} @rem({ty} %x, {ty} %y) {{
+            %r = call {ty} @{name}({ty} %x, {ty} %y)
+            ret {ty} %r
+        }}\ndeclare {ty} @{name}({ty}, {ty})"
+        );
+        assert!(parser::parse(&src.replace(&format!(", {ty})"), ", i64)")).is_err());
+        let m = parser::parse(&src).unwrap();
+        let bits = |v: f64| {
+            if ty == "double" {
+                v.to_bits()
+            } else {
+                u64::from((v as f32).to_bits())
+            }
+        };
+        for (x, y, r) in [
+            (-5.5, 2., -1.5),
+            (5.5, -2., 1.5),
+            (-4., 2., -0.),
+            (2., f64::INFINITY, 2.),
+        ] {
+            assert_eq!(
+                interpreter::run(&m, "rem", &[bits(x), bits(y)], 64),
+                Ok(bits(r))
+            );
+        }
+    }
+}

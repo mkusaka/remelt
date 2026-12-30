@@ -136,9 +136,7 @@ fn reject_bad_reductions_and_incoming_vector_edges() {
         "%x = call <2 x i8> @llvm.fshl.v2i8(<2 x i8> zeroinitializer, <2 x i8> zeroinitializer, <1 x i8> zeroinitializer)",
         "br label %b\nb:\n%v = phi <2 x i8> [ %next, %entry ]\n%next = add <2 x i8> %v, %v",
         "br label %b\nb:\n%v = phi <2 x i8> [ %arg, %entry ]",
-        "br label %b\nb:\n%v = phi <2 x i8> [ poison, %entry ]",
         "%a = add <2 x i8> zeroinitializer, zeroinitializer\nbr label %b\nb:\n%v = phi <2 x i16> [ %a, %entry ]",
-        "%a = insertelement <2 x i8> poison, i8 4, i32 0\nbr label %b\nb:\n%v = phi <2 x i8> [ %a, %entry ]",
     ] {
         let ir = format!("define void @f(i8 %arg) {{\nentry:\n{body}\nret void\n}}\n");
         assert!(parser::parse(&ir).is_err(), "{body}");
@@ -432,5 +430,39 @@ define i8 @lane(i32 %i) {{
         }
         assert!(parser::parse(&ir.replace("i1 true", "i32 1")).is_err());
         assert!(parser::parse(&ir.replace("v2i8", "v4i8")).is_err());
+    }
+}
+
+#[test]
+fn phi_tracks_poison_separately_per_incoming_edge_and_lane() {
+    let ir = "define i8 @f(i1 %take, i1 %hi) {
+entry:
+  br i1 %take, label %left, label %join
+left:
+  %a = insertelement <2 x i8> poison, i8 4, i32 0
+  br label %join
+join:
+  %v = phi <2 x i8> [ poison, %entry ], [ %a, %left ]
+  %w = insertelement <2 x i8> %v, i8 19, i32 1
+  %lo = extractelement <2 x i8> %w, i32 0
+  %top = extractelement <2 x i8> %w, i32 1
+  %r = select i1 %hi, i8 %top, i8 %lo
+  ret i8 %r
+}";
+    for src in [ir.to_owned(), ir.replace("i8 4, i32 0", "i8 4, i32 1")] {
+        let mut m = parser::parse(&src).unwrap();
+        for _ in 0..2 {
+            for take in 0..=1 {
+                assert_eq!(interpreter::run(&m, "f", &[take, 1], 100), Ok(19));
+                let result = interpreter::run(&m, "f", &[take, 0], 100);
+                if take == 1 && src == ir {
+                    assert_eq!(result, Ok(4));
+                } else {
+                    assert!(result.is_err());
+                }
+            }
+            codegen::generate(&m).unwrap();
+            opt::fold(&mut m);
+        }
     }
 }

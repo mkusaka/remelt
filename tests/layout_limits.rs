@@ -69,8 +69,12 @@ fn pair_definitions_reserve_one_ordinary_parameter_for_the_result() {
         .map(|i| format!("i8 %a{i}"))
         .collect::<Vec<_>>()
         .join(", ");
+    let fast =
+        "target triple = \"x86_64-pc-linux-gnu\"\ndefine fastcc {i8, i8} @pair() {\nunreachable\n}";
+    let module = parse(fast).unwrap();
+    assert_eq!(module.functions[0].args, [64]);
     for signature in [
-        "fastcc {i8, i8} @pair()",
+        "fastcc {i8, i8} @pair(i8 %x, ...)",
         "{i8, i8} @pair(i8 %x, ...)",
         "{i8, i8} @pair(ptr sret(%R) %out)",
         &format!("{{i8, i8}} @pair({args})"),

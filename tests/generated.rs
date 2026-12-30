@@ -556,6 +556,9 @@ exit:
     let mut code = generate(&module).unwrap();
     assert!(code.contains("fn step_0_8("));
     assert!(code.contains("while fr.pc.0==2 && fr.pc.1/32==0"));
+    for f in &module.functions {
+        assert!(code.contains(&format!("fr.regs.first_chunk_mut::<{}>()", f.regs)));
+    }
     for n in 1..=48 {
         let fuel = 6 * n + 2;
         let expected = remelt::interpreter::run(&module, "sum", &[n], fuel).unwrap();
@@ -571,6 +574,9 @@ exit:
     );
     code.push_str(
         r#"fn main(){
+        let mut m=Machine::new(100);
+        let short=Frame::new(0,0,m.mark());
+        assert!(matches!(step_0_0(&mut m,&mut vec![],&mut vec![],short),Err("invalid register count")));
         for n in 1..=48 {
             let fuel = 6 * n + 2;
             assert_eq!(dispatch("sum",&[n],fuel),Ok(n*(n+1)/2));
@@ -1057,6 +1063,108 @@ throw:
     }
     code.push('}');
     build_and_run(&code, "unwind-groups");
+}
+
+#[test]
+fn local_dispatch_loops_keep_both_entries_and_charges() {
+    use std::fmt::Write;
+    let mut ir = String::from(
+        r#"
+define i8 @paired(i1 %enter_tail, i8 %limit) {
+entry:
+  br i1 %enter_tail, label %tail, label %head
+head:
+  %h = phi i8 [ 0, %entry ], [ %next, %tail ]
+  %stop = icmp eq i8 %h, %limit
+  br i1 %stop, label %exit, label %tail
+tail:
+  %t = phi i8 [ 9, %entry ], [ %h, %head ]
+  %next = add i8 %t, 1
+  %last = icmp eq i8 %next, 16
+  br i1 %last, label %exit, label %head
+exit:
+  %result = phi i8 [ %h, %head ], [ %next, %tail ]
+  ret i8 %result
+}
+
+define i8 @alone(i8 %limit) {
+entry:
+  br label %body
+body:
+  %i = phi i8 [ 0, %entry ], [ %next, %body ]
+  %next = add i8 %i, 1
+  %done = icmp eq i8 %next, %limit
+  br i1 %done, label %exit, label %body
+exit:
+  ret i8 %next
+}
+
+define i8 @resumed(i8 %limit) {
+entry:
+  br label %body
+body:
+  %i = phi i8 [ 0, %entry ], [ %next, %body ]
+  %next = call i8 @plus_one(i8 %i)
+  %done = icmp eq i8 %next, %limit
+  br i1 %done, label %exit, label %body
+exit:
+  ret i8 %next
+}
+
+define i8 @plus_one(i8 %x) {
+  %value = add i8 %x, 1
+  ret i8 %value
+}
+define i8 @seam(i1 %exit) {
+entry:
+"#,
+    );
+    // A cycle spanning groups 0 and 1 must continue through the dispatcher.
+    for i in 1..=31 {
+        writeln!(ir, " br label %b{i}\nb{i}:").unwrap();
+    }
+    ir.push_str(" br label %b32\nb32:\n br i1 %exit, label %b33, label %b31\nb33:\n");
+    for i in 34..=256 {
+        writeln!(ir, " br label %b{i}\nb{i}:").unwrap();
+    }
+    ir.push_str(" ret i8 73\n}\n");
+    let m = remelt::parser::parse(&ir).unwrap();
+    let mut code = generate(&m).unwrap();
+    assert!(code.contains("(0,1|2,0) => loop"));
+    assert!(code.contains("(1,1,0) => loop"));
+    assert!(!code.contains("(2,1,0) => loop"));
+    assert!(!code.contains("(4,31|32,0)"));
+    code.push_str(
+        r#"fn main() {
+        assert_eq!(run("seam",&[1],257),Ok(73));
+        assert_eq!(run("seam",&[0],257),Err("out of fuel".into()));
+    "#,
+    );
+    // Both entry arms and exits must preserve the predecessor and
+    // charge exactly the blocks visited, including a partially funded lap.
+    for (name, args) in [
+        ("paired", &[0, 0][..]),
+        ("paired", &[0, 4]),
+        ("paired", &[1, 10]),
+        ("paired", &[1, 3]),
+        ("alone", &[4]),
+        ("resumed", &[4]),
+    ] {
+        let cost = (0..=100)
+            .find(|&fuel| remelt::interpreter::run(&m, name, args, fuel).is_ok())
+            .unwrap();
+        let expected = remelt::interpreter::run(&m, name, args, cost).unwrap();
+        writeln!(
+            code,
+            r#"for fuel in 0..={cost} {{
+            let expected=if fuel<{cost} {{Err("out of fuel".to_string())}} else {{Ok({expected})}};
+            assert_eq!(run("{name}",&{args:?},fuel),expected);
+        }}"#
+        )
+        .unwrap();
+    }
+    code.push('}');
+    build_and_run(&code, "local-dispatch");
 }
 
 #[test]

@@ -37,7 +37,8 @@ impl Temp {
             .unwrap();
         assert!(
             out.status.success(),
-            "{name}: {}",
+            "{name} failed with {}: {}",
+            out.status,
             String::from_utf8_lossy(&out.stderr)
         );
         out.stdout
@@ -52,6 +53,7 @@ fn scalar_payloads_match_the_native_itanium_runtime() {
     let run = |name: &str, args: &[&str]| dir.run(name, args);
     let mut driver = String::from("#include <stdio.h>\n");
     let mut native = String::from("int main(){\n");
+    let mut batches = Vec::new();
     let mut modules = String::new();
     let mut generated = String::from("fn main(){\n");
     let mut expected = String::new();
@@ -88,6 +90,7 @@ extern "C" int entry_{id}(int x) {{
         let mut module = parser::parse(&ir).unwrap_or_else(|e| panic!("{ty}: {e}"));
         let symbol = format!("entry_{id}");
         writeln!(driver, "extern \"C\" int {symbol}(int);").unwrap();
+        let mut baseline = String::new();
         for pass in 0..2 {
             if pass == 1 {
                 opt::promote(&mut module);
@@ -103,14 +106,24 @@ extern "C" int entry_{id}(int x) {{
                 r#"for(int x=-64;x<64;++x)printf("%d\n",{symbol}(x));"#
             )
             .unwrap();
-            let name = format!("case_{i}_{pass}");
-            fs::write(
-                dir.0.join(format!("{name}.rs")),
-                codegen::generate(&module).unwrap(),
-            )
-            .unwrap();
-            writeln!(modules, "mod {name};").unwrap();
+            let code = codegen::generate(&module).unwrap();
+            // Compile identical output only once, but exercise both call sites.
+            let name = if pass == 1 && code == baseline {
+                format!("case_{i}_0")
+            } else {
+                let name = format!("case_{i}_{pass}");
+                fs::write(dir.0.join(format!("{name}.rs")), &code).unwrap();
+                writeln!(modules, "mod {name};").unwrap();
+                baseline = code;
+                name
+            };
             writeln!(generated,r#"for x in -64i32..64 {{println!("{{}}",{name}::run("{symbol}",&[x as u64],500).unwrap() as i32);}}"#).unwrap();
+        }
+        // Bound peak compiler memory while keeping the native order.
+        if (i + 1) % 4 == 0 || i + 1 == TYPES.len() {
+            batches.push(modules + &generated + "}");
+            modules = String::new();
+            generated = String::from("fn main(){\n");
         }
     }
     fs::write(dir.0.join("driver.cc"), driver + &native + "}").unwrap();
@@ -119,20 +132,24 @@ extern "C" int entry_{id}(int x) {{
     run("clang++", &inputs);
     let reference = run("./native", &[]);
     assert_eq!(expected.as_bytes(), reference);
-    fs::write(dir.0.join("main.rs"), modules + &generated + "}").unwrap();
-    run(
-        "rustc",
-        &[
-            "--edition=2024",
-            "-Dwarnings",
-            "-C",
-            "link-arg=-fuse-ld=mold",
-            "main.rs",
-            "-o",
-            "translated",
-        ],
-    );
-    assert_eq!(run("./translated", &[]), reference);
+    let mut actual = Vec::new();
+    for batch in batches {
+        fs::write(dir.0.join("main.rs"), batch).unwrap();
+        run(
+            "rustc",
+            &[
+                "--edition=2024",
+                "-Dwarnings",
+                "-C",
+                "link-arg=-fuse-ld=mold",
+                "main.rs",
+                "-o",
+                "translated",
+            ],
+        );
+        actual.extend(run("./translated", &[]));
+    }
+    assert_eq!(actual, reference);
 }
 
 #[test]

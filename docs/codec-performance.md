@@ -84,3 +84,72 @@ executes a large dispatcher or performs frequent allocation and release.
 Both codec baselines were far outside the proposed 2× native goal.
 The shared host showed wide timing variation. Recheck on a quieter
 machine before making performance decisions based on the ratios.
+
+## Local loop dispatch
+
+A separate LZ4 build counted entries with a zero continuation just before
+the inner program-counter match and counted charges at basic block entry.
+The two hottest compression blocks each ran 1,080 times on the fixture
+above. In separate single-call runs, the output bytes and charge counts
+were unchanged after converting adjacent reciprocal branches and
+self-edges to local Rust loops.
+
+| Operation | Charged entries | Inner matches before | Inner matches after |
+| --- | ---: | ---: | ---: |
+| Compression | 4,388 | 4,388 | 2,207 |
+| Expansion | 1,704 | 1,704 | 1,646 |
+
+These are source-level dispatch counts. The compiler can also eliminate
+control flow. Without the counters, 12 rotating rounds on one logical
+processor measured compression medians of 329.543 and 372.047 µs
+before and after, and expansion medians of 121.188 and 110.368 µs.
+The before and after compression ranges were 229.195–1,396.188 and
+225.523–925.406 µs. The executable text grew from 659,921 to 662,296
+bytes. The dispatch reduction is measurable, but these timings do not
+show a consistent speedup.
+
+## Bounding the register file at dispatch
+
+Each generated block group handles one function. Its inner dispatcher
+borrows a fixed-size prefix of the current frame's register vector with
+`first_chunk_mut::<N>()` before matching the program counter. A missing
+prefix yields an error. A successful borrow aliases the original registers,
+so writes are visible to subsequent blocks. Calls and returns can replace
+the frame. Each new dispatch checks the new frame, including continuations.
+This exposes the function's register count to rustc without copying a vector.
+
+To compare two compiler builds, build Remelt in two source trees with
+`cargo build --locked --bin remelt`, one before the register change and
+one after it. Supply both resulting binaries and the LZ4 directory above.
+The build-only mode compiles both generated sources in sequence under
+the same filename, first at default optimization and then with `-O`.
+It checks each executable against both native outputs.
+
+```sh
+python3 scripts/bench-codecs.py lz4 LZ4_DIR BASELINE CANDIDATE --builds
+```
+
+For a toolchain supporting `-Zthreads=1`, set
+`REMELT_BENCH_ONE_THREAD=1` to match the frontend setting below.
+Leave it unset on stable Rust.
+
+For the reachable 306-block LZ4 fixture above, an isolated trial compared
+the earlier vector indexing with a prototype of the prefix borrow. It
+used the same generated Rust and driver except for that binding. The final
+emitter spells the short-frame diagnostic differently. Both variants
+matched native compression and expansion at both optimization levels.
+The commands used one frontend thread, one code generation unit, aborting
+panics, mold, no debug information and no symbol stripping. A Linux
+`wait4` launcher measured compiler process CPU time and maximum RSS.
+File bytes refer to the complete linked executable.
+
+| Rust build | Register access | CPU s | Peak KiB | File bytes |
+| --- | --- | ---: | ---: | ---: |
+| Default | Vector | 14.107 | 203,956 | 1,306,648 |
+| Default | Fixed prefix | 6.371 | 204,880 | 1,004,360 |
+| `-O` | Vector | 19.195 | 242,288 | 915,536 |
+| `-O` | Fixed prefix | 10.502 | 221,948 | 590,512 |
+
+Each row is one compilation on the same busy host. The unoptimized
+peak RSS rose slightly. Repeated runs are needed to quantify timing
+differences. This measures the Rust build, separately from execution.

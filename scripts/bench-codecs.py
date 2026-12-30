@@ -1,6 +1,7 @@
 """Optional Linux compression benchmarks with pinned upstream inputs."""
 from hashlib import sha256
 from pathlib import Path
+import os
 import resource
 import struct
 from statistics import median
@@ -107,7 +108,27 @@ def cpu():
     return r.ru_utime + r.ru_stime
 
 
-def benchmark(root, zlib, source, compilers):
+def measure_build(root, command, label, fixture):
+    # A cumulative RUSAGE_CHILDREN high-water mark would include Clang
+    # and every preceding compiler run. Collect this child separately.
+    previous = Path.cwd()
+    try:
+        os.chdir(root)
+        pid = os.posix_spawnp(command[0], command, os.environ)
+        _, status, usage = os.wait4(pid, 0)
+    finally:
+        os.chdir(previous)
+    if status:
+        sys.exit(f"{label}: compiler failed with wait status {status}")
+    for mode, expected in [("encode", fixture[4096:]), ("decode", fixture[:4096])]:
+        data = subprocess.check_output([root/label, mode, "1"], cwd=root, timeout=180)
+        if data != expected:
+            sys.exit(f"{label} {mode}: output mismatch")
+    print(label, "CPU s", round(usage.ru_utime + usage.ru_stime, 3),
+          "peak KiB", usage.ru_maxrss, "bytes", (root/label).stat().st_size, flush=True)
+
+
+def benchmark(root, zlib, source, compilers, builds=False):
     def run(*args):
         subprocess.run(args, cwd=root, check=True)
 
@@ -142,15 +163,29 @@ def benchmark(root, zlib, source, compilers):
     print("raw bytes", 4096, "packed bytes", len(fixture)-4096, flush=True)
     run("opt", "-S", "-passes=internalize,globaldce",
         "-internalize-public-api-list="+names, "linked.ll", "-o", "reachable.ll")
-    order = ["native"]
+    rustc = ["rustc", "--edition=2024", "-Funsafe-code", "-Dwarnings",
+             "-Clink-arg=-fuse-ld=mold", "-Ccodegen-units=16" if zlib else "-Ccodegen-units=1",
+             "-Cpanic=abort"]
+    sources = {}
     for label, compiler in zip(["baseline", "candidate"], compilers):
         flags = ["--zero-malloc"] if zlib else []
         code = subprocess.check_output([compiler, "emit", "reachable.ll", "--opt", *flags],
                                        cwd=root, text=True)
-        (root/"generated.rs").write_text(code+"\nconst ZLIB:bool="+str(zlib).lower()+";\n"+RUST)
-        run("rustc", "--edition=2024", "-Funsafe-code", "-Dwarnings", "-O",
-            "-Clink-arg=-fuse-ld=mold", "-Ccodegen-units=16" if zlib else "-Ccodegen-units=1", "-Cpanic=abort",
-            "generated.rs", "-o", label)
+        sources[label] = code+"\nconst ZLIB:bool="+str(zlib).lower()+";\n"+RUST
+    if builds:
+        if os.environ.get("REMELT_BENCH_ONE_THREAD") == "1":
+            rustc.append("-Zthreads=1")
+        for mode, options in [("default", []), ("optimized", ["-O"])]:
+            for label, source_text in sources.items():
+                (root/"generated.rs").write_text(source_text)
+                name = mode+"-"+label
+                measure_build(root, [*rustc, *options, "generated.rs", "-o", name], name, fixture)
+        return
+
+    order = ["native"]
+    for label, source_text in sources.items():
+        (root/"generated.rs").write_text(source_text)
+        run(*rustc, "-O", "generated.rs", "-o", label)
         order.append(label)
 
     for mode, expected in [("encode", fixture[4096:]), ("decode", fixture[:4096])]:
@@ -175,8 +210,11 @@ def benchmark(root, zlib, source, compilers):
 if __name__ == "__main__":
     if sys.platform != "linux" or sys.byteorder != "little" or struct.calcsize("L") != 8:
         sys.exit("requires little-endian Linux with 64-bit unsigned long")
+    builds = sys.argv[-1] == "--builds"
+    if builds:
+        sys.argv.pop()
     if len(sys.argv) not in (4, 5) or sys.argv[1] not in ("lz4", "zlib"):
-        sys.exit("bench-codecs.py lz4|zlib LZ4_DIR|ZLIB_ARCHIVE BASELINE [CANDIDATE]")
+        sys.exit("bench-codecs.py lz4|zlib LZ4_DIR|ZLIB_ARCHIVE BASELINE [CANDIDATE] [--builds]")
     inputs, *binaries = [Path(x).resolve() for x in sys.argv[2:]]
     with tempfile.TemporaryDirectory() as tmp:
-        benchmark(Path(tmp), sys.argv[1] == "zlib", inputs, binaries)
+        benchmark(Path(tmp).resolve(), sys.argv[1] == "zlib", inputs, binaries, builds)

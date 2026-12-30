@@ -86,3 +86,29 @@ define i32 @probe() {
     .unwrap();
     assert_eq!(m.functions.len(), 1);
 }
+
+#[test]
+fn trap_stops_only_the_selected_guest_path() {
+    let ir = "declare void @llvm.trap()
+    define i32 @probe(i1 %take) {
+        br i1 %take, label %fail, label %ok
+    fail:
+        call void @llvm.trap() #1
+        unreachable
+    ok:
+        ret i32 9
+    }";
+    let mut m = parse(ir).unwrap();
+    for _ in 0..2 {
+        assert_eq!(run(&m, "probe", &[0], 100), Ok(9));
+        assert!(run(&m, "probe", &[1], 100).is_err());
+        opt::fold(&mut m);
+    }
+    for bad in [
+        "call void @llvm.trap(i1 1)",
+        "call i32 @llvm.trap()",
+        "call void @llvm.trap() #x",
+    ] {
+        assert!(parse(&ir.replace("call void @llvm.trap() #1", bad)).is_err());
+    }
+}

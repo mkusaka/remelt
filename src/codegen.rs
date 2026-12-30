@@ -517,14 +517,42 @@ impl Default for Instance { fn default()->Self { Self::new() } }
         s.push_str(LOOP);
     }
     for (id, f) in module.functions.iter().enumerate() {
+        let mut paired = false;
         for (block, insts) in f.blocks.iter().enumerate() {
             if split && block % GROUP == 0 {
                 // Reuse the current helper while the outer dispatch key is unchanged.
                 // This also covers call continuations, which must skip entry fuel.
                 let group = block / GROUP;
-                writeln!(s,"#[inline(never)] fn step_{id}_{group}(m:&mut Machine,callers:&mut Vec<Frame>,phis:&mut Vec<(usize,u64)>,mut fr:Frame)->Trap<std::ops::ControlFlow<u64,Frame>>{{while fr.pc.0=={id} && fr.pc.1/{GROUP}=={group} {{let r=&mut fr.regs;match fr.pc {{").unwrap();
+                // A group belongs to one function. Reborrow its register
+                // prefix on each dispatch, including after a frame change.
+                // This gives rustc constant bounds without copying the file.
+                let regs = f.regs;
+                writeln!(s,"#[inline(never)] fn step_{id}_{group}(m:&mut Machine,callers:&mut Vec<Frame>,phis:&mut Vec<(usize,u64)>,mut fr:Frame)->Trap<std::ops::ControlFlow<u64,Frame>>{{while fr.pc.0=={id} && fr.pc.1/{GROUP}=={group} {{let r=fr.regs.first_chunk_mut::<{regs}>().ok_or(\"invalid register count\")?;match fr.pc {{").unwrap();
             }
-            writeln!(s, "({id},{block},0) => {{\nm.charge({})?;", insts.len()).unwrap();
+            // Keep each original branch and charge. A selected edge
+            // simply reaches its next arm without repeating the PC match.
+            let tail = paired;
+            paired = split
+                && !tail
+                && (block + 1) % GROUP != 0
+                && local_edge(insts, block + 1)
+                && f.blocks
+                    .get(block + 1)
+                    .is_some_and(|next| local_edge(next, block));
+            let repeat = split && !paired && !tail && local_edge(insts, block);
+            if paired {
+                writeln!(
+                    s,
+                    "({id},{block}|{},0) => loop {{ if fr.pc.1 == {block} {{",
+                    block + 1
+                )
+                .unwrap();
+            } else if repeat {
+                writeln!(s, "({id},{block},0) => loop {{").unwrap();
+            } else if !tail {
+                writeln!(s, "({id},{block},0) => {{").unwrap();
+            }
+            writeln!(s, "m.charge({})?;", insts.len()).unwrap();
             // Read every incoming edge from the old register state before committing any value.
             let phis = insts
                 .iter()
@@ -657,7 +685,15 @@ let mut child=Frame::new(id,count,m.mark());
                     return Err("generated source size limit".into());
                 }
             }
-            s.push_str("},\n");
+            if paired {
+                writeln!(s, "if fr.pc.1 != {} {{ break; }} }}", block + 1).unwrap();
+            } else {
+                if tail || repeat {
+                    let head = if tail { block - 1 } else { block };
+                    writeln!(s, "if fr.pc.1 != {head} {{ break; }}").unwrap();
+                }
+                s.push_str("},\n");
+            }
             if split && ((block + 1) % GROUP == 0 || block + 1 == f.blocks.len()) {
                 s.push_str(
                     r#"_=>return Err("invalid block"),}}
@@ -674,6 +710,28 @@ let mut child=Frame::new(id,count,m.mark());
         return Err("generated source size limit".into());
     }
     Ok(s)
+}
+
+// Call continuations and unwind pads can change the frame or resume
+// position inside a block. Only ordinary branches stay in a local loop.
+fn local_edge(insts: &[Inst], target: usize) -> bool {
+    let branches = match insts.last() {
+        Some(Inst::Br(to)) => *to == target,
+        Some(Inst::Cond(_, yes, no)) => *yes == target || *no == target,
+        _ => false,
+    };
+    branches
+        && !insts.iter().any(|i| {
+            matches!(
+                i,
+                Inst::Call(..)
+                    | Inst::Indirect(..)
+                    | Inst::Invoke(..)
+                    | Inst::Landing(..)
+                    | Inst::Raise(..)
+                    | Inst::RaiseTo(..)
+            )
+        })
 }
 
 // Rust destructuring assignment evaluates the complete RHS before touching

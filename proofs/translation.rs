@@ -284,6 +284,49 @@ proof fn local_dispatch(pc: spec_fn(int) -> Pc, current: spec_fn(int) -> Group,
     finite_trace(a, b, same, start, start, fuel);
 }
 
+// A local loop has a fixed function and header, and predicts the next
+// branch target (header or adjacent latch). Ordinary branches clear the
+// continuation. A failed prediction returns to the complete dispatcher.
+type LocalBranch = (nat, nat, nat);
+spec fn predicted(pc: spec_fn(int) -> Pc, branch: spec_fn(int) -> Option<LocalBranch>,
+                  body: Helper) -> Machine {
+    |s:int| match branch(s) {
+        Some((f, header, target)) if pc(s).1 == target =>
+            body((f, header / 32), (f, target, 0), s),
+        _ => routed(pc, body)(s),
+    }
+}
+
+proof fn branch_dispatch(pc: spec_fn(int) -> Pc, branch: spec_fn(int) -> Option<LocalBranch>,
+                         body: Helper, start: int, fuel: nat)
+    requires forall|s:int| match #[trigger] branch(s) {
+        Some((f, header, target)) => pc(s).0 == f && pc(s).2 == 0 &&
+            (target == header || (target == header+1 && header%32 < 31)),
+        None => true,
+    },
+    ensures run(routed(pc,body),start,fuel) == run(predicted(pc,branch,body),start,fuel),
+{
+    let a = routed(pc,body);
+    let b = predicted(pc,branch,body);
+    let same = |x:int,y:int| x == y;
+    assert forall|x:int,y:int| #[trigger] same(x,y)
+        implies matches_step(a(x),b(y),same) by {
+        if let Some((f, header, target)) = branch(x) {
+            assert(header / 32 == target / 32);
+            if pc(x).1 == target {
+                assert(pc(x) == (f,target,0));
+            }
+        }
+        assert(a(x) == b(y));
+        match a(x).action {
+            Action::Next(_) => (),
+            Action::Return(_) => (),
+            Action::Trap(_) => (),
+        };
+    }
+    finite_trace(a,b,same,start,start,fuel);
+}
+
 // Two charged entries, with distinct state encodings in each stage.
 spec fn example(base: int, fail: bool) -> Machine {
     |s: int| if s == base {

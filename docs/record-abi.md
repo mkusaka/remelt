@@ -14,6 +14,9 @@ C source and the checks at O0 and O2.
   initialization state. All uses in the body see the private copy.
   The normal frame restore reclaims it. Allocation and copying use the
   usual memory and fuel checks.
+  This also applies to fixed `fastcc` by-value arguments. The function
+  and its callers must agree on the convention. Hidden return slots
+  still require the ordinary C convention.
 - Direct calls must match the attribute and named type of each argument.
   Indirect calls restrict candidate functions by the same convention.
   Ordinary opaque pointers remain distinct from either convention.

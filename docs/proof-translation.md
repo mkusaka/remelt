@@ -1,7 +1,7 @@
 # Finite traces and local rewrites
 
 Run `verus proofs/translation.rs` from the repository root. Verus
-`0.2026.12.27.fb52791` reported **11 verified, 0 errors** for
+`0.2026.12.27.fb52791` reported **12 verified, 0 errors** for
 [the model](../proofs/translation.rs), including termination checks.
 
 The premise-free `pipeline_witness` uses three different state encodings,
@@ -37,6 +37,18 @@ charge and an abstract observation chosen by the simulation.
   counter and state. Applying `finite_trace` gives identical observations,
   remaining fuel and terminal outcomes. The model assumes each helper
   implements the same step, including any uncharged call continuations.
+- `branch_dispatch` models bypassing an inner program-counter match.
+  A self-edge repeats the same arm. Adjacent mutually branching blocks
+  share one loop in the same 32-block helper. The entry match accepts
+  either block with continuation zero. Entering the second arm skips the
+  first one. Each arm keeps its charge, PHI reads, side effects and branch
+  assignment. Only a matching target continues locally. A different
+  target exits the loop for normal dispatch. The model assumes the branch
+  preserves the function and resets the continuation to zero. It proves
+  the selected block, group and trace agree for arbitrary fuel, including
+  exhaustion between arms. The emitter excludes calls and unwind paths
+  from this shortcut. The proof does not establish recognizer correctness.
+
 
 ## Optimizer
 
