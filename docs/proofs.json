@@ -1275,7 +1275,7 @@
       "tool": "Z3 4.16.0",
       "source": "proofs/scalar_rows.py",
       "kind": "predicate",
-      "scope": "Check nested scalar row admission and shape guards, partial products, budget and append induction, and low-byte encoding. Assume structural equality and scalar resolution. Check byte-string escape lengths and hexadecimal extraction. Sixteen controls."
+      "scope": "Check nested scalar row admission and shape guards, partial products, budget and append induction, and low-byte encoding. Assume structural equality and scalar resolution. Check byte-string escape lengths and hexadecimal extraction. Check scalar floating globals for 32- and 64-bit little-endian round trips, zero initialization and byte budgets assuming parsed literal bits. Nineteen controls."
     },
     {
       "tool": "Z3 4.16.0",
@@ -1314,7 +1314,7 @@
     "src/libc.rs": "cfea23a76fa2a9a5909b18c3440442cd0381eab8b2745686f13155ad1b0ef6b7",
     "src/main.rs": "e3c851d3a838eda0a8a7e0b358470eb40e176296e406df78b9863426fe2ca4af",
     "src/opt.rs": "319d4bf498e60623d340f00d27efc33a3f35ec36db5a68d5e178f6ab142eeb75",
-    "src/parser.rs": "2a19c9d51904e81b94d83e06f106f8159678885d1fb282d8b6c963f2b4b8db16",
+    "src/parser.rs": "a21a4ef40c8aee223980998c85abb0bb11a0c99709054f8fa33e4cf1b4d76259",
     "src/poison.rs": "e898f138064b3a51da4d7b1d5a8560f2d9d5e3feedbbee6a7aa1ef07ea88a4fa",
     "src/proofs.rs": "6d2b009a736cf2f6fad45798cb750cbc2cac8f3c9dcac1ef50b1032c4b4c5814",
     "src/properties.rs": "dca15b33897af10972df17c02965628ef26d0d40271c1d2a2df088478cee6997",
@@ -1454,7 +1454,7 @@
     "proofs/shift_flags.py": "c287671238f788d7a61fc45043c6a8e6ab201f0f21c907344946aef2cc20d990",
     "proofs/string_intervals.py": "e548b7307e04c854fd74271d9c5925f1f5a014324180d031bb1904932c61dcc5",
     "proofs/format_path.py": "85c8daeeca9dab35ccdc2a0b8c520bb7c9621a023769af8af52453d7fbae6132",
-    "proofs/scalar_rows.py": "566f5699fdc701a3a390e13fb3e48ae30256650b35181becfa5d7bc3b61e8890",
+    "proofs/scalar_rows.py": "c822c1e717a9c0f406ac8502a1da6a6b8daee63cb88da476eb01a8bf2601f439",
     "proofs/local_static.py": "77291128f2498d3ca0fde7d8f9cf983c88273ac4d0f6144e8097af4a91049252",
     "src/local_static.rs": "7430a515580a02cd7510c0e369a4f0753d6c76ca4f48efa228f78982402bfe4b"
   },

@@ -20,11 +20,13 @@ fn native_float_bits_match_both_engines() {
     fs::write(
         tmp.join("float.c"),
         r#"
+ static float factor = 1.25f;
+ static double step = 0.125;
  float adjust(float x, float y) {
-    return x < y ? x * 1.25f + y : x / 3.0f - y;
+    return x < y ? x * factor + y : x / 3.0f - y;
  }
  double scale(double x, int n) {
-    return (double)((float)x) - (double)n * 0.125;
+    return (double)((float)x) - (double)n * step;
  }
  "#,
     )

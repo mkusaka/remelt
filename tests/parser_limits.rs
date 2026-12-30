@@ -90,7 +90,9 @@ fn global_initializer_payloads_respect_declared_shape() {
         "[1 x i8] [i8 -129]",
         "i32 true",
         "i32 false",
-        "double 0.0",
+        "double true",
+        "float 0.1",
+        "float 0x7FF8000000000001",
         "i8 1, align 1, align 1",
         "i8 1, !dbg !x",
     ] {

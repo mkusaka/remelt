@@ -6,6 +6,11 @@ The runtime carries bit patterns in `u64` registers. Binary32 occupies the low
 The return value uses the same representation. Virtual memory remains
 little-endian.
 
+Scalar `float` and `double` globals accept the same decimal and hexadecimal
+literals as floating array elements. A `zeroinitializer` produces positive
+zero. An explicit `-0.0` retains its sign. Binary32 initializers must narrow
+exactly, including the payload of a hexadecimal NaN.
+
 ## Operations
 
 - `fadd`, `fsub`, `fmul`, `fdiv` and `frem` use the declared precision.

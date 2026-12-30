@@ -152,6 +152,72 @@ def bytes_query(info):
 """
 
 
+def scalar_global(source):
+    # Model parsed literal bits as arbitrary words. This includes signed
+    # zero and NaN payloads without assuming a host floating-point mode.
+    body, = re.findall(r"^fn constant_global\(.*?^}", source, re.M | re.S)
+    template = '''} else if c.peek() == Some("[") {
+        constant_array(&mut c, budget, env)?
+    } else {
+        let ty = c.ty()?;
+        if !matches!(ty, Ty::Int(8 | 16 | 32 | 64) | Ty::Float(32 | 64)) {
+            return Err("unsupported global width".into());
+        }
+        let n = ty.bytes()?;
+        if n @LIMIT budget {return Err("global byte budget exceeded".into());}
+        let bits = if c.take("zeroinitializer") {
+            @ZERO
+        } else if matches!(ty, Ty::Float(_)) {
+            let Val::Imm(bits) = float_constant(c.next()?, ty.bits())? else {
+                return Err("expected floating constant".into());
+            };
+            bits
+        } else {
+            int_literal(c.next()?, ty.bits())?
+        };
+        bits.to_@ENDIAN_bytes()[..n].to_vec()
+    };
+    let mut aligned = false;'''
+    pattern = re.escape(compact(template)).replace("@LIMIT", "(>|>=)")
+    pattern = pattern.replace("@ZERO", "([01])").replace("@ENDIAN", "(le|be)")
+    (limit, zero, endian), = re.findall(pattern, compact(body))
+    reject = "bvugt" if limit == ">" else "bvuge"
+    terms = []
+    for size in (4, 8):
+        # Reconstruct a little-endian guest load from the selected prefix.
+        order = range(size) if endian == "le" else range(7, 7 - size, -1)
+        parts = [f"((_ extract {8*i+7} {8*i}) stored)" for i in order]
+        word = parts[0]
+        for part in parts[1:]:
+            word = f"(concat {part} {word})"
+        terms.append(f"""(let ((fits (bvuge budget (_ bv{size} 64))))
+            (or (= fits ({reject} (_ bv{size} 64) budget))
+                (and fits (distinct {word}
+                    (ite clear (_ bv0 {8*size}) ((_ extract {8*size-1} 0) literal))))))""")
+    return f"""(set-logic QF_BV)
+(declare-const literal (_ BitVec 64))
+(declare-const budget (_ BitVec 64))
+(declare-const clear Bool)
+(define-fun stored () (_ BitVec 64) (ite clear (_ bv{zero} 64) literal))
+(assert (or {' '.join(terms)}))
+"""
+
+
+def check_scalar_globals(src, solver):
+    checks = [scalar_global(src)]
+    for before, after in [
+        ("n > budget", "n >= budget"),
+        ('c.take("zeroinitializer") {\n            0', 'c.take("zeroinitializer") {\n            1'),
+        ("bits.to_le_bytes()[..n]", "bits.to_be_bytes()[..n]"),
+    ]:
+        checks.append(scalar_global(src.replace(before, after)))
+    script = "".join(q + "(check-sat)\n(reset)\n" for q in checks)
+    answers = subprocess.check_output([solver, "-in"], input=script, text=True, timeout=30)
+    if answers.split() != ["unsat", "sat", "sat", "sat"]:
+        raise ValueError(f"review scalar globals: {answers}")
+    print("Floating global byte order, zero fill, budget and three controls verified")
+
+
 def byte_string(source):
     body, = re.findall(r"^fn byte_string\(.*?^}", source, re.M | re.S)
     template = r'''fn byte_string(c: &mut Cursor<'_>, out: &mut Vec<u8>, expected: usize) -> Parsed<()> {
@@ -257,6 +323,7 @@ def check_strings(src):
 if __name__ == "__main__":
     src = Path("src/parser.rs").read_text()
     check_strings(src)
+    check_scalar_globals(src, sys.argv[1])
     info = extract(src)
     tests = [admission(info), size_step(info), bytes_query(info)]
     for model, before, after in [

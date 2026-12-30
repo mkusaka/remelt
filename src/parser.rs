@@ -1137,26 +1137,28 @@ fn constant_global(
             .get(c.record_name()?)
             .ok_or("unknown global record type")?;
         global_record(&mut c, record, budget, env)?
+    } else if c.peek() == Some("[") {
+        constant_array(&mut c, budget, env)?
     } else {
-        if c.0.trim_start().starts_with('i') {
-            let ty = c.ty()?;
-            let w = ty.integer()?;
-            if !matches!(w, 8 | 16 | 32 | 64) {
-                return Err("unsupported global width".into());
-            }
-            let n = ty.bytes()?;
-            if n > budget {
-                return Err("global byte budget exceeded".into());
-            }
-            let bits = if c.take("zeroinitializer") {
-                0
-            } else {
-                int_literal(c.next()?, w)?
-            };
-            bits.to_le_bytes()[..n].to_vec()
-        } else {
-            constant_array(&mut c, budget, env)?
+        let ty = c.ty()?;
+        if !matches!(ty, Ty::Int(8 | 16 | 32 | 64) | Ty::Float(32 | 64)) {
+            return Err("unsupported global width".into());
         }
+        let n = ty.bytes()?;
+        if n > budget {
+            return Err("global byte budget exceeded".into());
+        }
+        let bits = if c.take("zeroinitializer") {
+            0
+        } else if matches!(ty, Ty::Float(_)) {
+            let Val::Imm(bits) = float_constant(c.next()?, ty.bits())? else {
+                return Err("expected floating constant".into());
+            };
+            bits
+        } else {
+            int_literal(c.next()?, ty.bits())?
+        };
+        bits.to_le_bytes()[..n].to_vec()
     };
     let mut aligned = false;
     let mut grouped = false;
@@ -3380,6 +3382,25 @@ pub fn parse_with_guest_globals(input: &str, symbols: &[&str]) -> Parsed<Module>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scalar_float_globals_preserve_bits() {
+        let m = parse(
+            "@a = private constant float -0.0, align 4
+@b = internal global double 0x7FF8000000000042, align 8
+@c = private constant float zeroinitializer
+@d = internal constant double 0.0
+define i64 @probe() {
+  %v = load i64, ptr @b
+  ret i64 %v
+}",
+        )
+        .unwrap();
+        assert_eq!(m.globals[0], (-0.0f32).to_le_bytes());
+        assert_eq!(m.writable[0], 0x7ff8_0000_0000_0042u64.to_le_bytes());
+        assert_eq!(m.globals[1], [0; 4]);
+        assert_eq!(m.globals[2], [0; 8]);
+    }
 
     #[test]
     fn preserve_global_bytes_and_distinguish_trailing_metadata() {
