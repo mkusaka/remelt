@@ -79,6 +79,32 @@ impl<'a> Cursor<'a> {
     }
 }
 
+impl<'a> Cursor<'a> {
+    // Clang quotes qualified C++ record names because a colon normally
+    // terminates a token. Keep this syntax local to type positions.
+    fn record_name(&mut self) -> Parsed<&'a str> {
+        let Some(rest) = self.0.trim_start().strip_prefix("%\"") else {
+            return self.name('%');
+        };
+        let (name, tail) = rest.split_once('"').ok_or("unterminated record name")?;
+        let path = name
+            .strip_prefix("class.")
+            .or_else(|| name.strip_prefix("struct."))
+            .ok_or("unsupported qualified record")?;
+        if name.len() > 256
+            || !path.contains("::")
+            || !path.split("::").all(|part| {
+                part.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                    && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            })
+        {
+            return Err("unsupported qualified record".into());
+        }
+        self.0 = tail;
+        Ok(name)
+    }
+}
+
 fn valid_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 256
@@ -176,6 +202,15 @@ impl Ty {
             _ => Err("unsupported memory layout".into()),
         }
     }
+    // A non-atomic i24 access touches three bytes. Its allocation
+    // stride can include padding, so do not use this for layout or GEP.
+    fn access_bytes(self) -> Parsed<usize> {
+        match self {
+            Self::Int(24) => Ok(3),
+            _ => self.bytes(),
+        }
+    }
+
     fn float_width(self) -> Parsed<u32> {
         match self {
             Self::Float(w) => Ok(w),
@@ -192,6 +227,7 @@ impl Ty {
 
 #[derive(Clone)]
 struct Storage {
+    packed: bool,
     size: usize,
     element: Option<(usize, Option<String>)>,
     align: usize,
@@ -221,6 +257,7 @@ fn gep_array_span(count: usize, stride: usize) -> Result<usize, &'static str> {
 impl Storage {
     fn empty_record() -> Self {
         Self {
+            packed: false,
             size: 0,
             align: 1,
             depth: 1,
@@ -256,6 +293,7 @@ struct Records<'a> {
     pending: BTreeMap<&'a str, (usize, Cursor<'a>)>,
     resolved: BTreeMap<&'a str, Storage>,
     layout: StructLayout,
+    explicit_layout: bool,
 }
 
 impl<'a> Records<'a> {
@@ -278,20 +316,29 @@ impl<'a> Records<'a> {
     }
 
     fn fields(&mut self, c: &mut Cursor<'a>, depth: u8) -> Parsed<Storage> {
+        // An explicitly packed outer record does not change the
+        // stride or internal padding of any of its field types.
+        let packed = self.explicit_layout && c.take("<");
+        let field_align = |natural| if packed { 1 } else { natural };
         if !self.layout.natural || !c.take("{") {
-            return Err("expected natural unpacked struct".into());
+            return Err("expected supported struct layout".into());
         }
         let mut record = Storage::empty_record();
+        record.packed = packed;
         loop {
             if c.0.trim_start().starts_with('%') {
-                let name = c.name('%')?;
+                let name = c.record_name()?;
                 self.resolve(name, depth + 1)?;
                 let nested = &self.resolved[name];
                 record.depth = record.depth.max(nested.depth + 1);
                 if record.depth > 16 {
                     return Err("named struct nesting limit".into());
                 }
-                record.push_field(nested.size, nested.align, Member::Named(name.to_owned()))?;
+                record.push_field(
+                    nested.size,
+                    field_align(nested.align),
+                    Member::Named(name.to_owned()),
+                )?;
             } else if c.take("[") {
                 let count = c
                     .next()?
@@ -299,7 +346,7 @@ impl<'a> Records<'a> {
                     .map_err(|_| "invalid array field length")?;
                 c.expect("x")?;
                 let (elem, align, kind) = if c.0.trim_start().starts_with('%') {
-                    let name = c.name('%')?;
+                    let name = c.record_name()?;
                     self.resolve(name, depth + 1)?;
                     let nested = &self.resolved[name];
                     record.depth = record.depth.max(nested.depth + 1);
@@ -316,18 +363,25 @@ impl<'a> Records<'a> {
                     .checked_mul(elem)
                     .filter(|&n| n > 0 && n <= 16 * 1024 * 1024)
                     .ok_or("array field size outside permitted range")?;
-                record.push_field(size, align, kind)?;
+                record.push_field(size, field_align(align), kind)?;
             } else if c.0.trim_start().starts_with('<') {
                 let (size, stride) = c.vector_storage(self.layout)?;
-                record.push_field(size, size, stride.map_or(Member::PackedMask, Member::Array))?;
+                record.push_field(
+                    size,
+                    field_align(size),
+                    stride.map_or(Member::PackedMask, Member::Array),
+                )?;
             } else {
                 let (ty, bytes) = c.scalar_field(self.layout)?;
-                record.push_field(bytes, bytes, Member::Scalar(ty))?;
+                record.push_field(bytes, field_align(bytes), Member::Scalar(ty))?;
             }
             if c.take("}") {
                 break;
             }
             c.expect(",")?;
+        }
+        if packed {
+            c.expect(">")?;
         }
         c.end()?;
         Ok(record.finish())
@@ -447,7 +501,7 @@ impl Cursor<'_> {
     ) -> Parsed<std::borrow::Cow<'s, Storage>> {
         use std::borrow::Cow;
         if self.0.trim_start().starts_with('%') {
-            let name = self.name('%')?;
+            let name = self.record_name()?;
             return types
                 .get(name)
                 .map(Cow::Borrowed)
@@ -510,7 +564,7 @@ impl Cursor<'_> {
                 if count == 0 {
                     return Err("empty array of records".into());
                 }
-                let name = self.name('%')?;
+                let name = self.record_name()?;
                 (
                     types.get(name).ok_or("unknown array record")?.size,
                     Some(name.to_owned()),
@@ -1080,7 +1134,7 @@ fn constant_global(
         global_record(&mut c, &record, budget, env)?
     } else if c.0.trim_start().starts_with('%') {
         let record = types
-            .get(c.name('%')?)
+            .get(c.record_name()?)
             .ok_or("unknown global record type")?;
         global_record(&mut c, record, budget, env)?
     } else {
@@ -2094,7 +2148,7 @@ impl Decoder<'_, '_> {
             }
             "load" => {
                 let t = c.ty()?;
-                t.bytes()?;
+                t.access_bytes()?;
                 c.expect(",")?;
                 let (_, p) = self.memory_pointer(&mut c)?;
                 c.memory_suffix()?;
@@ -2102,7 +2156,7 @@ impl Decoder<'_, '_> {
             }
             "store" => {
                 let (t, v) = self.typed(&mut c)?;
-                t.bytes()?;
+                t.access_bytes()?;
                 c.expect(",")?;
                 let (_, p) = self.memory_pointer(&mut c)?;
                 c.memory_suffix()?;
@@ -2970,6 +3024,7 @@ include!("cleanup.rs");
 include!("callbr.rs");
 include!("exceptions.rs");
 include!("class_tables.rs");
+include!("local_static.rs");
 include!("funclets.rs");
 
 /// Parse and validate scalar Clang assembly. Reject unsupported constructs before emission.
@@ -2995,7 +3050,8 @@ pub fn parse_with_guest_globals(input: &str, symbols: &[&str]) -> Parsed<Module>
     if input.contains('\x01') {
         return Err("reserved internal opcode".into());
     }
-    let class_input = class_tables(input)?;
+    let initialized = local_static(input)?;
+    let class_input = class_tables(&initialized)?;
     let input = class_input.as_ref();
     let normalized = if input.contains("@__CxxFrameHandler3")
         && input.lines().any(|line| {
@@ -3148,13 +3204,14 @@ pub fn parse_with_guest_globals(input: &str, symbols: &[&str]) -> Parsed<Module>
     });
     let mut records = Records {
         layout,
+        explicit_layout: struct_layout.is_some(),
         pending: BTreeMap::new(),
         resolved: BTreeMap::new(),
     };
     for (line, source) in type_lines {
         let mut c = Cursor(source);
         let name = (|| -> Parsed<&str> {
-            let name = c.name('%')?;
+            let name = c.record_name()?;
             c.expect("=")?;
             c.expect("type")?;
             Ok(name)

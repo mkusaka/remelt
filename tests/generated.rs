@@ -1244,6 +1244,40 @@ exit:
     );
     ir.push_str(
         r#"
+define i8 @chain(i1 %skip, i1 %exit) {
+entry:
+  br i1 %skip, label %join, label %first
+first:
+  %v = add i8 6, 2
+  br i1 %exit, label %done, label %second
+second:
+  %w = add i8 %v, 1
+  br label %join
+join:
+  %joined = phi i8 [ 5, %entry ], [ %w, %second ]
+  br label %done
+done:
+  %result = phi i8 [ %joined, %join ], [ %v, %first ]
+  ret i8 %result
+}
+define i8 @changing(ptr %fixed, ptr %initial, ptr %other, i1 %skip) {
+entry:
+  br label %head
+head:
+  %rolling = phi ptr [ %initial, %entry ], [ %other, %tail ]
+  %again = phi i1 [ true, %entry ], [ false, %tail ]
+  br i1 %skip, label %unused, label %tail
+tail:
+  %probe = getelementptr i8, ptr %fixed, i64 0
+  %byte = load i8, ptr %probe
+  %current = load i8, ptr %rolling
+  %sum = add i8 %byte, %current
+  br i1 %again, label %head, label %exit
+exit:
+  ret i8 %sum
+unused:
+  ret i8 0
+}
 define i64 @hinted(ptr %base, i64 %offset, i64 %limit) {
 entry:
   %origin = getelementptr i8, ptr %base, i64 %offset
@@ -1273,6 +1307,13 @@ exit:
     assert!(code.contains("(1,1,0) => loop"));
     assert!(!code.contains("(2,1,0) => loop"));
     assert!(!code.contains("(4,31|32,0)"));
+    assert!(code.contains("(4,28,0) => {"));
+    assert!(!code.contains("(4,29,0) => {"));
+    assert!(code.contains("(4,32,0) => {"));
+    assert!(!code.contains("(7,1,0) => {"));
+    assert!(!code.contains("(7,2,0) => {"));
+    assert!(code.contains("(7,3,0) => {"));
+    assert!(code.contains("if fr.pc.1 != 2 { continue; }"));
     for id in [5, 6] {
         let marker = format!("({id},1|2,0) => {{\nlet mut _l");
         let pair = code
@@ -1285,8 +1326,9 @@ exit:
         assert!(pair.contains("loop { if fr.pc.1 == 1 {"));
         assert!(pair.contains("]=_l"));
     }
-    assert_eq!(code.matches(".ok().map(|x|x.0);").count(), 1);
-    assert_eq!(code.matches("loop_load::<").count(), 2);
+    assert_eq!(code.matches(".ok().map(|x|x.0);").count(), 2);
+    assert_eq!(code.matches("loop_load::<").count(), 4);
+    assert_eq!(code.matches(".filter(|_| _l").count(), 1);
     // A GEP that overwrites the invariant base cannot use its old slot.
     let mut changed = m.clone();
     let body = &mut changed.functions.last_mut().unwrap().blocks[2];
@@ -1294,7 +1336,10 @@ exit:
         panic!("expected GEP")
     };
     body.insert(0, Gep(base, Reg(0), 1, 64, Imm(0)));
-    assert!(!generate(&changed).unwrap().contains("loop_load::<"));
+    assert_eq!(
+        generate(&changed).unwrap().matches("loop_load::<").count(),
+        2
+    );
     let trap = remelt::interpreter::run(&m, "exchange", &[2, 0], 100).unwrap_err();
     writeln!(
         code,
@@ -1312,6 +1357,10 @@ exit:
     // charge exactly the blocks visited, including a partially funded lap.
     for (name, args) in [
         ("paired", &[0, 0][..]),
+        ("chain", &[0, 0]),
+        ("chain", &[0, 1]),
+        ("chain", &[1, 0]),
+        ("chain", &[1, 1]),
         ("paired", &[0, 4]),
         ("paired", &[1, 10]),
         ("paired", &[1, 3]),
@@ -1375,6 +1424,16 @@ m.install_global(&[1,2,3,4]).unwrap();
 let ro=0x8000_0000u64<<32;
 assert_eq!(execute("hinted",&[ro,0,1],&mut m),Ok(1));
 assert_eq!(execute("hinted",&[ro,0,2],&mut m),Err("read-only global"));
+let a=m.alloc_buffer(&[8,9]).unwrap();
+let b=m.alloc_buffer(&[12]).unwrap();
+assert_eq!(execute("changing",&[a,a+1,b,0],&mut m),Ok(20));
+assert_eq!(execute("changing",&[a,b,a+1,0],&mut m),Ok(17));
+assert_eq!(execute("changing",&[a,a,ro,0],&mut m),Ok(9));
+assert_eq!(execute("changing",&[ro,a,a,0],&mut m),Ok(9));
+assert_eq!(execute("changing",&[a,a,a+2,0],&mut m),Err("out of bounds"));
+assert_eq!(execute("changing",&[a,a,base,0],&mut m),Err("uninitialized byte"));
+assert_eq!(execute("changing",&[a,a,0,0],&mut m),Err("invalid allocation"));
+assert_eq!(execute("changing",&[0,0,0,1],&mut m),Ok(0));
 "#,
     );
     code.push('}');

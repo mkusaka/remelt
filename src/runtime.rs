@@ -473,13 +473,13 @@ impl Machine {
             Cells::Tracked(b) => &b[range],
         };
         let get = |b: &Option<u8>| b.ok_or("uninitialized byte");
-        match bytes {
-            [a] if width == 8 => return Ok(get(a)? as u64),
-            [a, b] if width == 16 => return Ok(u16::from_le_bytes([get(a)?, get(b)?]) as u64),
-            [a, b, c, d] if width == 32 => {
+        match (width, bytes) {
+            (8, [a]) => return Ok(get(a)? as u64),
+            (16, [a, b]) => return Ok(u16::from_le_bytes([get(a)?, get(b)?]) as u64),
+            (32, [a, b, c, d]) => {
                 return Ok(u32::from_le_bytes([get(a)?, get(b)?, get(c)?, get(d)?]) as u64);
             }
-            [a, b, c, d, e, f, g, h] if width == 64 => {
+            (64, [a, b, c, d, e, f, g, h]) => {
                 return Ok(u64::from_le_bytes([
                     get(a)?,
                     get(b)?,

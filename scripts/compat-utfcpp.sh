@@ -38,7 +38,11 @@ extern "C" unsigned probe(unsigned char* p, unsigned n) {
     bool valid=utf8::is_valid(p,end);
     bool bom=utf8::starts_with_bom(p,end);
     auto clean=p+24;
+#ifdef LOCAL_STATIC
+    auto last=utf8::unchecked::replace_invalid(p,end,clean);
+#else
     auto last=utf8::unchecked::replace_invalid(p,end,clean,char32_t(0xfffd));
+#endif
     char16_t words[24];
     char32_t codes[24];
     auto w=utf8::unchecked::utf8to16(clean,last,words);
@@ -126,8 +130,22 @@ fn compare(run: impl Fn(&str, &mut [u8], &[u64], u64) -> Result<u64,String>) {
 }
 RS
 flags=(-std=c++17 "-O$UTFCPP_OPT" -Iutfcpp-4.0.6/source)
-"$CLANGXX" "${flags[@]}" -fuse-ld=mold client.cpp native.cpp -o native
 python3 cases.py
-./native <cases >answers
-"$CLANGXX" "${flags[@]}" -S -emit-llvm client.cpp -o linked.ll
-run_comparisons
+repairs=(explicit)
+if [[ $UTFCPP_OPT != 0 ]]; then repairs+=(default); fi
+for repair in "${repairs[@]}"; do
+    echo "Testing $repair replacement"
+    if [[ $repair == default ]]; then flags+=(-DLOCAL_STATIC); fi
+    "$CLANGXX" "${flags[@]}" -fuse-ld=mold client.cpp native.cpp -o native
+    ./native <cases >answers
+    "$CLANGXX" "${flags[@]}" -S -emit-llvm client.cpp -o linked.ll
+    if [[ $repair == default ]]; then
+        grep -q 'call i32 @__cxa_guard_acquire(' linked.ll
+        grep -q 'call void @__cxa_guard_release(' linked.ll
+        cmp explicit.answers answers
+    else
+        cp answers explicit.answers
+    fi
+    run_comparisons
+    rm -f probewhole.rs probeopt.rs probeinterpret.rs
+done

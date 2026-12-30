@@ -246,3 +246,49 @@ fn packed_byte_tables_preserve_run_boundaries() {
     assert!(module(ty, data.trim_end_matches('>')).is_err());
     assert!(module(ty, &data.replace("3 x", "4 x")).is_err());
 }
+
+#[test]
+fn packed_outer_record_retains_inner_padding_and_uses_byte_alignment() {
+    let text = r#"
+%Inner = type { i8, i32 }
+%Packed = type <{ i8, %Inner, i16 }>
+%Outer = type { i8, [2 x %Packed], i32 }
+define i32 @read(ptr %p, i64 %row, i64 %column) {
+  %q = getelementptr %Outer, ptr %p, i64 %row, i32 1, i64 %column, i32 1, i32 1
+  %v = load i32, ptr %q, align 1
+  ret i32 %v
+}
+"#;
+    let ir = format!("{LAYOUT}\n{text}");
+    let mut m = parser::parse(&ir).unwrap();
+    let mut data = std::array::from_fn::<u8, 56, _>(|i| i as u8);
+    for _ in 0..2 {
+        for row in 0..2 {
+            for column in 0..2 {
+                // Outer stride 28, array offset 1, packed stride 11,
+                // nested record offset 1, natural i32 offset 4.
+                let offset = row * 28 + 1 + column * 11 + 1 + 4;
+                let bits = u32::from_le_bytes(data[offset..offset + 4].try_into().unwrap());
+                let args = [row as u64, column as u64];
+                assert_eq!(
+                    interpreter::run_with_buffer(&m, "read", &mut data, &args, 200),
+                    Ok(u64::from(bits))
+                );
+            }
+        }
+        assert!(interpreter::run_with_buffer(&m, "read", &mut data, &[2, 0], 200).is_err());
+        opt::promote(&mut m);
+        opt::fold(&mut m);
+    }
+    assert!(parser::parse(text).is_err());
+    for bad in [
+        ir.replace("i16 }>", "i16 }"),
+        ir.replace("i16 }>", "i16 }>>"),
+        ir.replace("i16 }>", "i16 >"),
+        ir.replace("i16 }>", "%Packed }>"),
+        ir.replace("i16 }>", "i16 }> extra"),
+    ] {
+        assert_ne!(bad, ir);
+        assert!(parser::parse(&bad).is_err());
+    }
+}

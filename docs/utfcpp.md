@@ -36,3 +36,28 @@ follows utfcpp's replacement policy.
 The test uses pointer iterators and fixed local arrays. It excludes
 standard library containers, exception-throwing iterators and file I/O
 inside the guest.
+
+## Guarded local constant
+
+At optimized Clang levels the test runs both the explicit U+FFFD overload
+and the default overload. The latter initializes a function-local static.
+The test checks that guard calls survive in the IR and that both native
+builds agree byte for byte. At `-O0` it runs the explicit overload only.
+The default overload then contains a potentially throwing initializer
+and an abort path outside this subset.
+
+The frontend accepts one closed x86-64 Linux Itanium initializer for a
+32-bit literal. The guard and object must have paired names, zero initial
+values, exact alignment and no escaping references. The recognized control
+flow has no extra predecessors, callbacks, reentry or exception edges.
+The first guard byte is read with acquire ordering. On the slow path it
+must be zero, so acquisition succeeds in the single guest thread.
+After the literal store, a release store publishes the first byte.
+Later calls in the same guest skip initialization. Separate invocations
+have separate memory images. No host synchronization is provided.
+
+[The Z3 model](../proofs/local_static.py) checks the guard comparisons,
+branch directions and publication value for one step from an uninitialized
+or already published state. It assumes the validated region and successful
+guest memory operations. Six mutations check that the model detects
+inverted guards, inverted branches, failed acquisition and failed publication.

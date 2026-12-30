@@ -122,7 +122,7 @@ fn compare(run: impl Fn(&str, &mut [u8], &[u64], u64) -> Result<u64,String>) {
     println!("306 direct and virtual dispatch cases matched native C++");
 }
 RS
-for rtti in -fno-rtti -frtti dynamic casts top casts0 top0; do
+for rtti in -fno-rtti -frtti dynamic casts top casts0 top0 dynamic0; do
     echo "Testing $rtti"
     mkdir "case$rtti"
     cd "case$rtti"
@@ -134,6 +134,8 @@ for rtti in -fno-rtti -frtti dynamic casts top casts0 top0; do
         flags+=(-frtti -DPOINTER_CASTS)
     elif [[ $rtti == top ]]; then
         flags+=(-frtti -DCAST_TOP)
+    elif [[ $rtti == dynamic0 ]]; then
+        flags=(-std=c++17 -O0 -frtti -DDYNAMIC_TYPES)
     elif [[ $rtti == casts0 ]]; then
         flags=(-std=c++17 -O0 -frtti -DPOINTER_CASTS)
     elif [[ $rtti == top0 ]]; then
@@ -161,7 +163,11 @@ for rtti in -fno-rtti -frtti dynamic casts top casts0 top0; do
         grep -q '^@_ZTI3Sum =' linked.ll
         grep -q '^@_ZTI7Product = .*ptr @_ZTI6Middle }' linked.ll
         grep -q '^@_ZTI6Middle = .*ptr @_ZTI4Base }' linked.ll
-    elif [[ $rtti == dynamic ]]; then
+    elif [[ $rtti == dynamic || $rtti == dynamic0 ]]; then
+        if [[ $rtti == dynamic0 ]]; then
+            grep -Eq 'getelementptr inbounds ptr, ptr %[0-9]+, i64 -1' linked.ll
+            grep -Fq '%"class.std::type_info" = type' linked.ll
+        fi
         grep -q 'call i32 @strcmp(' linked.ll
         grep -Eq 'icmp (eq|ne) ptr %[0-9]+, %[0-9]+' linked.ll
         if grep -Eq '^ +%.*@_ZT[IS]' linked.ll; then exit 1; fi

@@ -709,3 +709,91 @@ general copies, versus 26.531 and 27.772 µs with fixed-width moves.
 The ranges overlap substantially on the busy host. The assembly
 confirms removal of the general copy call on the selected path.
 These measurements do not establish an end-to-end speedup.
+
+### Rechecking allocation IDs for moving pointers
+
+An address carried by a loop can change allocation on every visit.
+When the same pair has an invariant probe for another load of the
+same width, the generator can reuse it after comparing both current
+allocation IDs. It takes the offset from the moving pointer, checks
+the entire range and reads the current bytes. A failed probe or ID
+mismatch goes through the original location resolver at the load.
+The loop body can retain no allocation-changing instructions.
+
+The [loop model](../proofs/loop_slots.py) compares the result for
+an arbitrary moving pointer and an independently chosen probe.
+Removing the ID guard or using the probe's offset yields a counterexample.
+Generated tests switch between guest buffers, uninitialized storage,
+read-only globals and invalid allocation IDs.
+
+The LZ4 dispatcher gained one guarded load in each of the two paired
+search loops. On the earlier compression trace one of the sites ran
+1,080 times. The other site and both sites during expansion were cold.
+This is a count of opportunities, before the runtime guard.
+
+The two trials used the same batches as the dense move comparison.
+Each row gives median child CPU time per call over 16 rounds. All
+output bytes matched the native fixture. Only the two load expressions
+changed in the generated drivers.
+
+| Trial | Operation | Native µs | Previous | Guarded load |
+| --- | --- | ---: | ---: | ---: |
+| 1 | Compress | 10.138 | 228.148 | 130.694 |
+| 1 | Expand | 1.241 | 68.364 | 42.470 |
+| 2 | Compress | 6.088 | 163.995 | 233.625 |
+| 2 | Expand | 1.977 | 80.575 | 82.825 |
+
+The executable grew from 610,888 to 612,008 bytes. Both comparisons
+changed direction, even for expansion where neither site ran. The
+measurements do not establish a speedup.
+
+## Forward edges with one predecessor
+
+Two to four adjacent blocks can share one dispatch arm when each
+interior block has only its immediate predecessor as a possible entry.
+The generator checks branch targets, normal and exceptional invoke
+targets and local throw destinations. Calls, continuations, returns
+and unwind operations are excluded from the joined bodies. The matcher
+preserves the existing local loops and stops at group boundaries.
+An unconditional forward edge falls through to the next charge.
+A conditional side exit returns to the dispatcher. PHIs, memory
+operations and fuel charges remain in their original order.
+
+The [loop model](../proofs/loop_slots.py) checks preservation of a
+previously marked external entry and the effect of a joined step
+with and without a conditional exit. Its block transition abstracts
+the predecessor, registers, memory, fuel and traps. The tests compare
+generated results with the interpreter at every fuel budget up to
+completion on a path with a second entry to a PHI block.
+
+Use the earlier successful trace procedure with the baseline
+immediately before this change and the same driver in both files.
+The [comparison script](../scripts/count-forward-edges.py) checks
+conditional exit guards and reconstructs the original source lines.
+
+```sh
+python3 scripts/count-forward-edges.py before.rs after.rs encode.log decode.log
+```
+
+The LZ4 dispatcher joined 119 edges. Earlier traces mapped by block
+order with all 306 charges unchanged. The projected number of inner
+matches dropped by 616 during compression and by 738 during expansion.
+These are source-level counts. Machine-code branches can differ.
+
+The timing comparison kept the earlier runtime and changed only
+the dispatcher. Each row reports the median child CPU time per call
+in 16 rounds with the same batches as the preceding experiment.
+Every output matched the native fixture.
+
+| Trial | Operation | Native µs | Previous | Joined edges |
+| --- | --- | ---: | ---: | ---: |
+| 1 | Compress | 5.492 | 103.299 | 103.484 |
+| 1 | Expand | 2.478 | 111.380 | 107.576 |
+| 2 | Compress | 5.786 | 145.955 | 103.897 |
+| 2 | Expand | 1.147 | 39.785 | 35.389 |
+
+The executable shrank from 612,008 to 611,608 bytes. The expansion
+median fell in both trials, while compression was nearly unchanged
+in one trial. The overlapping ranges do not establish a speedup.
+An earlier variant that guarded every potential interior entry and
+side exit increased both compression medians and was discarded.

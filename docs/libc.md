@@ -145,7 +145,12 @@ choice, fixed decimal places and the guard against trimming zeros from an
 integer. An arbitrary destination byte checks the output window, including
 the NUL, fuel consumption and unchanged memory on rejection. For a valid
 scan prefix they check whitespace classification, return values and when a
-64-bit store is requested. Eleven mutations must yield counterexamples.
+64-bit store is requested. The checker also reads the signed and unsigned
+integer casts and hexadecimal field widths. It checks the low 32 bits,
+signed interpretation, decimal length bound and minimum four hexadecimal
+digits. It requires the declared integer formats, argument types and three
+literal components in order. In addition to the nine scan controls above,
+fifteen solver mutations and four parser mutations must be detected.
 These checks assume the standard formatting and parsing routines, iterator
 semantics and the guest access and store contracts. They do not establish
 floating-point rounding or all printed digits.

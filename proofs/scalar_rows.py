@@ -152,8 +152,111 @@ def bytes_query(info):
 """
 
 
+def byte_string(source):
+    body, = re.findall(r"^fn byte_string\(.*?^}", source, re.M | re.S)
+    template = r'''fn byte_string(c: &mut Cursor<'_>, out: &mut Vec<u8>, expected: usize) -> Parsed<()> {
+        let raw = c.0.trim_start().strip_prefix("c\"").ok_or("expected byte string")?;
+        let (text, tail) = raw.split_once('"').ok_or("unterminated byte string")?;
+        let mut chars = text.bytes();
+        while let Some(b) = chars.next() {
+            if out.len() @CAP expected {return Err("byte string too long".into());}
+            if b @RAW b'\\' {
+                out.push(b);
+                continue;
+            }
+            let first = chars.next().ok_or("incomplete byte escape")?;
+            if first @PAIR b'\\' {
+                out.push(first);
+                continue;
+            }
+            let second = chars.next().ok_or("incomplete byte escape")?;
+            let hex = |n: u8| char::from(n).to_digit(@RADIX).ok_or("invalid byte escape");
+            out.push(((hex(@HIGH)? << @SHIFT) | hex(@LOW)?) as u8);
+        }
+        if out.len() @FINAL expected {return Err("byte string too short".into());}
+        c.0 = tail;
+        Ok(())
+    }'''
+    pattern = re.escape(compact(template))
+    for field in ("CAP", "RAW", "PAIR", "FINAL"):
+        pattern = pattern.replace("@" + field, "(==|!=)")
+    for field in ("HIGH", "LOW"):
+        pattern = pattern.replace("@" + field, "(first|second)")
+    for field in ("RADIX", "SHIFT"):
+        pattern = pattern.replace("@" + field, "([0-9]+)")
+    hit = re.fullmatch(pattern, compact(body))
+    if not hit:
+        raise ValueError("review byte string loop")
+    cap, raw, pair, radix, high, shift, low, final = hit.groups()
+    if not 2 <= int(radix) <= 36 or int(shift) >= 32:
+        raise ValueError("unsupported byte escape parameters")
+
+    # The loop starts with no output and only pushes below capacity.
+    # Its two equality tests therefore distinguish exactly these states.
+    if cap != "==" or final != "!=":
+        return False
+    slash = ord("\\")
+    # Model char::to_digit's ASCII domain and the Option failure path.
+    digits = {}
+    for i, c in enumerate(b"0123456789abcdefghijklmnopqrstuvwxyz"[:int(radix)]):
+        digits[c] = i
+        if c >= 97:
+            digits[c-32] = i
+
+    def step(b, a=None, z=None):
+        if (b == slash) == (raw == "=="):
+            return 1, b
+        if a is None:
+            return None
+        if (a == slash) == (pair == "=="):
+            return 2, a
+        if z is None or a not in digits or z not in digits:
+            return None
+        values = {"first": digits[a], "second": digits[z]}
+        return 3, ((values[high] << int(shift)) | values[low]) & 255
+
+    # Construct a reference table from all byte values and spelling cases.
+    table = {}
+    for value in range(256):
+        if value != slash and step(value) != (1, value):
+            return False
+        for a in ("x", "X"):
+            for b in ("x", "X"):
+                text = format(value >> 4, a) + format(value & 15, b)
+                table[tuple(text.encode())] = (3, value)
+    if step(slash) is not None:
+        return False
+    for a in range(256):
+        doubled = (2, slash) if a == slash else None
+        if step(slash, a) != doubled:
+            return False
+        for z in range(256):
+            if step(slash, a, z) != (doubled or table.get((a, z))):
+                return False
+    return True
+
+
+def check_strings(src):
+    if not byte_string(src):
+        raise ValueError("byte string transition mismatch")
+    for before, after in [
+        ("out.len() == expected", "out.len() != expected"),
+        ("out.len() != expected", "out.len() == expected"),
+        ("if b != b'", "if b == b'"),
+        ("if first == b'", "if first != b'"),
+        ("to_digit(16)", "to_digit(15)"),
+        ("hex(first)? << 4", "hex(second)? << 4"),
+        ("hex(first)? << 4", "hex(first)? << 3"),
+        ("| hex(second)?", "| hex(first)?"),
+    ]:
+        if byte_string(src.replace(before, after)):
+            raise ValueError(f"undetected byte string mutation: {before}")
+    print("Byte string transitions and eight controls verified")
+
+
 if __name__ == "__main__":
     src = Path("src/parser.rs").read_text()
+    check_strings(src)
     info = extract(src)
     tests = [admission(info), size_step(info), bytes_query(info)]
     for model, before, after in [

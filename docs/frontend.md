@@ -8,10 +8,15 @@ execution model needs. It is not a general replacement for the LLVM verifier.
 ## Input contract
 
 - Put each definition header, block label, instruction and closing brace on its
-  own line. Use unquoted names and explicit argument identifiers. An unlabeled
+  own line. Use unquoted names except for [qualified C++ record types](date.md#qualified-names).
+  Give arguments explicit identifiers. An unlabeled
   entry block takes the next unnamed slot after the numbered arguments.
 - Use opaque `ptr`, `void` results, scalar `i1` through `i64`, `float` and `double`. Storage supports
-  pointers, float, double and i1/i8/i16/i32/i64 elements. Single-dimensional stack arrays
+  pointers, float, double and i1/i8/i16/i32/i64 elements. Ordinary scalar
+  `load i24` and `store i24` also access three consecutive little-endian bytes,
+  as in Clang's copy of a three-byte C++ object. No fourth byte is accessed
+  or initialized. This does not define an i24 allocation size, record field,
+  GEP stride or atomic operation. Single-dimensional stack arrays
   use a zero base index before element selection. An array of named records
   also permits further field projection. See [record layout](#literal-and-named-struct-layout).
 - [First-class record values](aggregates.md) have a separate contract from
@@ -234,6 +239,12 @@ doubled backslash. No terminator is added. A semicolon or metadata-like
 sequence inside the string is data. Trailing alignment and numbered metadata
 attachments are parsed separately. Address operands such as `ptr @weights`
 refer to guest storage by declaration order.
+The [byte string check](../proofs/scalar_rows.py) also matches the decoder
+loop and enumerates every literal byte, truncated escape and pair of bytes
+following a backslash. It compares the number consumed and the decoded
+byte with a table of upper- and lowercase spellings. It assumes the
+standard digit conversion and starts after the quoted text is isolated.
+Eight additional mutations alter bounds, branches, radix or nibble order.
 
 Named records can contain i8, i16, i32, i64, float, double, pointers and
 nested named records. Named and literal records support fixed arrays
@@ -297,12 +308,18 @@ the element's tail padding and their alignment is the record's alignment.
 A standalone array still requires a zero first index before dynamic
 element selection. After indexing the array, field selection can continue
 into the selected record. An array of records must be nonempty.
-Packed or empty structs, inline nested literals and direct aggregate loads,
-stores or returns are also outside the subset.
+With an explicit supported target data layout, a named packed struct
+uses byte alignment and places its fields consecutively without tail
+padding. An embedded record keeps its own size and internal padding.
+A nonzero packed global initializer must use the matching angle brackets
+around its field list. The C binding generator treats a packed by-value
+argument as opaque even if all its fields are scalar.
+Packed literals in GEP or alloca, empty structs, inline nested literals
+and direct aggregate loads, stores or returns remain outside the subset.
 
 Named structs additionally permit other named structs and nonempty fixed
-arrays of supported scalars as fields. Alignment is the maximum field
-alignment. Arrays use element alignment. The decoder memoizes named layouts,
+arrays of supported scalars as fields. Unpacked alignment is the maximum
+field alignment. Arrays use element alignment. The decoder memoizes named layouts,
 rejecting by-value cycles, nesting beyond 16 record levels or a record size
 over 16 MiB. A GEP can traverse several constant field indices followed by
 a signed scalar array index. The runtime uses allocation bounds, not a

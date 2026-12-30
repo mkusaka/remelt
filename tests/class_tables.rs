@@ -201,7 +201,7 @@ fn dynamic_typeid_requires_matching_pointer_paths() {
   %pb = getelementptr inbounds i8, ptr %tb, i64 8
   %nb = load ptr, ptr %pb
 "#;
-    let compare = |fields: &str, op: &str, a: &str, b: &str| {
+    let run = |setup: &str, fields: &str, op: &str, a: &str, b: &str| {
         let ir = format!(
             "{obj}{setup}{fields}  %equal = icmp {op} ptr %{a}, %{b}\n  %result = zext i1 %equal to i32\n  ret i32 %result\n}}"
         );
@@ -212,6 +212,17 @@ fn dynamic_typeid_requires_matching_pointer_paths() {
         assert_eq!(interpreter::run(&m, "call", &[0], 1000), result);
         result
     };
+    let compare = |fields, op, a, b| run(setup, fields, op, a, b);
+    let typed = setup
+        .replace("inbounds i8,", "inbounds ptr,")
+        .replace("i64 -8", "i64 -1");
+    assert_eq!(run(&typed, "", "eq", "ta", "tb"), Ok(1));
+    let wrong = typed.replace("i64 -1", "i64 -2");
+    assert!(
+        run(&wrong, "", "eq", "ta", "tb")
+            .unwrap_err()
+            .contains("out of bounds")
+    );
     assert_eq!(compare("", "eq", "ta", "tb"), Ok(1));
     assert_eq!(compare(names, "ne", "na", "nb"), Ok(0));
     // Comparing vptrs or mixing name and descriptor addresses cannot

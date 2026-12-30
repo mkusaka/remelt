@@ -11,8 +11,8 @@ scripts/compat-virtual.sh --all
 Clang compiles one C++17 client at `-O2` for native execution and textual
 LLVM IR. The five configurations disable RTTI, compare a dynamic type
 with named classes, compare two dynamic types, downcast base pointers
-and recover complete object addresses. The two cast tests also run at
-`-O0`, giving seven configurations. The test passes the
+and recover complete object addresses. The two cast tests and the
+comparison of dynamic types also run at `-O0`, giving eight configurations. The test passes the
 compiler's output directly to Remelt. It checks that both concrete virtual tables, indirect
 calls and direct calls to both overrides are present in that IR.
 
@@ -66,7 +66,9 @@ The dynamic comparison test uses two independent base references.
 The selected objects have equal or different concrete types and always
 occupy different storage. Within a function the frontend recognizes
 Clang's loads from the address point minus eight and, for name access,
-from the descriptor plus eight. A pointer equality or inequality on two
+from the descriptor plus eight. At `-O0` the descriptor load uses
+pointer index minus one, and the comparison uses the qualified
+`std::type_info` record in libstdc++'s equality operator. A pointer equality or inequality on two
 such descriptors or two such names retains the table headers even without
 a named reference. A comparison of ordinary vptrs or a descriptor with
 a name does not enable this behavior. The original loads and comparisons

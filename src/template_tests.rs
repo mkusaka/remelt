@@ -275,3 +275,19 @@ fn formatted_paths_charge_before_a_complete_write() {
     assert!(m.format_path("%s/", p, p, 0).is_err());
     assert!(m.format_path("%n", p, 0, 0).is_err());
 }
+
+#[test]
+fn narrow_reads_mask_initialized_high_bits_in_every_storage_class() {
+    let mut m = Machine::new(10_000);
+    let bytes = [0xff; 9];
+    let dense = m.alloc_buffer(&bytes).unwrap();
+    let tracked = m.alloc(9).unwrap();
+    m.fill(tracked, 255, 9).unwrap();
+    m.install_global(&bytes).unwrap();
+    for base in [dense, tracked, u64::from(GLOBAL_BASE) << 32] {
+        for width in 1..=64 {
+            let expected = u64::MAX >> (64 - width);
+            assert_eq!(m.load(base + 1, width), Ok(expected));
+        }
+    }
+}

@@ -94,7 +94,7 @@ pub fn abi_record_arguments(
     let lines = || input.lines().map(|s| strip_comment(s).trim());
     for line in lines().filter(|s| s.starts_with('%')) {
         let mut c = Cursor(line);
-        let Ok(name) = c.name('%') else { continue };
+        let Ok(name) = c.record_name() else { continue };
         if !(c.take("=") && c.take("type") && c.take("{")) {
             continue;
         }

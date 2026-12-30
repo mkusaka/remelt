@@ -367,6 +367,12 @@ fn observes_class_header<'a>(
         && let Some(TopSlot(object)) = values.get(first(src)).copied()
     {
         values.insert(dst, TopOffset(object));
+    } else if let Some(args) = rhs.strip_prefix("getelementptr inbounds ptr, ptr ")
+        && let Some((base, offset)) = args.split_once(", i64 ")
+        && first(offset) == "-1"
+        && matches!(values.get(base), Some(Vptr(_)))
+    {
+        values.insert(dst, InfoSlot);
     } else if let Some(args) = rhs.strip_prefix("getelementptr inbounds i64, ptr ")
         && let Some((base, offset)) = args.split_once(", i64 ")
         && first(offset) == "-2"

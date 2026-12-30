@@ -536,6 +536,12 @@ impl Default for Instance { fn default()->Self { Self::new() } }
         let mut cached = Vec::new();
         let mut sites = Vec::new();
         let mut paired = false;
+        let mut joined = 0;
+        let entries = if split {
+            other_entries(&f.blocks)
+        } else {
+            Vec::new()
+        };
         for (block, insts) in f.blocks.iter().enumerate() {
             if split && block % GROUP == 0 {
                 // Reuse the current helper while the outer dispatch key is unchanged.
@@ -579,7 +585,7 @@ impl Default for Instance { fn default()->Self { Self::new() } }
                 writeln!(s, "loop {{ if fr.pc.1 == {block} {{").unwrap();
             } else if repeat {
                 writeln!(s, "({id},{block},0) => loop {{").unwrap();
-            } else if !tail {
+            } else if !tail && joined == 0 {
                 writeln!(s, "({id},{block},0) => {{").unwrap();
             }
             let expr = |v| block_locals::source(v, &locals);
@@ -649,6 +655,17 @@ impl Default for Instance { fn default()->Self { Self::new() } }
                     Store(w, v, p) if store_pos == Some(pos) => {
                         store_pos = None;
                         writeln!(s, "write_update::<{}>(m,{},_slot,{})?;", w / 8, expr(p), expr(v))
+                    }
+                    // A loop-carried address can change allocation on every lap,
+                    // even on direct entry to the second block. Try a probe from
+                    // a same-width peer only when the current ID matches.
+                    Load(d, w @ (8 | 16 | 32 | 64), p @ Val::Reg(ptr))
+                        if tail && !sites.is_empty() && locals[ptr] == block_locals::Binding::Loop
+                            && let Some(&(_,base)) = sites.iter().find(|&&(i,_)|
+                                matches!(insts[i], Load(_,width,_) if width == w)) =>
+                    {
+                        let addr = expr(p);
+                        writeln!(s, "{} = loop_load::<{}>(m,{addr},_base{base}.filter(|_| {addr} >> 32 == r[{base}] >> 32))?.0;", dest(d), w / 8)
                     }
                     Load(d, w, p) => writeln!(s, "{} = m.load({}, {w})?;", dest(d), expr(p)),
                     Store(w, v, p) => writeln!(s, "m.store({}, {w}, {})?;", expr(p), expr(v)),
@@ -745,7 +762,22 @@ let mut child=Frame::new(id,count,m.mark());
             }
             if paired {
                 writeln!(s, "if fr.pc.1 != {} {{ break; }} }}", block + 1).unwrap();
+            } else if split
+                && !tail
+                && !repeat
+                && joined < 3
+                && !(block + 1).is_multiple_of(GROUP)
+                && entries.get(block + 1) == Some(&false)
+                && forward_edge(&f.blocks, block)
+            {
+                // Only the immediately preceding block can enter this arm.
+                // A conditional side exit goes through the usual dispatcher.
+                if matches!(insts.last(), Some(Inst::Cond(..))) {
+                    writeln!(s, "if fr.pc.1 != {} {{ continue; }}", block + 1).unwrap();
+                }
+                joined += 1;
             } else {
+                joined = 0;
                 if tail || repeat {
                     let head = if tail { block - 1 } else { block };
                     writeln!(s, "if fr.pc.1 != {head} {{ break; }}").unwrap();
@@ -785,6 +817,55 @@ let mut child=Frame::new(id,count,m.mark());
         return Err("generated source size limit".into());
     }
     Ok(s)
+}
+
+// Mark destinations that can be entered from anywhere except the
+// preceding block. Calls resume inside their own block, which is
+// excluded by local_edge. Exception handlers are independent entries.
+fn other_entries(blocks: &[Vec<Inst>]) -> Vec<bool> {
+    use Inst::*;
+    let mut external = vec![false; blocks.len()];
+    for (from, body) in blocks.iter().enumerate() {
+        let mut mark = |to| {
+            if to != from + 1
+                && let Some(slot) = external.get_mut(to)
+            {
+                *slot = true;
+            }
+        };
+        for inst in body {
+            match *inst {
+                Br(to) | RaiseTo(_, _, to) => mark(to),
+                Cond(_, a, b) | Invoke(_, _, _, a, b) => {
+                    mark(a);
+                    mark(b);
+                }
+                _ => {}
+            }
+        }
+    }
+    external
+}
+
+// Join only ordinary branch bodies. Preserve the existing local-loop
+// lowering for a self-edge or reciprocal pair in the next position.
+fn forward_edge(blocks: &[Vec<Inst>], block: usize) -> bool {
+    let next = block + 1;
+    let body = &blocks[next];
+    let Some(Inst::Br(to) | Inst::Cond(_, to, _)) = body.last() else {
+        return false;
+    };
+    local_edge(&blocks[block], next)
+        && local_edge(body, *to)
+        && !blocks[block]
+            .iter()
+            .chain(body)
+            .any(|i| matches!(i, Inst::Ret(..)))
+        && !local_edge(body, next)
+        && !(local_edge(body, next + 1)
+            && blocks
+                .get(next + 1)
+                .is_some_and(|other| local_edge(other, next)))
 }
 
 // Call continuations and unwind pads can change the frame or resume

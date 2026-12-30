@@ -17,7 +17,7 @@ impl<'a> Cursor<'a> {
             return Err("record parameter requires a default-space pointer".into());
         }
         self.expect("(")?;
-        let name = self.name('%')?;
+        let name = self.record_name()?;
         self.expect(")")?;
         self.attributes()?;
         Ok(Some(if by_value {
@@ -88,6 +88,9 @@ fn global_record(
         return Ok(vec![0; record.size]);
     }
     let mut data = Vec::new();
+    if record.packed {
+        c.expect("<")?;
+    }
     c.expect("{")?;
     for (i, (offset, field)) in record.fields.iter().enumerate() {
         if i != 0 {
@@ -98,7 +101,7 @@ fn global_record(
         }
         data.resize(*offset, 0);
         if let Member::Named(name) = field {
-            if c.name('%')? != name {
+            if c.record_name()? != name {
                 return Err("global nested record type mismatch".into());
             }
             let nested = env
@@ -147,6 +150,9 @@ fn global_record(
         data.extend_from_slice(&bits.to_le_bytes()[..ty.bytes()?]);
     }
     c.expect("}")?;
+    if record.packed {
+        c.expect(">")?;
+    }
     if data.is_empty() || data.len() > record.size {
         return Err("empty or oversized global record".into());
     }
@@ -167,7 +173,7 @@ fn global_record_array(
         literal = c.storage(env.layout, env.types)?;
         (None, &literal)
     } else {
-        let name = c.name('%')?;
+        let name = c.record_name()?;
         (
             Some(name),
             env.types.get(name).ok_or("unknown global record type")?,
@@ -193,7 +199,7 @@ fn global_record_array(
         // Named records use identity. Literal records must match every
         // field type and offset, including any fixed array lengths.
         let same = match name {
-            Some(name) => c.name('%')? == name,
+            Some(name) => c.record_name()? == name,
             None => {
                 c.peek() == Some("{") && c.storage(env.layout, env.types)?.fields == record.fields
             }

@@ -37,6 +37,10 @@ require("src/codegen.rs",
         "sites = block_locals::loop_loads(&f.blocks[block + 1], &locals);",
         "m.locate(r[{base}] & 0xffff_ffff_0000_0000,0).ok().map(|x|x.0)",
         "if tail && let Some(&(_,base)) = sites.iter().find(|&&(i,_)| i==pos)")
+require("src/codegen.rs",
+        "if tail && !sites.is_empty() && locals[ptr] == block_locals::Binding::Loop",
+        "matches!(insts[i], Load(_,width,_) if width == w)",
+        "loop_load::<{}>(m,{addr},_base{base}.filter(|_| {addr} >> 32 == r[{base}] >> 32))?.0;")
 require("src/loop_load.rs",
         "let Some(slot) = hint else { return read_for_update::<N>(m, ptr); };",
         'let start = ptr as u32 as usize; let end = start.checked_add(N).ok_or("out of bounds")?;',
@@ -95,6 +99,16 @@ model = """
  (ite fits (current-read actual (mod addr 4294967296)) -1))
 (define-fun fast () Int
  (ite fast-fits (current-read hint start) -1))
+; The rolling pointer can have any tag and offset, independently of the
+; probed register. Use the current load's extent and bytes after a hit.
+; Failed or mismatched probes take the unchanged ordinary read path.
+(declare-const peer Int)
+(define-fun peer-tag () Int (div peer 4294967296))
+(define-fun candidate () Int (lookup peer-tag))
+(define-fun hit () Bool (and (>= candidate 0) (= peer-tag (div addr 4294967296))))
+(define-fun peer-fast () Int (ite fast-fits (current-read candidate start) -1))
+(define-fun guarded () Int (ite hit peer-fast ordinary))
+(define-fun pair-valid () Bool (and valid (<= 0 peer 18446744073709551615)))
 """
 
 
@@ -130,9 +144,53 @@ check("deferred invalid probe", "(and valid (< hint 0))",
 check("changed allocation", "(and valid fits (>= hint 0))",
       "(= (current-read (lookup (+ tag 1)) start) ordinary)", "sat")
 check("stale extent", "(and valid (>= hint 0) (not fits))", "(= (current-read hint start) ordinary)", "sat")
+check("rolling pointer hit", "(and pair-valid hit)",
+      "(and (= actual candidate) (= guarded ordinary))")
+check("rolling pointer fallback", "(and pair-valid (not hit))", "(= guarded ordinary)")
+check("unchecked allocation reuse", "(and pair-valid (>= candidate 0) fits)",
+      "(= peer-fast ordinary)", "sat")
+check("using the peer offset", "(and pair-valid hit fits)",
+      "(= (current-read candidate (mod peer 4294967296)) ordinary)", "sat")
+# Induct over joined blocks. A state identifies registers, predecessor,
+# memory, fuel and any trap. The PC of a failed transition lies outside
+# the function. Model each block as an arbitrary deterministic effect.
+require("src/codegen.rs",
+        "if to != from + 1 && let Some(slot) = external.get_mut(to) { *slot = true;",
+        "Br(to) | RaiseTo(_, _, to) => mark(to)",
+        "Cond(_, a, b) | Invoke(_, _, _, a, b) => { mark(a); mark(b);",
+        "&& joined < 3 && !(block + 1).is_multiple_of(GROUP)",
+        "&& entries.get(block + 1) == Some(&false) && forward_edge(&f.blocks, block)",
+        "local_edge(&blocks[block], next) && local_edge(body, *to)",
+        'if matches!(insts.last(), Some(Inst::Cond(..))) { writeln!(s, "if fr.pc.1 != {} {{ continue; }}", block + 1)')
+model += """
+(declare-const state Int)
+(declare-const block Int)
+(declare-const source Int)
+(declare-const dest Int)
+(declare-const marked Bool)
+(declare-fun pc (Int) Int)
+(declare-fun effect (Int Int) Int)
+(define-fun dispatch ((s Int)) Int (effect (pc s) s))
+(define-fun next () Int (+ block 1))
+(define-fun after () Int (dispatch state))
+(define-fun joined () Int (effect next after))
+(define-fun enters () Bool (= (pc after) next))
+(define-fun updated () Bool (or marked (and (= dest next) (distinct dest (+ source 1)))))
+(define-fun normal () Int (ite enters (dispatch after) after))
+"""
+# A missing mark after scanning an arbitrary prefix excludes every
+# incoming edge in that prefix except one from the preceding block.
+check("single predecessor", "(and (= dest next) (not updated))",
+      "(and (not marked) (= source block))")
+check("unconditional forward step", "enters", "(= joined normal)")
+check("conditional forward step", "true", "(= (ite enters joined after) normal)")
+check("ignored external edge", "(and (= dest next) (not marked))", "(= source block)", "sat")
+check("lost earlier mark", "(and marked (= dest next) (= source block))",
+      "(= updated (distinct dest (+ source 1)))", "sat")
+check("ignored side exit", "(not enters)", "(= joined normal)", "sat")
 out = subprocess.check_output([sys.argv[1], "-in"], text=True, timeout=60,
                               input=model + "\n".join(query for _, _, query in cases))
 for (name, expected, _), actual in zip(cases, out.splitlines(), strict=True):
     if actual != expected:
         raise SystemExit(f"{name}: expected {expected}, got {actual}")
-print("Loop snapshots: nine checks and four negative controls passed")
+print("Loop snapshots: fourteen checks and nine negative controls passed")

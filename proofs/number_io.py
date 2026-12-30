@@ -10,7 +10,7 @@ def extract(src, start, pattern):
     body, = re.findall(r"^ *" + re.escape(start) + r"[^\n]*\{\n(.*?)^ *\}\n(?=\n|\})", src, re.M | re.S)
     def compact(s):
         return "".join(line.strip() for line in s.splitlines())
-    fields = re.split(r"(@[A-Z]+)", compact(pattern))
+    fields = re.split(r"(@[A-Z]+@?)", compact(pattern))
     regex = "".join(r"(\d+)" if x.startswith("@") else re.escape(x) for x in fields)
     found = re.fullmatch(regex, compact(body))
     if not found:
@@ -161,13 +161,82 @@ def scan(src):
     return step, end
 
 
+def integer_formats(parser):
+    # The direct literal is rendered once when parsing. The dynamic
+    # formats carry one exact i32 operand to NumberIo.
+    def require(part):
+        if " ".join(parser.split()).count(" ".join(part.split())) != 1:
+            raise ValueError(f"review integer format: {part}")
+
+    require(r'''if name == "sprintf" && format == b"null\0" {
+            Inst::NumberLiteral(dst, io, "null".into())
+        } else if name == "sprintf" && format == b"%i.%i.%i\0" {
+            let mut parts = [0i32; 3];
+            for part in &mut parts {
+                c.expect(",")?;
+                c.expect("i32")?;
+                c.attributes()?;
+                *part = int_literal(c.next()?, 32)? as i32;
+            }
+            let [a, b, d] = parts;
+            Inst::NumberLiteral(dst, io, format!("{a}.{b}.{d}"))
+        }''')
+    for fmt in ("%d", "u%04x", "%.4x", "%.4X"):
+        require(f'("sprintf", b"{fmt}\\0") => ("{fmt}", Ty::Int(32)),')
+    require('''if c.ty()? != ty {
+            return Err("number argument type mismatch".into());
+        }
+        c.attributes()?;
+        let arg = self.value(c, ty)?;
+        Inst::NumberIo(dst, fmt, io, arg)
+        }; c.expect(")")?;''')
+
+
+def integers(decimal, fields):
+    # Check the mathematical value supplied to the standard printers.
+    # Printed lengths assume one digit for zero and minimal other digits.
+    def bv(n):
+        return f"(_ bv{n} 64)"
+
+    def narrowed(width, mode):
+        if width not in (8, 16, 32, 64):
+            raise ValueError("unsupported integer cast")
+        return f"((_ {mode}_extend {64-width}) ((_ extract {width-1} 0) arg))"
+
+    def digits(n, radix, maximum):
+        result = bv(maximum)
+        for k in reversed(range(1, maximum)):
+            result = f"(ite (bvult {n} {bv(radix**k)}) {bv(k)} {result})"
+        return result
+
+    errors = []
+    for minimum, width in zip(fields[::2], fields[1::2], strict=True):
+        errors.append(f"(distinct {narrowed(width, 'zero')} low)")
+        errors.append(f"(distinct (ite (bvult hexlen {bv(minimum)}) {bv(minimum)} hexlen) "
+                      f"(ite (bvult low {bv(65536)}) {bv(4)} hexlen))")
+    return f"""(set-logic QF_BV)
+(define-sort Word () (_ BitVec 64))
+(declare-const arg Word)
+(define-fun low () Word (bvand arg #x00000000ffffffff))
+(define-fun signed () Word (bvashr (bvshl arg {bv(32)}) {bv(32)}))
+(define-fun cast () Word {narrowed(decimal, 'sign')})
+(define-fun neg () Bool (bvslt cast {bv(0)}))
+(define-fun mag () Word (ite neg (bvneg cast) cast))
+(define-fun length () Word (bvadd (ite neg {bv(1)} {bv(0)}) {digits('mag', 10, 10)}))
+(define-fun hexlen () Word {digits('low', 16, 8)})
+(assert (or (distinct cast signed) (bvugt length {bv(11)})
+            (bvuge mag {bv(10000000000)}) (bvugt hexlen {bv(8)})
+            {' '.join(errors)}))
+"""
+
+
 def queries(src):
-    p, q, failed, lo, hi, missing, bits, success = extract(src, "pub(crate) fn number_io", """
+    fields = extract(src, "pub(crate) fn number_io", """
         let text = match fmt {
-            "%d" => (arg as i32).to_string(),
-            "u%04x" => format!("u{:04x}", arg as u32),
-            "%.4x" => format!("{:04x}", arg as u32),
-            "%.4X" => format!("{:04X}", arg as u32),
+            "%d" => (arg as i@DEC).to_string(),
+            "u%04x" => format!("u{:0@PAD@x}", arg as u@BITS),
+            "%.4x" => format!("{:0@PAD@x}", arg as u@BITS),
+            "%.4X" => format!("{:0@PAD@X}", arg as u@BITS),
             "%1.15g" => general_decimal(f64::from_bits(arg), @P)?,
             "%1.17g" => general_decimal(f64::from_bits(arg), @Q)?,
             "%lg" => {
@@ -187,6 +256,7 @@ def queries(src):
         };
         self.write_number(io, &text)
     """)
+    p, q, failed, lo, hi, missing, bits, success = fields[7:]
     # Equality on each byte lifts to all(), including the empty input.
     return [notation(src, 15, p), notation(src, 17, q), output(src), f"""(set-logic QF_LIA)
 (declare-const b Int)
@@ -199,11 +269,24 @@ def queries(src):
 (assert (or (distinct whitespace (or (= b 9) (= b 10) (= b 11) (= b 12) (= b 13) (= b 32)))
             (distinct (ite store {bits} 0) (ite (> used 0) 64 0))
             (distinct result (ite blank 4294967295 (ite (= used 0) 0 1)))))
-""", *scan(src)]
+""", *scan(src), integers(fields[0], fields[1:7])]
 
 
 if __name__ == "__main__":
     src = Path("src/runtime.rs").read_text()
+    parser = Path("src/variadic.rs").read_text()
+    integer_formats(parser)
+    for old, new in [
+        ('"%d", Ty::Int(32)', '"%d", Ty::Int(64)'),
+        ('"%.4X", Ty::Int(32)', '"%.4x", Ty::Int(32)'),
+        ("[0i32; 3]", "[0i32; 2]"),
+        ("{a}.{b}.{d}", "{a}.{d}.{b}"),
+    ]:
+        try:
+            integer_formats(parser.replace(old, new))
+        except ValueError:
+            continue
+        raise ValueError(f"missed format mutation: {old}")
     checks = queries(src)
     controls = []
     for index, old, new in [
@@ -227,10 +310,14 @@ if __name__ == "__main__":
         (5, "store(end, 64", "store(end, 32"),
         (5, "1, 64, used", "2, 64, used"),
         (5, "1, 64, used", "1, 17, used"),
+        (6, "arg as i32", "arg as i16"),
+        (6, 'u{:04x}", arg as u32', 'u{:04x}", arg as u16'),
+        (6, '"{:04x}"', '"{:03x}"'),
+        (6, '"{:04X}"', '"{:05X}"'),
     ]:
         controls.append(queries(src.replace(old, new))[index])
     script = "".join(q + "(check-sat)\n(reset)\n" for q in checks + controls)
     answers = subprocess.check_output([sys.argv[1], "-in"], input=script, text=True, timeout=60)
     if answers.split() != ["unsat"] * len(checks) + ["sat"] * len(controls):
         raise ValueError(f"review numeric I/O: {answers}")
-    print(f"Numeric I/O: {len(checks)} checks and {len(controls)} controls passed")
+    print(f"Numeric I/O: {len(checks)} checks, {len(controls)} solver and four parser controls passed")

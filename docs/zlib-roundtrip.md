@@ -118,3 +118,27 @@ six levels and in both generated configurations at -O2. This checks
 explicit allocation policy. Totals count repeated inputs across
 configurations. The runs used development builds across multiple
 revisions, so they are not a single-revision release attestation.
+
+## Upstream freestanding example
+
+Run `bash scripts/compat-zlib-example.sh` for zlib 1.3.1's
+`test/example.c` in its upstream `Z_SOLO` configuration. This runs the
+small-buffer stream, large stream with parameter changes, flush and sync
+recovery, and preset dictionary tests. This configuration excludes
+file-based gzip and the convenience wrappers. The native build runs the
+original example. The guest includes the same file with output suppressed
+and failure exits converted to traps. Successful guest execution must
+return zero. There is no patch to LLVM IR. The linked module is closed
+around main by LLVM internalization and global dead-code elimination.
+
+Both builds use Clang's `-ftrivial-auto-var-init=zero`. With Clang 19
+at -O2 on x86-64 Linux, removing that flag from the client reproduces
+an uninitialized read in the interpreter. In `test_dict_deflate`, the
+stream gets its allocator fields before initialization, but the client
+sets `avail_in` and `next_in` only after installing the dictionary.
+In `deflate.c`, `deflateSetDictionary` saves both fields before using
+the dictionary and restores them afterwards. The first failing load is
+four bytes at stream offset eight, the saved `avail_in`. Heap
+initialization alone cannot fix this stack read. The guest retains its
+normal initialization checks. The result applies to the stated build
+configuration only.

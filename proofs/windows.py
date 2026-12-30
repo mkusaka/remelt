@@ -51,12 +51,12 @@ def extract(source):
             }
             Cells::Tracked(b) => &mut b[range],
         };""".split())
-    _, arms = load.split(read + 'letget=|b:&Option<u8>|b.ok_or("uninitializedbyte");matchbytes{')
+    _, arms = load.split(read + 'letget=|b:&Option<u8>|b.ok_or("uninitializedbyte");match(width,bytes){')
     writes = "{" + write + "match(width,bytes){"
     orders = {}
     for width in (8, 16, 32, 64):
         names = "abcdefgh"[:width // 8]
-        head = f"[{','.join(names)}]ifwidth=={width}=>"
+        head = f"({width},[{','.join(names)}])=>"
         if width == 8:
             read = "returnOk(get(a)?asu64),"
             orders[width] = [0]
