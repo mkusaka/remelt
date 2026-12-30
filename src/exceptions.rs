@@ -19,6 +19,7 @@ fn exception_edges(input: &str) -> Parsed<String> {
         .peekable();
     let mut personality = false;
     let mut active = None;
+    let mut rethrowing = false;
     let mut count = 0;
     while let Some(s) = lines.next() {
         count += 1;
@@ -60,13 +61,13 @@ fn exception_edges(input: &str) -> Parsed<String> {
                 || s.ends_with("personality ptr @__CxxFrameHandler3 {")
                 || s.ends_with("personality ptr @__gcc_personality_v0 {");
         }
-        if (s == "}" || s.ends_with(':')) && active.is_some() {
+        if (s == "}" || s.ends_with(':')) && (active.is_some() || rethrowing) {
             return Err(fail());
         }
         let (lhs, rhs) = s.split_once(" = ").map_or(("", s), |(l, r)| (l, r));
         let call = rhs.strip_prefix("tail ").unwrap_or(rhs);
         if let Some(rest) = rhs.strip_prefix("invoke ") {
-            if !personality || active.is_some() {
+            if !personality || rethrowing {
                 return Err(fail());
             }
             let (invocation, edges) = if let Some((a, b)) = rest.split_once(" to label %") {
@@ -80,8 +81,30 @@ fn exception_edges(input: &str) -> Parsed<String> {
                         .ok_or_else(fail)?,
                 )
             };
-            out.push_str(&s[..s.len() - rhs.len()]);
-            writeln!(out, "\x01invoke {invocation} to label %{edges}").unwrap();
+            if invocation.starts_with("void @__cxa_rethrow(") {
+                let object = active.take().ok_or_else(fail)?;
+                let (_, target) = edges.split_once(" unwind label %").ok_or_else(fail)?;
+                if !lhs.is_empty()
+                    || !exception_args(invocation)?.is_empty()
+                    || lines.next().and_then(|s| s.strip_suffix(':')) != Some(target)
+                    || !lines
+                        .peek()
+                        .is_some_and(|s| s.contains(" = landingpad { ptr, i32 }"))
+                {
+                    return Err(fail());
+                }
+                // Clang calls end_catch in a private cleanup. This ends
+                // the current catch but the object survives until the
+                // next handler finishes handling the same exception.
+                rethrowing = true;
+                writeln!(out, "\x01invoke void @__cxa_throw(ptr %{object}, ptr @_ZTIi, ptr null) to label %{edges}\n{target}:").unwrap();
+            } else {
+                if active.is_some() {
+                    return Err(fail());
+                }
+                out.push_str(&s[..s.len() - rhs.len()]);
+                writeln!(out, "\x01invoke {invocation} to label %{edges}").unwrap();
+            }
         } else if let Some(rest) = rhs.strip_prefix("landingpad { ptr, i32 }") {
             if !personality || lhs.is_empty() {
                 return Err(fail());
@@ -97,6 +120,9 @@ fn exception_edges(input: &str) -> Parsed<String> {
                 } else {
                     clause
                 };
+            if rethrowing && clause != "cleanup" {
+                return Err(fail());
+            }
             let selector = match clause {
                 "cleanup" => 0,
                 "catch ptr @_ZTIi" | "catch ptr null" => 1,
@@ -130,7 +156,7 @@ fn exception_edges(input: &str) -> Parsed<String> {
             let mut arg = Cursor(exception_args(call)?);
             let object = exception_argument(&mut arg)?;
             arg.end()?;
-            if !personality || active.replace(object).is_some() || lhs.is_empty() {
+            if !personality || rethrowing || active.replace(object).is_some() || lhs.is_empty() {
                 return Err(fail());
             }
             writeln!(out, "{lhs} = getelementptr i8, ptr %{object}, i64 0").unwrap();
@@ -138,8 +164,13 @@ fn exception_edges(input: &str) -> Parsed<String> {
             if !exception_args(call)?.is_empty() || !lhs.is_empty() {
                 return Err(fail());
             }
-            let obj = active.take().ok_or_else(fail)?;
-            writeln!(out, "call void @free(ptr %{obj})").unwrap();
+            if rethrowing {
+                rethrowing = false;
+                writeln!(out, "\x01end.rethrow").unwrap();
+            } else {
+                let obj = active.take().ok_or_else(fail)?;
+                writeln!(out, "call void @free(ptr %{obj})").unwrap();
+            }
         } else {
             writeln!(out, "{s}").unwrap();
         }
@@ -219,6 +250,13 @@ impl Decoder<'_, '_> {
     ) -> Parsed<()> {
         let mut split = BTreeMap::new();
         for (id, block) in blocks.iter().enumerate() {
+            if let Some(lines) = self.body.blocks.get(id)
+                && lines.iter().any(|(_, s)| *s == "\x01end.rethrow")
+                && (preds[id].len() != 1
+                    || !matches!(blocks[preds[id][0]].last(), Some(Inst::RaiseTo(_,_,dest)) if *dest == id))
+            {
+                return Err("shared rethrow cleanup".into());
+            }
             // A catchpad may only be reached by its own catchswitch.
             // The normalized graph contains a plain branch here, so
             // check the original marker before forgetting the token.

@@ -358,15 +358,24 @@ fn nested_variable_arrays_compare_at_each_optimization_level() {
     let fixture = Fixture(path);
     let dir = &fixture.0;
     let clang = env::var_os("CLANG").unwrap_or_else(|| "clang".into());
-    fs::write(dir.join("arrays.c"), include_str!("nested_vla.c")).unwrap();
+    fs::write(
+        dir.join("arrays.c"),
+        concat!(
+            include_str!("nested_vla.c"),
+            "\n",
+            include_str!("indexed.c")
+        ),
+    )
+    .unwrap();
     fs::write(
         dir.join("driver.c"),
         r#"
 #include <stdio.h>
 int arrays(int,int);
+unsigned long lanes(unsigned long, unsigned char, unsigned char, unsigned char);
 int main(void) {
     for(int n=1;n<=24;n++)
-        for(int x=0;x<8;x++) printf("%d\n",arrays(n,x));
+        for(int x=0;x<8;x++) printf("%d %lu\n",arrays(n,x),lanes(0x0123456789abcdefUL,n,x,n+97));
 }
 "#,
     )
@@ -403,7 +412,14 @@ int main(void) {
             for n in 1..=24 {
                 for x in 0..8 {
                     let v = interpreter::run(&module, "arrays", &[n, x], 100000).unwrap();
-                    result.push_str(&format!("{v}\n"));
+                    let y = interpreter::run(
+                        &module,
+                        "lanes",
+                        &[0x0123456789abcdef, n, x, n + 97],
+                        100000,
+                    )
+                    .unwrap();
+                    result.push_str(&format!("{v} {y}\n"));
                 }
             }
             assert_eq!(native, result.as_bytes(), "{level}");
@@ -413,7 +429,7 @@ int main(void) {
 fn main() {
     for n in 1..=24 {
         for x in 0..8 {
-            println!("{}",run("arrays",&[n,x],100000).unwrap());
+            println!("{} {}",run("arrays",&[n,x],100000).unwrap(),run("lanes",&[0x0123456789abcdef,n,x,n+97],100000).unwrap());
         }
     }
 }

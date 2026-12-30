@@ -24,6 +24,14 @@ mutations = [
     ("self.fuel.checked_sub(n)", "self.fuel.checked_add(n)"),
     ("Ok(self.next_id + 1)", "Ok(self.next_id + 0)"),
     ("mark..self.stack.len()", "self.stack.len()..self.stack.len()"),
+    ("bytes.checked_mul(count)", "Some(bytes.wrapping_mul(count))"),
+    ("self.charge(size)?;\n        self.alloc(size)", "self.charge(0)?;\n        self.alloc(size)"),
+    ("depth < floor || depth > self.mark()", "depth > self.mark()"),
+    ("depth < floor || depth > self.mark()", "depth <= floor || depth > self.mark()"),
+    ("token & 0x1ffff", "token & 0xffff"),
+    ("token != Self::checkpoint(id, depth)", "false"),
+    ("u64::from(id) << 17", "u64::from(id) << 16"),
+    ("self.restore(depth);", "self.restore(0);"),
 ]
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -37,7 +45,8 @@ with tempfile.TemporaryDirectory() as tmp:
                         *os.environ.get("RUSTFLAGS", "").split(), "-o", "suite"], cwd=work, check=True)
         return subprocess.run([str(work / "suite")], cwd=work, timeout=30,
                               stdout=subprocess.DEVNULL).returncode
-    assert run(source) == 0, "baseline failed"
+    if run(source) != 0:
+        raise SystemExit("baseline failed")
     survivors = []
     for old, new in mutations:
         if source.count(old) != 1:

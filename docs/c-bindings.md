@@ -105,6 +105,35 @@ a function `move_bytes(dst, src, count)` returning the destination, use
 - `fuel` defaults to 1,000,000 units per invocation. Calls always use
   fresh guest state. Use the session interface to retain scalar state.
 
+## Numeric structs passed in memory
+
+For x86-64 Linux, Clang can lower a large struct to a hidden result slot
+and one or more private by-value copies. With
+[these conventions](record-abi.md), both the header and object generator
+can recover a dense sequence of integer, float and double fields. For
+example, with `Triple shift(Triple, double)` and a three-double
+`Triple`, use `{"shift": {}}`. The result storage and argument byte counts
+come from the record types. The client uses ordinary C values. The
+wrapper provides separate initialized spans to the checked implementation.
+
+The generator checks the attribute positions and the sequence of
+numeric field widths against the IR. C static assertions check record
+size and alignment. Keep the exact original declarations and ABI options.
+Integer signedness and field names are absent from the LLVM record type.
+The [fixture](../tests/record_abi.rs) covers both a three-double record
+and a mixed integer and floating record, including unchanged object
+code relinked against the generated definitions.
+
+This mode requires flat, naturally aligned records with no internal or
+trailing padding. Exclude pointers, nested aggregates, unions, arrays,
+bit fields, packed layouts and custom attributes. Other parameters can include
+scalars and profiled data pointers. Index explicit pointers from zero
+in the original C prototype, excluding the hidden result slot.
+For example, `Triple combine(Triple, const double *, double *)` with
+one double per pointer uses `{"combine":{"bytes":{"1":8,"2":8}}}`.
+The pointers may overlap. Small structs returned in registers do not
+match these memory conventions.
+
 ## Scope
 
 Select only trusted inputs, a trusted compiler, and ordinary C11 function
@@ -121,6 +150,6 @@ to scalar or void storage and compatible typedefs. C determines the
 signedness of corresponding signless LLVM integers. The original
 declaration and compiler options must match the translated definition.
 An erased pointer type in LLVM cannot prove this precondition. Unsupported
-signatures include records, function pointers, multiple indirection,
+signatures include other records, function pointers, multiple indirection,
 volatile and atomic storage, old-style declarations and variadic calls.
 The profile does not supply arbitrary native ABI or binary compatibility.

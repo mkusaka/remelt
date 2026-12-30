@@ -45,6 +45,20 @@ impl<'a> Cursor<'a> {
         Ok(Shape { n, w })
     }
 
+    // With default LLVM vector alignment a power-of-two byte extent
+    // has no tail padding. A packed mask has no byte-addressable lanes.
+    pub(super) fn vector_storage(
+        &mut self,
+        layout: StructLayout,
+    ) -> Parsed<(usize, Option<usize>)> {
+        let Shape { n, w } = self.shape()?;
+        let bits = n * w as usize;
+        if !layout.default_vectors || bits < 8 || !bits.is_power_of_two() {
+            return Err("unsupported vector storage layout".into());
+        }
+        Ok((bits / 8, (w != 1).then_some(w as usize / 8)))
+    }
+
     fn constants(&mut self, shape: Shape) -> Parsed<Vec<Option<u64>>> {
         if self.take("zeroinitializer") {
             return Ok(vec![Some(0); shape.n]);
@@ -76,16 +90,6 @@ impl<'a> Cursor<'a> {
         c.end()?;
         Ok(lanes)
     }
-
-    fn lane(&mut self, n: usize) -> Parsed<usize> {
-        self.expect(",")?;
-        let width = self.ty()?.integer()?;
-        let index = int_literal(self.next()?, width)?;
-        if index >= n as u64 {
-            return Err("vector index outside lanes".into());
-        }
-        Ok(index as usize)
-    }
 }
 
 fn concrete(lane: Option<Val>) -> Parsed<Val> {
@@ -93,6 +97,30 @@ fn concrete(lane: Option<Val>) -> Parsed<Val> {
 }
 
 impl Decoder<'_, '_> {
+    fn lane_index(&mut self, c: &mut Cursor<'_>, n: usize) -> Parsed<Val> {
+        c.expect(",")?;
+        let (ty, idx) = self.typed(c)?;
+        ty.integer()?;
+        if matches!(idx,Val::Imm(v) if v>=n as u64) {
+            return Err("vector index outside lanes".into());
+        }
+        Ok(idx)
+    }
+
+    // Index operands are already truncated to their declared integer
+    // widths. Compare as unsigned words so even i1 cannot alias lane 2.
+    fn lane_test(&mut self, pred: &str, index: Val, lane: usize) -> Parsed<Val> {
+        let tmp = self.temp_reg()?;
+        self.lowered_prefix.push(Inst::Cmp(
+            tmp,
+            pred.into(),
+            64,
+            index,
+            Val::Imm(lane as u64),
+        ));
+        Ok(Val::Reg(tmp))
+    }
+
     fn vector_operand(&mut self, c: &mut Cursor<'_>, shape: Shape) -> Parsed<Vec<Option<Val>>> {
         if c.take("poison") {
             return Ok(vec![None; shape.n]);
@@ -509,12 +537,55 @@ impl Decoder<'_, '_> {
                 if ty != Ty::Int(w) {
                     return Err("inserted lane type mismatch".into());
                 }
-                lanes[c.lane(n)?] = Some(x);
+                let index = self.lane_index(&mut c, n)?;
+                if let Val::Imm(i) = index {
+                    lanes[i as usize] = Some(x);
+                } else {
+                    let valid = self.lane_test("ult", index, n)?;
+                    for (i, lane) in lanes.iter_mut().enumerate() {
+                        let selected = self.lane_test("eq", index, i)?;
+                        let updated = self.temp_reg()?;
+                        self.lowered_prefix.push(Inst::Select(
+                            updated,
+                            selected,
+                            x,
+                            lane.unwrap_or(Val::Poison),
+                        ));
+                        let checked = self.temp_reg()?;
+                        self.lowered_prefix.push(Inst::Select(
+                            checked,
+                            valid,
+                            Val::Reg(updated),
+                            Val::Poison,
+                        ));
+                        *lane = Some(Val::Reg(checked));
+                    }
+                }
             }
             "extractelement" => {
                 let values = self.vector_operand(&mut c, shape)?;
-                let x = concrete(values[c.lane(n)?])?;
+                let index = self.lane_index(&mut c, n)?;
                 c.end()?;
+                let Val::Imm(i) = index else {
+                    let out = self.define(dst, Ty::Int(w))?;
+                    let mut value = Val::Poison;
+                    for (i, lane) in values.into_iter().enumerate() {
+                        let selected = self.lane_test("eq", index, i)?;
+                        let reg = if i + 1 == n { out } else { self.temp_reg()? };
+                        self.lowered_prefix.push(Inst::Select(
+                            reg,
+                            selected,
+                            lane.unwrap_or(Val::Poison),
+                            value,
+                        ));
+                        value = Val::Reg(reg);
+                    }
+                    return self
+                        .lowered_prefix
+                        .pop()
+                        .ok_or_else(|| "empty vector".into());
+                };
+                let x = concrete(values[i as usize])?;
                 return Ok(Inst::Cast(
                     self.define(dst, Ty::Int(w))?,
                     "bitcast".into(),

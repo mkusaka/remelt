@@ -35,6 +35,7 @@ fn signature_word(out: &mut String, scalar: AbiScalar) {
 
 pub fn emit(dir: &Path, ir: &str, module: &Module, mut rust: String) -> Result<(), String> {
     let signatures = abi_signatures(ir)?;
+    let records = remelt::parser::abi_record_arguments(ir)?;
     // Synthesized library helpers may follow the original definitions.
     if signatures.len() > module.functions.len() {
         return Err("C ABI signature inventory mismatch".into());
@@ -136,7 +137,11 @@ fn remelt_region_pointer(offset: u64) -> RegionArg {
         let mut pointers = sig.pointers.iter().copied().peekable();
         for j in 0..f.args.len() {
             if pointers.next_if_eq(&j).is_some() {
-                inventory.push_str(" p");
+                if let Some(layout) = records.get(&sig.name).and_then(|args| args.get(&j)) {
+                    write!(inventory, " {layout}").unwrap();
+                } else {
+                    inventory.push_str(" p");
+                }
                 if region {
                     write!(params, ",offset{j}:u64").unwrap();
                     write!(c_params, ", uint64_t offset{j}").unwrap();

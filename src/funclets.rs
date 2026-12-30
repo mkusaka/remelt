@@ -5,8 +5,24 @@
 fn msvc_edges(input: &str) -> Parsed<String> {
     use std::fmt::Write;
     let fail = || "unsupported MSVC funclet layout".to_string();
-    if input.contains("%remelt.eh.") || input.contains("@__cxa_") {
+    if input.contains("%remelt.eh.") || input.contains("@remelt.eh.") || input.contains("@__cxa_") {
         return Err(fail());
+    }
+    let mut attributes = BTreeMap::new();
+    for group in input
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("attributes #"))
+    {
+        let (number, items) = group.split_once(" = { ").ok_or_else(fail)?;
+        let nounwind = items
+            .split('"')
+            .next()
+            .unwrap_or_default()
+            .split_whitespace()
+            .any(|s| s == "nounwind");
+        if attributes.insert(number, nounwind).is_some() || attributes.len() > 16384 {
+            return Err(fail());
+        }
     }
     let mut out = String::with_capacity(input.len());
     let mut descriptor: std::collections::BTreeSet<_> = include_str!("msvc-int.ll")
@@ -18,6 +34,8 @@ fn msvc_edges(input: &str) -> Parsed<String> {
     let mut switch = None;
     let mut pad = None;
     let mut label = "";
+    let mut slots = BTreeMap::new();
+    let mut catch_object = None;
     // Do not let a token become an ordinary aggregate value after
     // normalization. Each supported token has exactly one consumer.
     let mut references = BTreeMap::<&str, usize>::new();
@@ -62,6 +80,7 @@ fn msvc_edges(input: &str) -> Parsed<String> {
             if line.contains("personality ") && !handler || line.contains("@_CxxThrowException(") {
                 return Err(fail());
             }
+            slots.clear();
             label = "";
         }
         if line == "}" {
@@ -77,7 +96,12 @@ fn msvc_edges(input: &str) -> Parsed<String> {
             handler = false;
         }
         if handler {
-            for word in line.split('%').skip(1) {
+            // A destructor may reference its enclosing cleanup token
+            // in a checked bundle as well as the final cleanupret.
+            let plain = line
+                .split_once(" [ \"funclet\"(token ")
+                .map_or(line, |(call, _)| call);
+            for word in plain.split('%').skip(1) {
                 let end = word
                     .bytes()
                     .position(|b| !b.is_ascii_alphanumeric() && !b"-.$_".contains(&b))
@@ -105,7 +129,19 @@ fn msvc_edges(input: &str) -> Parsed<String> {
                 .ok_or_else(fail)?;
             tokens.push(name);
         }
+        if handler && let Some(ty) = rhs.strip_prefix("alloca ") {
+            let ty = ty.split(',').next().unwrap_or_default();
+            if matches!(ty, "ptr" | "i32") {
+                slots.insert(lhs, ty);
+            }
+        }
         let temp = format!("%remelt.eh.{index}");
+        if line.starts_with("call void @\"??1")
+            || line.starts_with("define linkonce_odr dso_local void @\"??1")
+        {
+            writeln!(out, "{}", msvc_destructor(line, pad, &attributes)?).unwrap();
+            continue;
+        }
         if pad.is_some()
             && matches!(
                 rhs.split_whitespace().next(),
@@ -149,28 +185,33 @@ fn msvc_edges(input: &str) -> Parsed<String> {
             }
             writeln!(out, "{lhs} = \x01catchpad").unwrap();
             writeln!(out, "{temp} = extractvalue {{ ptr, i32 }} {token}, 0").unwrap();
-            if let Some(dest) = args
-                .strip_prefix("ptr @\"??_R0H@8\", i32 0, ptr %")
-                .and_then(|a| a.strip_suffix(']'))
-            {
-                if !valid_name(dest) {
-                    return Err(fail());
+            if let Some(binding) = args.strip_prefix("ptr @\"??_R0H@8\", i32 ") {
+                let (flags, dest) = binding
+                    .strip_suffix(']')
+                    .and_then(|s| s.split_once(", ptr "))
+                    .ok_or_else(fail)?;
+                match (flags, dest, slots.get(dest).copied()) {
+                    ("0", "null", _) => (),
+                    ("0", _, Some("i32")) => {
+                        writeln!(out,"{temp}.value = load i32, ptr {temp}\nstore i32 {temp}.value, ptr {dest}").unwrap();
+                    }
+                    ("8", _, Some("ptr")) => {
+                        writeln!(out, "store ptr {temp}, ptr {dest}").unwrap();
+                    }
+                    _ => return Err(fail()),
                 }
-                writeln!(
-                    out,
-                    "{temp}.value = load i32, ptr {temp}\nstore i32 {temp}.value, ptr %{dest}"
-                )
-                .unwrap();
             } else if args != "ptr null, i32 64, ptr null]" {
                 return Err(fail());
             }
-            writeln!(out, "\x01exception.free ptr {temp}").unwrap();
+            // A by-reference binding remains valid through the entire pad.
+            catch_object = Some(temp);
         } else if let Some(rest) = line.strip_prefix("catchret from ") {
             let (token, next) = rest.split_once(" to label %").ok_or_else(fail)?;
             if pad.take() != Some((token, true)) || !valid_name(next) {
                 return Err(fail());
             }
-            writeln!(out, "br label %{next}").unwrap();
+            let object = catch_object.take().ok_or_else(fail)?;
+            writeln!(out, "\x01exception.free ptr {object}\nbr label %{next}").unwrap();
         } else if rhs == "cleanuppad within none []" {
             if !handler || pad.replace((lhs, false)).is_some() {
                 return Err(fail());
@@ -195,4 +236,43 @@ fn msvc_edges(input: &str) -> Parsed<String> {
         return Err(fail());
     }
     exception_edges(&out)
+}
+
+// Only the simple x64 complete-object destructor encoding is recognized.
+// Both the local definition and each call must have a nounwind group.
+fn msvc_destructor(
+    line: &str,
+    pad: Option<(&str, bool)>,
+    attributes: &BTreeMap<&str, bool>,
+) -> Parsed<String> {
+    let fail = || "unsupported MSVC destructor".to_string();
+    let line = match pad {
+        Some((token, false)) => line
+            .strip_suffix(&format!(" [ \"funclet\"(token {token}) ]"))
+            .ok_or_else(fail)?,
+        Some((_, true)) => return Err(fail()),
+        None if !line.contains(" [ ") => line,
+        None => return Err(fail()),
+    };
+    let (prefix, rest) = line.split_once("@\"??1").ok_or_else(fail)?;
+    let (name, tail) = rest.split_once("@@QEAA@XZ\"(").ok_or_else(fail)?;
+    if !valid_name(name) {
+        return Err(fail());
+    }
+    let (params, suffix) = tail.rsplit_once(')').ok_or_else(fail)?;
+    let mut args = Cursor(params);
+    exception_argument(&mut args)?;
+    args.end()?;
+    let mut attrs = Cursor(suffix);
+    if prefix.starts_with("define ") {
+        attrs.take("unnamed_addr");
+    }
+    let group = attrs.name('#')?;
+    if attributes.get(group) != Some(&true) {
+        return Err(fail());
+    }
+    if prefix.starts_with("call ") {
+        attrs.end()?;
+    }
+    Ok(format!("{prefix}@remelt.eh.drop.{name}({tail}"))
 }

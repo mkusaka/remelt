@@ -11,7 +11,7 @@ to the Rust compiler.
 | --- | --- |
 | Shape | 1 through 16 lanes of i1, i8, i16, i32 or i64 |
 | Values | Vector registers, `zeroinitializer`, typed integer lists, integer splats |
-| `insertelement`, `extractelement` | In-range constant integer index |
+| `insertelement`, `extractelement` | In-range integer literal or scalar integer register |
 | `shufflevector` | Equal input shapes and a constant i32 mask, including splats and changes of lane count |
 | PHIs | Matching fixed shapes, including references on loop backedges |
 | Reductions | `llvm.vector.reduce` with add, mul, and, or, xor, smin, smax, umin or umax |
@@ -30,10 +30,15 @@ preceding word and applying a three-operand funnel shift. Shift counts
 are reduced modulo lane width independently by the scalar lowering.
 A missing lane in a PHI, reduction, extraction, arithmetic operation or
 store fails translation.
-Unsupported cases include vector parameters, returns, dynamic
-indices, floating or scalable vectors,
+Unsupported cases include vector parameters, returns, floating or scalable vectors,
 atomic access and volatile access. Scalar GEP can address the first byte.
-No vector layout for allocation or GEP is inferred.
+For direct stack slots and fields of unpacked named records, integer
+vectors with a power-of-two storage size from 1 through 128 whole bytes
+use the default LLVM vector alignment. Explicit vector alignment
+overrides disable this path. A GEP can address a whole vector or a
+byte-addressable lane. Packed i1 lanes have no separate byte addresses.
+The [Clang fixture](../tests/indexed.c) uses a vector union at -O0
+and dynamic lane operations with integer bitcasts when optimized.
 
 Lane temporaries count against the function register limit. Vector expansion
 may add at most 65,536 instructions per module. Fuel is charged after
@@ -152,3 +157,13 @@ fixtures under ordinary bit-vector semantics. It assumes the scalar
 instructions are implemented correctly and excludes poison and memory.
 [Execution tests](../tests/vectors.rs) exercise packed memory, lane order
 and short buffers separately.
+
+### Runtime indices
+
+Register indices are unsigned and compared after truncation to their input
+width. A dynamic extract selects the requested lane or produces poison.
+An insertion with an out-of-range register index poisons every result lane.
+An unselected poison lane may remain unused, including through a scalar
+select. The usual eager guards still apply to index computations and other
+consumers. Constant out-of-range indices fail during parsing. The fixed
+lane limit also bounds the number of comparisons and selects.

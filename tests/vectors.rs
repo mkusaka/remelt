@@ -65,7 +65,7 @@ fn reject_unvalidated_vector_operations() {
         "%v = load <4 x float>, ptr %p",
         "%v = insertelement <2 x i8> poison, i8 1, i32 2",
         "%v = extractelement <2 x i8> poison, i64 0",
-        "%v = extractelement <2 x i8> zeroinitializer, i8 %k",
+        "%v = extractelement <2 x i8> zeroinitializer, i32 %k",
         "%v = extractelement <2 x i8> <i8 1>, i64 0",
         "%v = shufflevector <2 x i8> poison, <2 x i8> poison, <1 x i32> <i32 4>",
         "%v = call <2 x i8> @llvm.uadd.sat.v4i8(<2 x i8> zeroinitializer, <2 x i8> zeroinitializer)",
@@ -206,6 +206,87 @@ define i16 @swap(ptr %p, i16 %x) {
         source.replace("to i16", "to i32"),
         source.replace("to <2 x i8>", "to <3 x i8>"),
         source.replace("bitcast i16 %x", "bitcast ptr %p"),
+    ] {
+        assert!(parser::parse(&bad).is_err());
+    }
+}
+
+#[test]
+fn indexed_lanes_preserve_poison_only_when_observed() {
+    let mut m = parser::parse(
+        r#"
+define i8 @get(i8 %i, i8 %j, i1 %use) {
+  %v = insertelement <3 x i8> <i8 9, i8 31, i8 55>, i8 77, i8 %i
+  %x = extractelement <3 x i8> %v, i8 %j
+  %y = select i1 %use, i8 %x, i8 123
+  ret i8 %y
+}
+define i8 @narrow(i1 %i) {
+  %x = extractelement <3 x i8> <i8 9, i8 31, i8 55>, i1 %i
+  ret i8 %x
+}
+define i8 @partial(i8 %i, i8 %j) {
+  %v = insertelement <3 x i8> poison, i8 77, i8 %i
+  %x = extractelement <3 x i8> %v, i8 %j
+  ret i8 %x
+}
+"#,
+    )
+    .unwrap();
+    for _ in 0..2 {
+        for i in 0..256 {
+            assert_eq!(
+                interpreter::run(&m, "narrow", &[i], 200),
+                Ok(if i % 2 == 0 { 9 } else { 31 })
+            );
+            for j in [0, 1, 2, 3, 255] {
+                let outcome = interpreter::run(&m, "get", &[i, j, 1], 200);
+                if i < 3 && j < 3 {
+                    assert_eq!(
+                        outcome,
+                        Ok(if i == j { 77 } else { [9, 31, 55][j as usize] })
+                    );
+                } else {
+                    assert!(outcome.is_err());
+                }
+                assert_eq!(interpreter::run(&m, "get", &[i, j, 0], 200), Ok(123));
+                assert_eq!(
+                    interpreter::run(&m, "partial", &[i, j], 200).ok(),
+                    (i == j && i < 3).then_some(77)
+                );
+            }
+        }
+        opt::fold(&mut m);
+    }
+}
+
+#[test]
+fn vector_field_alignment_and_stride() {
+    let ir = r#"
+%R = type { i8, <4 x i32>, i8 }
+define i32 @f() {
+  %p = alloca %R
+  %a = getelementptr %R, ptr %p, i32 0, i32 1, i32 3
+  store i32 12345678, ptr %a
+  %b = getelementptr i8, ptr %p, i64 28
+  %v = load i32, ptr %b
+  ret i32 %v
+}
+define i16 @g() {
+  %p = alloca <2 x i16>
+  store <2 x i16> <i16 42, i16 77>, ptr %p
+  %a = getelementptr <2 x i16>, ptr %p, i32 0, i32 1
+  %v = load i16, ptr %a
+  ret i16 %v
+}
+"#;
+    let m = parser::parse(ir).unwrap();
+    assert_eq!(interpreter::run(&m, "f", &[], 100), Ok(12345678));
+    assert_eq!(interpreter::run(&m, "g", &[], 100), Ok(77));
+    for bad in [
+        ir.replace("<4 x i32>", "<3 x i32>"),
+        ir.replace("<4 x i32>", "<8 x i1>"),
+        format!("target datalayout = \"e-p:64:64-v128:64\"\n{ir}"),
     ] {
         assert!(parser::parse(&bad).is_err());
     }

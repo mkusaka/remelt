@@ -648,6 +648,14 @@ fn checkpoint_lifetime_and_frame_floor() {
     m.stack_restore(initial, 0).unwrap();
     assert_eq!(m.live, 3);
     assert_eq!(m.load(heap, 8), Ok(0));
+    // Exercise the high bit of the depth field on a real valid stack.
+    let mut full = Machine::new(0);
+    for _ in 0..65536 {
+        full.stack_array(0, 0).unwrap();
+    }
+    let limit = full.stack_save();
+    full.stack_restore(limit, 65536).unwrap();
+    assert_eq!(full.mark(), 65536);
     assert_eq!(
         Machine::checkpoint(0x7fff_ffff, 65536),
         0x9000_ffff_ffff_0000

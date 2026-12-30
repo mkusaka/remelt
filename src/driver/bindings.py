@@ -31,11 +31,13 @@ def unique(pairs):
     return result
 
 
-def classify(text, aliases):
+def classify(text, aliases, records=None):
     # Only emit Clang's validated type spellings. Reject unsupported declarators
-    # rather than guessing the ABI of a callback, atomic, vector or record.
+    # rather than guessing the ABI of a callback, atomic or vector.
     text = " ".join(text.split())
     require(re.fullmatch(r"[A-Za-z_0-9 ]+\*?(?:restrict|const)?", text), f"bad type {text}")
+    if records and text in records:
+        return text, records[text], False
     expanded = text
     seen = set()
     while True:
@@ -60,9 +62,28 @@ def classify(text, aliases):
 def load_header(tree, selected):
     aliases = {}
     declarations = {}
+    records, by_id = {}, {}
     for item in tree["inner"]:
+        if item["kind"] == "RecordDecl" and item.get("tagUsed") == "struct":
+            fields = item.get("inner", [])
+            if not fields or any(f["kind"] != "FieldDecl" or f.get("isBitfield") for f in fields):
+                continue
+            words = [SCALARS.get(f["type"].get("desugaredQualType", f["type"]["qualType"])) for f in fields]
+            if any(w in (None, "v", "i1") for w in words):
+                continue
+            layout = "r:" + ",".join(words)
+            by_id[item["id"]] = layout
+            if item.get("name"):
+                records["struct " + item["name"]] = layout
         if item["kind"] == "TypedefDecl":
-            aliases[item["name"]] = item["type"]["qualType"]
+            name = item["name"]
+            aliases[name] = item["type"]["qualType"]
+            for child in item.get("inner", []):
+                tag = child.get("ownedTagDecl", {}).get("id")
+                if tag in by_id:
+                    records[name] = by_id[tag]
+            if aliases[name] in records:
+                records[name] = records[aliases[name]]
         if item["kind"] != "FunctionDecl" or item.get("name") not in selected:
             continue
         name = item["name"]
@@ -72,7 +93,7 @@ def load_header(tree, selected):
         result, sep, tail = item["type"]["qualType"].partition("(")
         require(sep and tail.endswith(")") and tail != ")", f"expected C prototype for {name}")
         params = [p for p in item.get("inner", []) if p["kind"] == "ParmVarDecl"]
-        signature = [classify(s, aliases) for s in [result, *(p["type"]["qualType"] for p in params)]]
+        signature = [classify(s, aliases, records) for s in [result, *(p["type"]["qualType"] for p in params)]]
         require(name not in declarations or declarations[name] == signature,
                 f"ambiguous prototypes for {name}")
         declarations[name] = signature
@@ -171,12 +192,16 @@ static inline void remelt_bind_commit(const struct remelt_span *arg,
 
 
 def wrapper(name, types, ir, spec, external):
-    require([t[1] for t in types] == ir, f"C and LLVM signatures differ for {name}")
+    (ret, kind, readonly), *args = types
+    returned = kind.startswith("r:")
+    expected = ["v", "s:" + kind[2:]] if returned else [kind]
+    expected += ["b:" + ty[2:] if ty.startswith("r:") else ty for _, ty, _ in args]
+    require(expected == ir, f"C and LLVM signatures differ for {name}")
+    records = any(t[1].startswith("r:") for t in types)
     require(isinstance(spec, dict) and not spec.keys() - {"bytes", "fuel", "result"},
             f"unknown option for {name}")
     fuel = spec.get("fuel", 1000000)
     require(type(fuel) is int and 0 <= fuel < 2**64, "fuel must fit in uint64_t")
-    (ret, kind, readonly), *args = types
     lengths = spec.get("bytes", {})
     positions = {str(i) for i, t in enumerate(args) if t[1] == "p"}
     require(isinstance(lengths, dict) and lengths.keys() == positions,
@@ -191,6 +216,13 @@ def wrapper(name, types, ir, spec, external):
         lines[-1] = f"{ret} {name}({params}) {{"
     span_ids = {}
     values = [f"UINT64_C({fuel})"]
+    for text, word, _ in types:
+        if word.startswith("r:"):
+            sizes = [int(w[1:]) // 8 for w in word[2:].split(",")]
+            lines.append(f'    _Static_assert(sizeof({text}) == {sum(sizes)} && _Alignof({text}) == {max(sizes)}, "record layout drift");')
+    if returned:
+        lines.append(f"    {ret} answer = {{0}};")
+        values.append("remelt_inout(&answer, sizeof answer, 0)")
     for i, (_, ty, const) in enumerate(args):
         if ty == "p":
             n = extent(lengths[str(i)], args)
@@ -198,6 +230,8 @@ def wrapper(name, types, ir, spec, external):
             lines.append(f"    struct remelt_span s{i} = a{i} ? {build}(a{i}, {n}, 0) : remelt_null();")
             span_ids[i] = len(span_ids)
             values.append(f"view[{span_ids[i]}]" if len(positions) > 1 else f"s{i}")
+        elif ty.startswith("r:"):
+            values.append(f"remelt_input(&a{i}, sizeof a{i}, 0)")
         elif ty.startswith("i"):
             width = max(8, int(ty[1:]))
             values.append(f"(uint{width}_t)a{i}")
@@ -209,7 +243,7 @@ def wrapper(name, types, ir, spec, external):
         lines += [f"    struct remelt_span inputs[{count}] = {{ {init} }}, view[{count}];",
                   f"    uint8_t *scratch[{count}];",
                   f"    remelt_bind_prepare(inputs, view, scratch, {count});"]
-    prefix = "remelt_host_call_" if positions else "remelt_call_"
+    prefix = "remelt_host_call_" if positions or records else "remelt_call_"
     result = "remelt_host_pointer" if kind == "p" else f"remelt_result_{name}"
     lines += [f"    struct {result} r = {prefix}{name}({', '.join(values)});",
               "    if (r.status != REMELT_OK) abort();"]
@@ -232,7 +266,7 @@ def wrapper(name, types, ir, spec, external):
         require("result" not in spec, f"{name} does not return a pointer")
     if count > 1:
         lines.append(f"    remelt_bind_commit(inputs, view, scratch, {count});")
-    if kind == "p":
+    if kind == "p" or returned:
         lines.append("    return answer;")
     elif kind != "v":
         lines.append(f"    return ({ret})r.value;")

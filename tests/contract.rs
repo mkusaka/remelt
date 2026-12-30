@@ -501,6 +501,9 @@ fn malformed_funclet_graphs_are_rejected() {
         ("[label %caught]", "[label %bad]"),
         ("ptr @_TI1H", "ptr @_TI1D"),
         ("i32 0, ptr %dest", "i32 8, ptr %dest"),
+        ("i32 0, ptr %dest", "i32 16, ptr %dest"),
+        ("%dest = alloca i32", "%dest = alloca ptr"),
+        ("i32 0, ptr %dest", "i32 8, ptr null"),
         ("i32 4, i32 0 }", "i32 8, i32 0 }"),
         ("%dest", "%remelt.eh.fake"),
     ] {

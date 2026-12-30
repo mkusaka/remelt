@@ -18,7 +18,8 @@ execution model needs. It is not a general replacement for the LLVM verifier.
   storage layout. The frontend supports flat literal insertion and extraction,
   signed and unsigned overflow pairs, and private compare-exchange results.
   [Fixed integer vectors](vectors.md) lower to scalar lanes. The ordinary
-  function ABI still accepts only scalar arguments and scalar or void results.
+  function ABI uses scalar operands and scalar or void results. See also
+  [Clang record parameters](record-abi.md) for byval and sret conventions.
 - Pass scalar float and double values as their unsigned bit patterns. Decimal
   literals must be finite and include a decimal point. A float must narrow
   exactly from the parsed binary64 value. Hexadecimal constants use LLVM's

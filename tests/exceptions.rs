@@ -137,13 +137,23 @@ extern "C" __attribute__((noinline)) int leaf(int x) {
 extern "C" __attribute__((noinline)) int bridge(int x) {
     return leaf(x) + 3;
 }
+#ifdef CHECK_RETHROW
+extern "C" __attribute__((noinline)) int guarded_bridge(int x,int *p) {
+    try { return bridge(x); }
+    catch (int value) { *p += value + 7; throw; }
+}
+#endif
 struct Cleanup {
     int *a;
     ~Cleanup() { *a += 11; }
 };
 extern "C" __attribute__((noinline)) int middle(int x, int *a) {
     Cleanup c{a};
+#ifdef CHECK_RETHROW
+    return guarded_bridge(x, a) + 1;
+#else
     return bridge(x) + 1;
+#endif
 }
 extern "C" int local(int x) {
     try { if (x < 0) throw x; return x + 8; }
@@ -170,6 +180,14 @@ extern "C" int sum(int start) {
     }
     return n;
 }
+extern "C" int by_ref(int x) {
+    try { return checked(x); }
+    catch (int &value) { ++value; return value + 2; }
+}
+extern "C" int unnamed(int x) {
+    try { return checked(x); }
+    catch (int) { return 73; }
+}
 extern "C" int once(int a) {
     try { return checked(a) + checked(a + 3); }
     catch (...) { return 20; }
@@ -186,15 +204,16 @@ extern "C" int local(int);
 extern "C" int any(int);
 extern "C" int sum(int);
 extern "C" int once(int);
+extern "C" int by_ref(int);
+extern "C" int unnamed(int);
 int main() {
-    for (int x=-128;x<128;x++) printf("%d %d %d %d %d\n",entry(x),any(x),local(x),sum(x),once(x));
+    for (int x=-128;x<128;x++) printf("%d %d %d %d %d %d %d\n",entry(x),any(x),local(x),sum(x),once(x),by_ref(x),unnamed(x));
 }
 "#,
     )
     .unwrap();
     let levels: &[&str] = match driver {
-        "cl" => &["/O1", "/O2", "/Ox"],
-        "msvc" => &["-O1", "-O2", "-O3", "-Os", "-Oz"],
+        "cl" => &["/Od", "/O1", "/O2", "/Ox"],
         _ => &["-O0", "-O1", "-O2", "-O3", "-Os", "-Oz"],
     };
     for &level in levels {
@@ -203,6 +222,7 @@ int main() {
             compile.push("--target=x86_64-pc-windows-msvc");
             "throw.cc"
         } else {
+            compile.push("-DCHECK_RETHROW");
             "throw.ll"
         };
         if driver == "cl" {
@@ -230,6 +250,19 @@ int main() {
         let native = run("./native", &[]);
         let ir = fs::read_to_string(dir.0.join("throw.ll")).unwrap();
         if msvc {
+            if matches!(level, "-O0" | "/Od") {
+                let bundle = " [ \"funclet\"(token ";
+                assert!(ir.contains(bundle));
+                for bad in [
+                    ir.replace(bundle, " [ \"funclet\"(token %other"),
+                    ir.replace("nounwind", "noreturn"),
+                    ir.replace("@@QEAA@XZ", "@@QEAA@XX"),
+                    ir.replace(bundle, " [ \"other\"(token "),
+                ] {
+                    assert_ne!(bad, ir);
+                    assert!(parser::parse(&bad).is_err());
+                }
+            }
             for op in [
                 "catchpad",
                 "catchret",
@@ -240,6 +273,7 @@ int main() {
                 assert!(ir.contains(op), "missing {op} at {level}");
             }
         } else {
+            assert!(ir.contains("@__cxa_rethrow("));
             assert!(ir.contains("landingpad") && ir.contains("resume "));
         }
         let mut module = parser::parse(&ir).unwrap_or_else(|e| panic!("{level}: {e}"));
@@ -256,12 +290,14 @@ int main() {
                 use std::fmt::Write;
                 writeln!(
                     expected,
-                    "{} {} {} {} {}",
+                    "{} {} {} {} {} {} {}",
                     call("entry"),
                     call("any"),
                     call("local"),
                     call("sum"),
-                    call("once")
+                    call("once"),
+                    call("by_ref"),
+                    call("unnamed")
                 )
                 .unwrap();
             }
@@ -273,7 +309,7 @@ fn main() {
     let mut persistent=Instance::new();
     for x in -128i32..128 {
         let mut call=|name|persistent.run(name,&[x as u64],2000).unwrap() as i32;
-        println!("{} {} {} {} {}",call("entry"),call("any"),call("local"),call("sum"),call("once"));
+        println!("{} {} {} {} {} {} {}",call("entry"),call("any"),call("local"),call("sum"),call("once"),call("by_ref"),call("unnamed"));
     }
     assert_eq!(run("leaf",&[u64::MAX],2000),Err("uncaught exception".into()));
     assert_eq!(run("entry",&[u64::MAX],1),Err("out of fuel".into()));
@@ -295,5 +331,54 @@ fn main() {
             );
             assert_eq!(run("./translated", &[]), native, "{level} generated");
         }
+    }
+}
+
+#[test]
+fn rethrow_retains_the_object_until_the_next_handler() {
+    let ir = fixture()
+        .replace(
+            "declare void @__cxa_end_catch()",
+            "declare void @__cxa_end_catch()\ndeclare void @__cxa_rethrow()",
+        )
+        .replace(
+            "  %ex = landingpad { ptr, i32 } cleanup",
+            r#"  %inner = landingpad { ptr, i32 } catch ptr null
+  %original = extractvalue { ptr, i32 } %inner, 0
+  %addr = call ptr @__cxa_begin_catch(ptr %original)
+  store i32 41, ptr %addr
+  invoke void @__cxa_rethrow() to label %unexpected unwind label %release
+release:
+  %ex = landingpad { ptr, i32 } cleanup
+  call void @__cxa_end_catch()"#,
+        )
+        .replace(
+            "  resume { ptr, i32 } %ex",
+            "  resume { ptr, i32 } %ex\nunexpected:\n  unreachable",
+        );
+    let m = parser::parse(&ir).unwrap();
+    assert_eq!(interpreter::run(&m, "probe_resume", &[], 500), Ok(46));
+    for (from, to) in [
+        (
+            "invoke void @__cxa_rethrow()",
+            "invoke void @__cxa_rethrow(i32 1)",
+        ),
+        ("unwind label %release", "unwind label %clean"),
+        (
+            "  call void @__cxa_end_catch()\n  store i8 5",
+            "  store i8 5",
+        ),
+        (
+            "%ex = landingpad { ptr, i32 } cleanup",
+            "%ex = landingpad { ptr, i32 } catch ptr null",
+        ),
+        (
+            "%addr = call ptr @__cxa_begin_catch(ptr %original)",
+            "%addr = getelementptr i8, ptr %original, i64 0",
+        ),
+    ] {
+        let bad = ir.replace(from, to);
+        assert_ne!(bad, ir);
+        assert!(parser::parse(&bad).is_err(), "{to}");
     }
 }

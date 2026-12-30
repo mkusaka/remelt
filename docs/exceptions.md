@@ -15,13 +15,17 @@ an unwind edge. Its `{ ptr, i32 }` value carries the object and a selector
 of zero for cleanup or one for the single supported catch type. A cleanup
 may update guest memory before `resume` propagates the object to the next
 handler. Matching `catch (int)` and `catch (...)` handlers use a same-block
-begin/end catch pair to read and release the object. An uncaught exception
+begin/end catch pair to read and release the object. A bare C++ `throw;`
+may instead call `__cxa_rethrow` by invoke, with a private cleanup
+immediately following the invoke. Its end-catch call leaves the guest
+object live for the next handler. An uncaught exception
 reports an error at the module boundary. Traps and execution limits bypass
 handlers. No host exception or Rust panic implements this control flow.
 
 This subset assumes well-defined compiler-generated ABI calls. It excludes
 other thrown types, object destructors on exception payloads, filters,
-rethrow within an active catch, indirect invokes and nested Windows funclets.
+arbitrary cross-block catch lifetimes, indirect invokes and nested Windows
+funclets.
 The separate normal-edge-only path for nonthrowing C cleanup modules remains
 in place. See [the frontend](frontend.md) for other restrictions.
 
@@ -29,7 +33,8 @@ Run `cargo test --locked --test exceptions` with Clang++ 19, mold and rustc.
 The test compiles unchanged C++ at six optimization levels and links each
 LLVM module with a native driver. For each level, 256 signed inputs exercise
 a same-frame throw, both catch forms, an intermediate call, a destructor,
-repeated catches in a loop and two calls sharing a handler. The interpreter and generated Rust are each compared
+repeated catches in a loop and two calls sharing a handler. The Itanium
+build also updates guest memory in an intermediate catch and rethrows. The interpreter and generated Rust are each compared
 against native output before and after Remelt optimization. Generated code
 reuses one instance across the calls. The [opcode probe](../tests/throws.ll)
 also checks that cleanup writes are visible to the outer handler.
@@ -42,18 +47,46 @@ and `__CxxFrameHandler3`. It copies the thrown value out of stack
 storage before any frame is released. A root-level `cleanuppad` may
 change guest state and use `cleanupret` to continue unwinding to the
 caller. A root-level `catchswitch` selects one handler. Its `catchpad`
-copies the integer to a by-value destination or discards it for a
-catch-all handler. A matching `catchret` branches out of that block.
+copies a by-value integer into a local integer slot, stores the guest
+address into a local pointer slot for a reference or discards the value
+for an unnamed integer or catch-all handler. The object remains live
+until the matching catch return. A matching `catchret` branches out of that block.
 These operations share the guest dispatch and cleanup logic described
-above. Nested pads, catch by reference, arbitrary runtime type metadata
-and funclet operand bundles are outside the subset.
+above. A cleanup may call a direct, local complete-object destructor
+for a simple class name. Both call and definition require a `nounwind`
+attribute group. The call inside a cleanup must carry exactly the current
+pad's `funclet` token. Other operand bundles, nested pads,
+nonlocal catch bindings and arbitrary runtime type metadata remain outside this subset.
 
 On Linux, the exception test also compiles the same C++ source for MSVC
-at five optimized levels. Clang-CL mode uses `/EHs` with `/O1`, `/O2`
+at six optimization levels. Clang-CL mode uses `/EHs` with `/Od`, `/O1`, `/O2`
 and `/Ox` to permit exception propagation through the C linkage wrappers.
-Each configuration compares five entry points in both engines to a
+Each configuration compares seven entry points in both engines to a
 native Linux build of that source. This cross-target comparison assumes the same
 defined integer behavior. The Windows x64 portability job runs the
 [contract test](../tests/contract.rs) on a dedicated funclet fixture
 and links its original LLVM module with Clang++ on Windows. It compares
 100 native calls with both generated Rust modes.
+
+## Bounded dispatch model
+
+Run `python3 -B proofs/unwind.py z3` from the repository root with
+Z3 4.16.0. The [check](../proofs/unwind.py) reads the depth guard and
+checks the shape of the emitted unwind loop, recursive interpreter,
+frame setup and stack restoration. It unrolls the projected dispatch
+loop over every possible caller depth up to 63, with arbitrary handler
+presence, landing targets and nondecreasing entry marks.
+
+The recursive specification picks the deepest suspended invoke and its
+saved stack boundary. The callee's entry mark is that boundary. Popping
+first restores the exiting frame's stack, then checks the suspended
+parent's handler. The solver checks that both projections select the same
+owner, target and restored depth. It also checks uncaught propagation
+and root restoration on the generated side. There are three satisfiable
+negative controls, for an incorrect mark, missed handler and wrong target.
+
+The model assumes well-formed frames and faithful stack truncation. It
+does not establish the source-to-model correspondence, object lifetimes,
+destructor behavior, instruction semantics or full compiler correctness.
+The [split dispatch test](../tests/generated.rs) exercises real generated
+code at the depth limit, including a depth trap that must bypass a handler.

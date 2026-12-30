@@ -83,3 +83,63 @@ pub fn abi_signatures(input: &str) -> Result<Vec<Option<AbiSignature>>, String> 
     }
     Ok(exports)
 }
+
+/// Record the original byval and sret positions separately from the checked
+/// span ABI. Only dense, flat numeric records can be reconstructed from C.
+pub fn abi_record_arguments(
+    input: &str,
+) -> Result<BTreeMap<String, BTreeMap<usize, String>>, String> {
+    let mut records = BTreeMap::new();
+    let lines = || input.lines().map(|s| strip_comment(s).trim());
+    for line in lines().filter(|s| s.starts_with('%')) {
+        let mut c = Cursor(line);
+        let Ok(name) = c.name('%') else { continue };
+        if !(c.take("=") && c.take("type") && c.take("{")) {
+            continue;
+        }
+        let mut fields = Vec::new();
+        let mut bytes = 0usize;
+        let mut align = 1;
+        while let Ok(ty) = c.ty() {
+            let word = match ty {
+                Ty::Int(w @ (8 | 16 | 32 | 64)) => format!("i{w}"),
+                Ty::Float(w) => format!("f{w}"),
+                _ => break,
+            };
+            let width = ty.bytes()?;
+            if !bytes.is_multiple_of(width) {
+                break;
+            }
+            bytes += width;
+            align = align.max(width);
+            fields.push(word);
+            if c.take("}") {
+                if bytes.is_multiple_of(align) {
+                    records.insert(name, fields.join(","));
+                }
+                break;
+            }
+            if !c.take(",") {
+                break;
+            }
+        }
+    }
+    let mut functions = BTreeMap::new();
+    for line in lines().filter(|s| s.starts_with("define ")) {
+        let sig = header(line)?;
+        let mut args = BTreeMap::new();
+        for (i, passing) in sig.passing.iter().enumerate() {
+            let (kind, name) = match passing {
+                Some(RecordPassing::ByValue(name)) => ("b", name),
+                Some(RecordPassing::ReturnSlot(name)) => ("s", name),
+                None => continue,
+            };
+            let layout = records.get(name).map_or("opaque", String::as_str);
+            args.insert(i, format!("{kind}:{layout}"));
+        }
+        if !args.is_empty() {
+            functions.insert(sig.name.to_owned(), args);
+        }
+    }
+    Ok(functions)
+}

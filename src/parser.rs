@@ -192,6 +192,7 @@ struct Storage {
 #[derive(Clone)]
 enum Member {
     Scalar(Ty),
+    PackedMask,
     Array(usize),
     RecordArray(String),
     Named(String),
@@ -212,7 +213,7 @@ impl Storage {
         if self.fields.len() >= 256 {
             return Err("too many struct fields".into());
         }
-        // Both operands are bounded by 16 MiB. A field's alignment is at most 8.
+        // Both operands are bounded by 16 MiB. A field's alignment is at most 128.
         let offset = self.size.next_multiple_of(align);
         self.size = offset + size;
         if self.size > 16 * 1024 * 1024 {
@@ -296,6 +297,9 @@ impl<'a> Records<'a> {
                     .filter(|&n| n > 0 && n <= 16 * 1024 * 1024)
                     .ok_or("array field size outside permitted range")?;
                 record.push_field(size, align, kind)?;
+            } else if c.0.trim_start().starts_with('<') {
+                let (size, stride) = c.vector_storage(self.layout)?;
+                record.push_field(size, size, stride.map_or(Member::PackedMask, Member::Array))?;
             } else {
                 let (ty, bytes) = c.scalar_field(self.layout)?;
                 record.push_field(bytes, bytes, Member::Scalar(ty))?;
@@ -316,6 +320,7 @@ impl<'a> Records<'a> {
 struct StructLayout {
     natural: bool,
     i64_natural: bool,
+    default_vectors: bool,
 }
 
 // AS1 is an ordinary flat data address on this target. Reject custom
@@ -379,6 +384,7 @@ impl StructLayout {
         Self {
             natural,
             i64_natural,
+            default_vectors: !layout.split('-').any(|field| field.starts_with('v')),
         }
     }
 }
@@ -435,6 +441,15 @@ impl Cursor<'_> {
         layout: StructLayout,
         types: &BTreeMap<&str, Storage>,
     ) -> Parsed<Storage> {
+        if self.0.trim_start().starts_with('<') {
+            let (size, stride) = self.vector_storage(layout)?;
+            return Ok(Storage {
+                size,
+                align: size,
+                element: stride.map(|n| (n, None)),
+                ..Storage::empty_record()
+            });
+        }
         if self.take("{") {
             if !layout.natural {
                 return Err("unsupported struct data layout".into());
@@ -496,7 +511,10 @@ impl Cursor<'_> {
     }
 }
 
+include!("record_abi.rs");
+
 struct Signature<'a> {
+    passing: Vec<Option<RecordPassing<'a>>>,
     variadic: bool,
     fast: bool,
     name: &'a str,
@@ -534,6 +552,7 @@ fn header(line: &str) -> Parsed<Signature<'_>> {
     let name = c.name('@')?;
     c.expect("(")?;
     let mut args = Vec::new();
+    let mut passing = Vec::new();
     let mut variadic = false;
     if !c.take(")") {
         loop {
@@ -546,7 +565,7 @@ fn header(line: &str) -> Parsed<Signature<'_>> {
                 break;
             }
             let ty = c.ty()?;
-            c.attributes()?;
+            passing.push(c.record_passing(ty)?);
             args.push((c.name('%')?, ty));
             if c.take(")") {
                 break;
@@ -558,6 +577,7 @@ fn header(line: &str) -> Parsed<Signature<'_>> {
         return Err("expected opening brace on definition line".into());
     }
     Ok(Signature {
+        passing,
         variadic,
         name,
         args,
@@ -821,24 +841,7 @@ fn constant_global<'a>(
         let record = types
             .get(c.name('%')?)
             .ok_or("unknown global record type")?;
-        let [(0, Member::Scalar(Ty::Int(w @ (8 | 16 | 32 | 64))))] = record.fields.as_slice()
-        else {
-            return Err("expected one integer field in global record".into());
-        };
-        let size = (*w / 8) as usize;
-        if record.size != size {
-            return Err("padded global record".into());
-        }
-        if size > budget {
-            return Err("global byte budget exceeded".into());
-        }
-        c.expect("{")?;
-        if c.ty()? != Ty::Int(*w) {
-            return Err("global record field type mismatch".into());
-        }
-        let value = int_literal(c.next()?, *w)?;
-        c.expect("}")?;
-        value.to_le_bytes()[..size].to_vec()
+        global_record(&mut c, record, budget)?
     } else {
         if c.0.trim_start().starts_with('i') {
             let ty = c.ty()?;
@@ -901,6 +904,7 @@ struct Use {
 }
 
 struct Decoder<'a, 'b> {
+    byval: BTreeMap<usize, usize>,
     records: BTreeMap<usize, aggregate::Record>,
     vectors: BTreeMap<usize, vector::Vector>,
     vector_phis: BTreeMap<usize, vector::PhiLane>,
@@ -960,7 +964,7 @@ impl Decoder<'_, '_> {
                 pos: self.pos,
                 line: self.line,
             });
-            return Ok(Val::Reg(reg));
+            return Ok(Val::Reg(self.byval.get(&reg).copied().unwrap_or(reg)));
         }
         if ty == Ty::Ptr && c.peek() == Some("blockaddress") {
             return block_address(c, self.code).map(Val::Imm);
@@ -1128,7 +1132,9 @@ impl Decoder<'_, '_> {
                 return Ok((1, Ty::Int(64), Val::Imm(offset as u64)));
             }
             match kind {
-                Member::Scalar(_) => return Err("scalar field cannot be indexed".into()),
+                Member::Scalar(_) | Member::PackedMask => {
+                    return Err("scalar field cannot be indexed".into());
+                }
                 Member::Named(name) => {
                     record = self.types.get(name.as_str()).ok_or("unknown field type")?
                 }
@@ -1301,7 +1307,8 @@ impl Decoder<'_, '_> {
         {
             return self.atomic_inst(op, c, dst);
         }
-        if op != "select" && c.0.trim_start().starts_with('<') {
+        if !matches!(op, "select" | "alloca" | "getelementptr") && c.0.trim_start().starts_with('<')
+        {
             if op == "bitcast" {
                 return self.vector_bitcast(c, dst, None);
             }
@@ -1315,6 +1322,7 @@ impl Decoder<'_, '_> {
         let ins = match op {
             "va_arg" => self.va_arg(&mut c, dst)?,
             "unreachable" => Inst::Unreachable,
+            "\x01end.rethrow" => Inst::Nop,
             "\x01catchpad" => {
                 self.define(dst, Ty::Void)?;
                 Inst::Nop
@@ -1642,13 +1650,14 @@ impl Decoder<'_, '_> {
                     c.expect("(")?;
                     let mut args = Vec::new();
                     let mut types = Vec::new();
+                    let mut passing = Vec::new();
                     if !c.take(")") {
                         loop {
                             if args.len() >= 256 {
                                 return Err("too many indirect arguments".into());
                             }
                             let ty = c.ty()?;
-                            c.attributes()?;
+                            passing.push(c.record_passing(ty)?);
                             args.push(self.value(&mut c, ty)?);
                             types.push(ty);
                             if c.take(")") {
@@ -1664,6 +1673,7 @@ impl Decoder<'_, '_> {
                     let mut targets = vec![];
                     for &(id, sig) in self.signatures.values() {
                         if !sig.variadic
+                            && sig.passing == passing
                             && sig.fast == fast
                             && sig.ret == ret
                             && sig.args.iter().map(|a| a.1).eq(types.iter().copied())
@@ -1899,7 +1909,9 @@ impl Decoder<'_, '_> {
                     if c.ty()? != t {
                         return Err("call argument type mismatch".into());
                     }
-                    c.attributes()?;
+                    if c.record_passing(t)? != sig.passing[args.len()] {
+                        return Err("call record parameter mismatch".into());
+                    }
                     args.push(self.value(&mut c, t)?);
                 }
                 c.expect(")")?;
@@ -2083,6 +2095,7 @@ impl Decoder<'_, '_> {
 
 impl Decoder<'_, '_> {
     fn decode(mut self) -> Parsed<Function> {
+        let entry = self.record_prologue()?;
         let mut blocks = Vec::new();
         let mut edges = vec![vec![]; self.body.blocks.len()];
         let mut preds = vec![Vec::new(); self.body.blocks.len()];
@@ -2198,6 +2211,7 @@ impl Decoder<'_, '_> {
             }
         }
         let sig = &self.body.sig;
+        blocks[0].splice(0..0, entry);
         let regs = lower_switches(&mut blocks, self.defs.len(), switches)?;
         Ok(Function {
             variadic: sig.variadic,
@@ -2358,6 +2372,7 @@ pub fn parse(input: &str) -> Parsed<Module> {
     let layout = struct_layout.unwrap_or(StructLayout {
         natural: true,
         i64_natural: true,
+        default_vectors: true,
     });
     let mut records = Records {
         layout,
@@ -2441,6 +2456,7 @@ pub fn parse(input: &str) -> Parsed<Module> {
         }
         functions.push(
             Decoder {
+                byval: BTreeMap::new(),
                 lowered_prefix: Vec::new(),
                 expansion_budget: &mut expansion_budget,
                 records: BTreeMap::new(),
