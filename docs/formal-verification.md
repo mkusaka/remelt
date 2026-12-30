@@ -44,7 +44,7 @@ A matching digest alone proves no property.
 
 The [result checker](../scripts/check-proof-results.py) also compares
 the per-unit Verus counts and the names and totals from Kani logs to
-the inventory. This revision expects 305 obligations in 32 units and
+the inventory. This revision expects 312 obligations in 34 units and
 57 Kani harnesses in 63 executions. Three lane proofs run in both
 emission modes and the [parity proof](compat-compiler-rt.md) runs four times. CI requires successful exits and matching logs.
 The parser depends on the pinned tool versions. Review changes to
@@ -301,3 +301,13 @@ break equality. This is translation validation for one closed pair. It
 does not establish support for throwing calls or unwinding.
 
 [Per-module translation validation](translation-validation.md) compares integer LLVM functions with optimized consumers of the generated fixed entries. It requires a defined input and rejects unsupported instructions.
+
+### Floating point classification
+
+[The classification proof](../proofs/fpclass.py) extracts the decision
+expression from the guest runtime. For binary32 and binary64 it compares
+the result for arbitrary input and mask bits against the ten independent
+IEEE categories, distinguishing quiet and signaling NaNs by the high
+fraction bit. The parser admits only the low ten bits of a constant mask.
+This proof concerns classification of raw bits, excluding any preceding
+floating-point computation.

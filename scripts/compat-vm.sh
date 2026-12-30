@@ -2,6 +2,7 @@
 # Compare the Lua interpreter's integer shift operation with native C.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/reuse-compat-rust.sh
 : "${CLANG:=clang}"
 : "${LLVM_EXTRACT:=llvm-extract}"
 : "${LLVM_AS:=llvm-as}"
@@ -79,7 +80,7 @@ for level in 0 1 2 3 s z; do
         if [[ $mode == optimized ]]; then flags+=(--opt); fi
         id="level_${level}_$mode"
         "$remelt" emit shift.ll "${flags[@]}" -o "$id.rs"
-        echo "mod $id;" >> check.rs
+        declare_compat_module "$id" >> check.rs
         printf '("-O%s %s", %s::run),\n' "$level" "$mode" "$id" >> entries
     done
 done

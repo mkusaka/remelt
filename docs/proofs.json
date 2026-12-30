@@ -897,7 +897,7 @@
       "tool": "Z3 4.16.0",
       "source": "proofs/byte_steps.py",
       "kind": "symbolic_execution",
-      "scope": "Eight first-stop byte loops and one last-match loop, including transition and load checks with negative controls."
+      "scope": "Eight first-stop byte loops, a last-match loop and strcpy, including transition, load and write checks with negative controls."
     },
     {
       "tool": "Z3 4.16.0",
@@ -1008,6 +1008,30 @@
       "kind": "translation_validation",
       "contract": "docs/intrinsics.md",
       "scope": "Check 520 full fixed-entry bodies and prove zero-padding corrections at all 60 non-native widths."
+    },
+    {
+      "tool": "Verus 0.2026.12.27.fb52791",
+      "kind": "extracted_expression_and_model",
+      "source": "proofs/decimal.py",
+      "contract": "docs/libc.md",
+      "scope": "All valid starting positions in arbitrary byte slices. Prove a maximal decimal digit run and consume an exponent if and only if the optional sign is followed by at least one digit. Does not verify binary rounding.",
+      "verified_obligations": 3,
+      "functions": [
+        "decimal_digits",
+        "decimal_exponent"
+      ]
+    },
+    {
+      "tool": "Verus 0.2026.12.27.fb52791",
+      "kind": "extracted_expression_and_model",
+      "source": "proofs/fpclass.py",
+      "contract": "docs/formal-verification.md",
+      "scope": "All binary32 and binary64 bit patterns, including both NaN classes. Compare the extracted classification masks with independent sign, exponent and significand predicates.",
+      "verified_obligations": 4,
+      "functions": [
+        "classification32",
+        "classification64"
+      ]
     }
   ],
   "reviewed_sources": {
@@ -1018,9 +1042,9 @@
     "src/buffer.rs": "50f243c974f6642201fada62b63899a8e42582dbc3b21a3229ea8fbe59525fc6",
     "src/buffer_position.rs": "691df9b2715254677621de9126154f063a62e43c94eea2891e4a4e69c8efffbf",
     "src/cleanup.rs": "83962d558b118842d8f57d5839bc8b9ae14651629ccb1a50331cbbb7ca311e2b",
-    "src/codegen.rs": "1910a31a7dcde08bcf918b15803a52c2c0a390187c07b5756b9994f5437268d3",
+    "src/codegen.rs": "ba648a232596e331a18f38f1e5813c4c5b344ffb9bb25670852609f9f0f65eba",
     "src/counted.rs": "6912132bd94b8e48295f53dee4247bba76a2a17231016e5d98e33a7d66da2e95",
-    "src/dag.rs": "f45a2836f7e4b11c3d0d655b06f794c60eaf13567a7987c7cce1e2a5cb4deb12",
+    "src/dag.rs": "a2817f8b9d861ec5b412b24e90c0f38e4cf9838c7f2579c2c64f14dc35db3ef7",
     "src/dominance.rs": "db12e57a2764e8913b2a93f3d9afe5ea130974900fdcb799588932ebdbaa735c",
     "src/driver/abi.rs": "fb9d8d5e64deaf2736536eeb554388bc97beca387ec488a892decfe48db19355",
     "src/driver/abi_atomic.rs": "4f382f929b5abcd3fa4eee84cccd1fb825bae6e762ca947039330e366421c23b",
@@ -1032,24 +1056,24 @@
     "src/float_tests.rs": "d5bbde57cf1ff95c15d1f2152e77b3a3db610e1377969d2aaf198bafc37c9e41",
     "src/global_tests.rs": "5c0bf6c24bbbd38376564fb1db319111ea0f217478df762834757bdac9deea4f",
     "src/heap_tests.rs": "cef7c6788bb03d966dee506caf7724192d266dba96abe6880f0d41ab74b2c2e9",
-    "src/interpreter.rs": "da99bc58e46adbd4fd2a0c80942a39447abe092a8b811c0f06982c4efa630820",
+    "src/interpreter.rs": "183d69c25b518ca23803eafcd03261a1107265e0a5fc209539a541043ee123a4",
     "src/intrinsics.rs": "6a44fa49a95195cde3de0c6d65c116c08419a49d5348248c21088ed88a32e374",
     "src/leaf.rs": "2cad0408a967457593766f1f9287d5ff02192b4200bab0fde6d70f3de8d85c65",
     "src/leaf_index.rs": "cd5e7419be53feab3faaa04c19746aa83d91d938c261458a287733524e8d4d90",
-    "src/lib.rs": "4f92140681cc2393396cfc55d5d57efcf095005245fc7a5339d113b56efe4325",
-    "src/libc.rs": "9832523a36522707aa2b6780c37c752f0784cd563c37e2086625b580d5711c31",
-    "src/main.rs": "f21d2d3bd1c9afa740abc48fc83fa021d8a1d77e2cd89e6e39afa27755717239",
+    "src/lib.rs": "169f9c835d42073968136f4f542e0f1cd46e5924fdf18beaadacd7fee1898615",
+    "src/libc.rs": "55f215ae7c19993e1eb850fdc745866ef23c3ef3912895fe5fd7537349eafc4c",
+    "src/main.rs": "e3c851d3a838eda0a8a7e0b358470eb40e176296e406df78b9863426fe2ca4af",
     "src/opt.rs": "319d4bf498e60623d340f00d27efc33a3f35ec36db5a68d5e178f6ab142eeb75",
-    "src/parser.rs": "5ea7f93b6d5952b5a2ed6b7d48ef5f294cfd7c1531d7288f0ed8434fa368db11",
-    "src/poison.rs": "dff3d62f303281fe5776ec408054cc6e3ab0caa30ab038816b53f72be99620da",
+    "src/parser.rs": "b142007b8b0daf2f42ff0b681909403e900c8038d7e6cab6a84e061b851c368d",
+    "src/poison.rs": "5ef12f1dd4798b242dcf6c01cbffdc836539f1c3dac4673eaaca2ba2c6fbb6b8",
     "src/proofs.rs": "6d2b009a736cf2f6fad45798cb750cbc2cac8f3c9dcac1ef50b1032c4b4c5814",
     "src/properties.rs": "84d49dd491f5ee16306b4f1f6ffc0d4c0e0a4d520c44df44a2723b8b9604ebca",
     "src/region.rs": "6169cc1361b730258cf1e49fcd2e6e8166a51040698b36c19faa13556c20a916",
-    "src/runtime.rs": "bcaa219c7f0be938c755f9c03d47a89258e884e3a92b18f3893e424a4801330a",
+    "src/runtime.rs": "c4fed76bae0792624c0e14067ed7b1436be3eaeb4475e04013e422348b2469d2",
     "src/session.rs": "4993388763397caeef1d7b8c05783d09afd1cc52d6143d9ea1fd67750901455d",
-    "src/variadic.rs": "b161823f571a3258b25da25886876a17a4a4518df52ded9586b1ba145638bc85",
+    "src/variadic.rs": "dc2025320fb85a96f1296ae5e70293837e326b18e9c4ac0844e131a57fc13d87",
     "src/vector.rs": "c7ec401ff50242f3c727c48816de767b46a9ea2523fc941578f3d885eecf3436",
-    "src/libc.ll": "d732b21500ee0c4a5a737b7aaa076c3651c9077a94ee89176483f95deabfc48d",
+    "src/libc.ll": "a6b5e0dfbe9296564f5c0243da06bca30a2989822ef3833d3abf26a893ed8144",
     "src/driver/build_abi.py": "7939eddb530da94000b68351732f2331bdc60f6cec9546786da4df07f3031af3",
     "proofs/atomic.rs": "2007d826137ba67c205da3db50af3e927abff133935795be9980890cbd596787",
     "proofs/borrowed.rs": "52360107e247fd7cad47049803689cc15c78dfc0824be63e9d936030e83ab847",
@@ -1071,7 +1095,7 @@
     "proofs/translation.rs": "f3be32802a066611391735c32fff5ce36dd2876ca59e13584b9a59f778cb92dc",
     "proofs/worklist.rs": "a37f49242bb8fb75c08aae33dc79ed23e0dc0390c706c2a803c420ce05aafedd",
     "proofs/address.py": "a522edb4e98f4c643e1267d6b394e4dc292d884a6421fd223c54e825b87fc25a",
-    "proofs/byte_steps.py": "a7c7d2d794217998e99791fba8fa4a21df508cb47d65f0dfccbf055365353840",
+    "proofs/byte_steps.py": "96ff99ff9aeef59669f5e9ebf5cf4ca348e00d705885fc750c8288ca9ae0a8e7",
     "proofs/controls.py": "e8ff1619c853c02c7caa4e948f0537f123a286978f8867d59dd66a71f009f7c6",
     "proofs/conversions.py": "51ff9b91a42e01227b91a82910ed9a3698f1b074da421fc9ad5ea86f96714ba0",
     "proofs/dispatch.py": "96db45935f7f69d687e4c8ebeebf2f573fb59ba3941a9c8dfcad75d9ac4944c7",
@@ -1106,7 +1130,7 @@
     "scripts/prove-interpreter.sh": "608bb527f291e670d1bd302fb2a3b65a2e2fa8d9f14039dbf3f3898fad5e091c",
     "scripts/prove-intrinsics.sh": "7801ca1eb67c498f3b04d934c99dc27f917c6f548e93925ceb2a3d739983d44e",
     "scripts/prove-leaf.sh": "b0731bd5e12a0757467d3684d4bc78b034e91e2e3f8fe727374a13c7eb969787",
-    "scripts/prove-models.sh": "d0f36686027042686192a7ae9877142f8edc922bc14f6b4501f2a9702dd1b8d2",
+    "scripts/prove-models.sh": "ab0a033d269a52919c00da9f1c2cf16c53453f77bd5e13fd809d8c280e275131",
     "scripts/prove-parity-input.sh": "2c02abfd280278ea31464d3e58be0ce23a60e15e00c8375f441092916dd6efaf",
     "scripts/prove-parity.sh": "ad490148b4abd5b90b5f16a523fc1e59766aee2b432beaae66c074ad8b6a71c9",
     "scripts/prove-promotion.sh": "1b3c2d78e4fb5bb84cf3347b37b51bf6ee2189ae46685a90cf60d7f85f92435a",
@@ -1137,7 +1161,11 @@
     "proofs/element_count.py": "e52f30ceacaf94b6235fad45ae6530bb5dbfa0dbb6f36b02324d64b1a324d2ad",
     "src/enum_exceptions.rs": "96db8b5d5aeab4876f73fc4de19651ef1b857a0c469edab1e159ae1f58d63417",
     "proofs/unary.py": "c42d2b73db2b9d4bae88576e02071f3b10e0392aa59751a37c093553c994e39a",
-    "proofs/global_index.rs": "c685a98ffa1e884f663d31748943d049b5ae4da5674f7fbf825cd57505f67bf9"
+    "proofs/global_index.rs": "c685a98ffa1e884f663d31748943d049b5ae4da5674f7fbf825cd57505f67bf9",
+    "proofs/decimal.py": "46b497cfe2e8cddc0be101dd6fe57f3bc367ae1a34e75f1b5f5b3b317c3870c4",
+    "src/boundary_tests.rs": "ced78ba12d31e93d2bf2fcb925ff406c1727b63ae8863caad3408ceea864d1d1",
+    "proofs/fpclass.py": "a30462c4c13447905c3beaeacd93529214cf48efe429dcf32edc7a758d4ff6c2",
+    "src/direct_core.rs": "80071eb0d392c9513cb13062dbaf63ed2459812d11bb99db8542ba170e26bd84"
   },
   "not_proven": [
     "Universal correctness of arbitrary LLVM input, parsing, code generation or lowering.",

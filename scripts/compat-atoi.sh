@@ -2,6 +2,7 @@
 # Exercise unmodified musl atoi and its character predicates with valid decimal inputs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/reuse-compat-rust.sh
 revision=0784374d561435f7c787a555aeab8ede699ed298
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -72,7 +73,7 @@ for level in 0 1 2 3 s z; do
         if [[ $mode == optimized ]]; then flags+=(--opt); fi
         id="level_${level}_$mode"
         "$remelt" emit input.ll "${flags[@]}" -o "$id.rs"
-        echo "mod $id;" >> check.rs
+        declare_compat_module "$id" >> check.rs
         printf '("-O%s %s", %s::run_with_buffer),\n' "$level" "$mode" "$id" >> list
         printf 'musl atoi -O%s %s %s source bytes\n' "$level" "$mode" "$(wc -c < "$id.rs")"
     done

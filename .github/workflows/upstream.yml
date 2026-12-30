@@ -32,11 +32,9 @@ jobs:
         run: bash scripts/compat-extra.sh
       - name: Compare musl decimal parsing with native C and known integers
         run: bash scripts/compat-atoi.sh
-      - name: Compare musl search and span functions
-        run: bash scripts/compat-search.sh
       - name: Relink musl record results and replay the Emscripten search client
         run: bash scripts/compat-records.sh
-      - name: Measure native, staged and borrowed search calls
+      - name: Compare musl search and span functions, then measure search calls
         run: bash scripts/compat-search.sh --bench
       - name: Compare compiler-rt parity with bit counts
         run: bash scripts/compat-compiler-rt.sh

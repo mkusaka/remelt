@@ -2,6 +2,7 @@
 # Compare musl's byte comparison routine against generated buffer entry points.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/reuse-compat-rust.sh
 region_script=$(realpath scripts/compat-regions.sh)
 if [[ -n ${MUSL_STRNCMP_SOURCE:-} ]]; then
     export MUSL_STRNCMP_SOURCE
@@ -93,7 +94,7 @@ for level in 0 1 2 3 s z; do
         if [[ $mode == optimized ]]; then flags+=(--opt); fi
         id="level_${level}_$mode"
         "$remelt" emit input.ll "${flags[@]}" -o "$id.rs"
-        echo "mod $id;" >> check.rs
+        declare_compat_module "$id" >> check.rs
         printf '("-O%s %s", %s::run_with_buffer),\n' "$level" "$mode" "$id" >> list
         printf 'musl memcmp -O%s %s %s source bytes\n' "$level" "$mode" "$(wc -c < "$id.rs")"
     done

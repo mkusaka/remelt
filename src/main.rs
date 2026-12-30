@@ -332,3 +332,6 @@ fn main() -> ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod boundary_tests;

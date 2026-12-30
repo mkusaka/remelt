@@ -151,4 +151,57 @@ last, = re.findall(r"^define ptr @strrchr\(ptr %a, i32 %c\) \{\n(.*?)\n\}", ir, 
 check_last(last, "unsat")
 check_last(last.replace("%p, ptr %last", "%last, ptr %p"), "sat")
 check_last(last.replace("%zero = icmp eq", "%zero = icmp ne"), "sat")
-print("9 guest byte scan transitions and negative controls verified")
+
+def check_copy(body, expected):
+    # One step, assuming live disjoint ranges with room through the NUL.
+    # Separate arrays represent source and destination under non-aliasing.
+    pattern = r"""entry:
+  br label %copy
+copy:
+  %i = phi i64 \[ 0, %entry \], \[ %next, %step \]
+  %src = getelementptr i8, ptr %s, i64 %i
+  %dst = getelementptr i8, ptr %d, i64 %i
+  %c = load i8, ptr %src
+  store i8 (%c|0), ptr %dst
+  %done = icmp (eq|ne) i8 %c, 0
+  br i1 %done, label %end, label %step
+step:
+  %next = add i64 %i, ([12])
+  br label %copy
+end:
+  ret ptr %(d|s)"""
+    match = re.fullmatch(pattern, body)
+    if not match:
+        raise ValueError("review the strcpy loop")
+    payload, test, stride, result = match.groups()
+    query = f"""(set-logic QF_AUFBV)
+(define-sort Word () (_ BitVec 64))
+(define-sort Bytes () (Array Word (_ BitVec 8)))
+(declare-const before Bytes)
+(declare-const src Bytes)
+(declare-const i Word)
+(declare-const j Word)
+(declare-const d Word)
+(declare-const s Word)
+(assert (distinct s d))
+(assert (bvult i #x0000000001000000))
+(define-fun c () (_ BitVec 8) (select src i))
+(define-fun after () Bytes (store before i {'c' if payload == '%c' else '#x00'}))
+(define-fun done () Bool ({'=' if test == 'eq' else 'distinct'} c #x00))
+(assert (or
+    (distinct (select after j) (ite (= i j) (select src j) (select before j)))
+    (distinct done (= c #x00))
+    (and done (distinct {result} d))
+    (and (not done) (distinct (bvadd i (_ bv{stride} 64)) (bvadd i (_ bv1 64))))))
+(check-sat)"""
+    answer = subprocess.check_output([sys.argv[1], "-in"], input=query, text=True, timeout=20)
+    if answer.strip() != expected:
+        raise ValueError(f"strcpy: expected {expected}, got {answer}")
+
+
+copy, = re.findall(r"^define ptr @strcpy\(ptr %d, ptr %s\) \{\n(.*?)\n\}", ir, re.M | re.S)
+check_copy(copy, "unsat")
+for original, changed in [("store i8 %c", "store i8 0"), ("icmp eq", "icmp ne"),
+                          ("%i, 1", "%i, 2"), ("ret ptr %d", "ret ptr %s")]:
+    check_copy(copy.replace(original, changed), "sat")
+print("9 guest byte scans, strcpy transition and negative controls verified")

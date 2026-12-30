@@ -2,6 +2,7 @@
 # Compile an unmodified upstream source file and compare against native execution.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/reuse-compat-rust.sh
 revision=0784374d561435f7c787a555aeab8ede699ed298
 sha=c11dea580c3810de90a2222c07bbb0b0a127fb326b60ed92e4205bbaace999f1
 work=$(mktemp -d)
@@ -155,8 +156,7 @@ fn main() {
     }
 }
 RS
-        rustc --edition=2024 -Dwarnings -O -C link-arg=-fuse-ld=mold emitted.rs -o generated
-        ./generated > actual
+        run_compat_program emitted.rs > actual
         cmp expected actual
         echo "musl __year_to_secs -O$level $mode passed 20001 year pairs"
         rm emitted.rs

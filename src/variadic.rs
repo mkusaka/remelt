@@ -37,6 +37,16 @@ impl Decoder<'_, '_> {
         }
         c.expect(")")?;
         let name = c.name('@')?;
+        if self.sysv
+            && !fast
+            && ret == Ty::Int(32)
+            && fixed == [Ty::Ptr, Ty::Ptr]
+            && self.number_declarations.contains(name)
+            && !self.signatures.contains_key(name)
+            && !self.globals.contains_key(name)
+        {
+            return self.number_call(c, name, dst);
+        }
         let &(id, sig) = self
             .signatures
             .get(name)
@@ -168,5 +178,91 @@ impl Decoder<'_, '_> {
             Inst::Store(64, next_stack, ov),
         ]);
         Ok(Inst::Load(self.define(dst, t)?, t.bits(), arg))
+    }
+}
+
+// A closed set of direct numeric conversions. No floating argument is
+// admitted to the general-purpose variadic frame.
+pub(super) fn number_declarations(input: &str) -> std::collections::BTreeSet<&str> {
+    fn declaration(line: &str) -> Parsed<&str> {
+        let mut c = Cursor(strip_comment(line));
+        c.expect("declare")?;
+        c.take("dso_local");
+        c.take("ccc");
+        c.attributes()?;
+        c.expect("i32")?;
+        let name = c.name('@')?;
+        c.expect("(")?;
+        for _ in 0..2 {
+            c.expect("ptr")?;
+            c.attributes()?;
+            if c.0.trim_start().starts_with('%') {
+                c.name('%')?;
+            }
+            c.expect(",")?;
+        }
+        c.expect("...")?;
+        c.expect(")")?;
+        Ok(name)
+    }
+    input
+        .lines()
+        .map(str::trim_start)
+        .filter(|s| s.starts_with("declare "))
+        .filter_map(|s| declaration(s).ok())
+        .filter(|s| matches!(*s, "sprintf" | "sscanf" | "__isoc99_sscanf"))
+        .collect()
+}
+
+impl Decoder<'_, '_> {
+    fn number_call(&mut self, c: &mut Cursor<'_>, name: &str, dst: Option<usize>) -> Parsed<Inst> {
+        c.expect("(")?;
+        c.expect("ptr")?;
+        c.attributes()?;
+        let io = self.value(c, Ty::Ptr)?;
+        c.expect(",")?;
+        c.expect("ptr")?;
+        c.attributes()?;
+        let format = self
+            .globals
+            .get(c.name('@')?)
+            .and_then(|i| self.constants.get(*i))
+            .ok_or("expected immutable number format")?;
+        let dst = self.define(dst, Ty::Int(32))?;
+        let inst = if name == "sprintf" && format == b"null\0" {
+            Inst::NumberLiteral(dst, io, "null".into())
+        } else if name == "sprintf" && format == b"%i.%i.%i\0" {
+            let mut parts = [0i32; 3];
+            for part in &mut parts {
+                c.expect(",")?;
+                c.expect("i32")?;
+                c.attributes()?;
+                *part = int_literal(c.next()?, 32)? as i32;
+            }
+            let [a, b, d] = parts;
+            Inst::NumberLiteral(dst, io, format!("{a}.{b}.{d}"))
+        } else {
+            let (fmt, ty) = match (name, format.as_slice()) {
+                ("sprintf", b"%d\0") => ("%d", Ty::Int(32)),
+                ("sprintf", b"u%04x\0") => ("u%04x", Ty::Int(32)),
+                ("sprintf", b"%1.15g\0") => ("%1.15g", Ty::Float(64)),
+                ("sprintf", b"%1.17g\0") => ("%1.17g", Ty::Float(64)),
+                ("sscanf" | "__isoc99_sscanf", b"%lg\0") => ("%lg", Ty::Ptr),
+                _ => return Err("unsupported number format".into()),
+            };
+            c.expect(",")?;
+            if c.ty()? != ty {
+                return Err("number argument type mismatch".into());
+            }
+            c.attributes()?;
+            let arg = self.value(c, ty)?;
+            Inst::NumberIo(dst, fmt, io, arg)
+        };
+        c.expect(")")?;
+        if c.0.trim_start().starts_with('#') {
+            c.next()?;
+        }
+        c.end()?;
+        Ok(inst)
     }
 }

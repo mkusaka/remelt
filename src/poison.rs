@@ -236,6 +236,8 @@ pub(crate) fn lower(blocks: &mut [Vec<Inst>], mut regs: usize) -> Result<usize, 
                     guard(*c)
                 }
                 Calloc(_, a, b)
+                | Strtod(_, a, b)
+                | NumberIo(_, _, a, b)
                 | Realloc(_, a, b)
                 | Bin(_, _, _, a, b)
                 | Cmp(_, _, _, a, b)
@@ -247,6 +249,7 @@ pub(crate) fn lower(blocks: &mut [Vec<Inst>], mut regs: usize) -> Result<usize, 
                 StackArray(_, _, a)
                 | StackRestore(a)
                 | Malloc(_, a)
+                | NumberLiteral(_, a, _)
                 | CatchValue(_, a)
                 | ExceptionTag(a, _, _)
                 | Raise(a)

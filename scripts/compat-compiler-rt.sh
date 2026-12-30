@@ -2,6 +2,7 @@
 # Exercise compiler-rt's __paritysi2 against an independent bit-count oracle.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/reuse-compat-rust.sh
 cargo build --quiet --locked --bin remelt
 remelt=$(realpath "${CARGO_TARGET_DIR:-target}/debug/remelt")
 if [[ -n ${BUILTINS_DIR:-} ]]; then BUILTINS_DIR=$(realpath "$BUILTINS_DIR"); fi
@@ -17,7 +18,7 @@ for level in 0 1 2 3 s z; do
         if [[ $mode == optimized ]]; then flags+=(--opt); fi
         id="level_${level}_$mode"
         "$remelt" emit input.ll "${flags[@]}" -o "$id.rs"
-        echo "mod $id;" >> check.rs
+        declare_compat_module "$id" >> check.rs
         printf '("-O%s %s", %s::run),\n' "$level" "$mode" "$id" >> entries
     done
 done

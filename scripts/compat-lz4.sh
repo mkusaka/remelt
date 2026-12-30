@@ -2,6 +2,7 @@
 # Translate two public sizing functions and compare to the complete native LZ4 unit.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/reuse-compat-rust.sh
 revision=ebb370ca83af193212df4dcbadcc5d87bc0de2f0
 if [[ -n ${LZ4_DIR:-} ]]; then LZ4_DIR=$(realpath "$LZ4_DIR"); fi
 : "${CLANG:=clang}"
@@ -81,7 +82,7 @@ for level in 0 1 2 3 s z; do
         if [[ $mode == optimized ]]; then flags+=(--opt); fi
         id="level_${level}_$mode"
         "$remelt" emit sizing.ll "${flags[@]}" -o "$id.rs"
-        echo "mod $id;" >> check.rs
+        declare_compat_module "$id" >> check.rs
         printf '("-O%s %s", %s::run),\n' "$level" "$mode" "$id" >> entries
     done
 done

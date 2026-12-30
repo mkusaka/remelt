@@ -1,3 +1,11 @@
+define i32 @tolower(i32 %c) {
+entry:
+  %delta = sub i32 %c, 65
+  %capital = icmp ult i32 %delta, 26
+  %small = add i32 %c, 32
+  %result = select i1 %capital, i32 %small, i32 %c
+  ret i32 %result
+}
 define ptr @memcpy(ptr %d, ptr %s, i64 %n) {
 entry:
   call void @llvm.memcpy.p0.p0.i64(ptr %d, ptr %s, i64 %n, i1 false)
@@ -12,6 +20,23 @@ define ptr @memset(ptr %d, i32 %c, i64 %n) {
 entry:
   %v = trunc i32 %c to i8
   call void @llvm.memset.p0.i64(ptr %d, i8 %v, i64 %n, i1 false)
+  ret ptr %d
+}
+define ptr @strcpy(ptr %d, ptr %s) {
+entry:
+  br label %copy
+copy:
+  %i = phi i64 [ 0, %entry ], [ %next, %step ]
+  %src = getelementptr i8, ptr %s, i64 %i
+  %dst = getelementptr i8, ptr %d, i64 %i
+  %c = load i8, ptr %src
+  store i8 %c, ptr %dst
+  %done = icmp eq i8 %c, 0
+  br i1 %done, label %end, label %step
+step:
+  %next = add i64 %i, 1
+  br label %copy
+end:
   ret ptr %d
 }
 define i64 @strlen(ptr %a) {

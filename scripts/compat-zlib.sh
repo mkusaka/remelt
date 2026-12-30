@@ -2,6 +2,7 @@
 # Test pinned zlib Adler-32 against native C and a byte-at-a-time Rust oracle.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/reuse-compat-rust.sh
 if (( $# == 0 )); then set -- 0 1 2 3 s z; fi
 levels=()
 for option in "$@"; do
@@ -101,7 +102,7 @@ for index in "${!levels[@]}"; do
         if [[ $mode == optimized ]]; then flags+=(--opt); fi
         id="case_${index}_$mode"
         "$remelt" emit probe.ll "${flags[@]}" -o "$id.rs"
-        echo "mod $id;" >> check.rs
+        declare_compat_module "$id" >> check.rs
         printf '("-O%s %s", %s::run_with_buffer),\n' "$level" "$mode" "$id" >> entries
     done
 done

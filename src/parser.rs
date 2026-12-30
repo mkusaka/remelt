@@ -1066,6 +1066,8 @@ struct Decoder<'a, 'b> {
     va_frame: Option<(usize, usize)>,
     code: &'b CodeIndex<'a, 'b>,
     globals: &'b BTreeMap<&'a str, usize>,
+    constants: &'b [Vec<u8>],
+    number_declarations: &'b std::collections::BTreeSet<&'a str>,
     types: &'b BTreeMap<&'a str, Storage>,
     layout: StructLayout,
     body: &'b Body<'a>,
@@ -1164,6 +1166,20 @@ impl Decoder<'_, '_> {
             });
             return Ok(Val::Reg(self.byval.get(&reg).copied().unwrap_or(reg)));
         }
+        if ty == Ty::Ptr && c.take("inttoptr") {
+            c.expect("(")?;
+            c.expect("i64")?;
+            let offset = int_literal(c.next()?, 64)?;
+            // Only the reserved null allocation ID is available as a
+            // numeric constant. No guest object or code token can be named.
+            if offset > u64::from(u32::MAX) {
+                return Err("constant pointer is not a null-base offset".into());
+            }
+            c.expect("to")?;
+            c.expect("ptr")?;
+            c.expect(")")?;
+            return Ok(Val::Imm(offset));
+        }
         if ty == Ty::Ptr && c.take("getelementptr") {
             return self.constant_gep(c).map(Val::Imm);
         }
@@ -1180,6 +1196,14 @@ impl Decoder<'_, '_> {
         }
         let s = c.next()?;
         match (ty, s) {
+            (Ty::Ptr, "\x01tolower") => {
+                let slot = self
+                    .constants
+                    .len()
+                    .checked_sub(1)
+                    .ok_or("missing lowercase table")?;
+                Ok(Val::Imm((0x8000_0000u64 + slot as u64) << 32))
+            }
             (Ty::Ptr | Ty::Addr1, "null") => Ok(Val::Imm(0)),
             (Ty::Float(width), _) => float_constant(s, width),
             (Ty::Int(w), _) => int_literal(s, w).map(Val::Imm),
@@ -1524,6 +1548,11 @@ impl Decoder<'_, '_> {
             return self.aggregate_inst(op, c, dst);
         }
         let ins = match op {
+            "\x01strtod" => {
+                let src = self.pointer(&mut c)?;
+                c.expect(",")?;
+                Inst::Strtod(self.define(dst, Ty::Float(64))?, src, self.pointer(&mut c)?)
+            }
             "\x01heap" => {
                 let sig = &self.body.sig;
                 return self.heap_call(&mut c, sig.name, sig.ret, dst);
@@ -2082,6 +2111,40 @@ impl Decoder<'_, '_> {
                         ));
                         return Ok(Inst::Guard(Val::Reg(neg)));
                     }
+                    if let Some(suffix) = intrinsic.strip_prefix("is.fpclass.") {
+                        if fast || self.signatures.contains_key(name) || ret != Ty::Int(1) {
+                            return Err("invalid fpclass signature".into());
+                        }
+                        c.expect("(")?;
+                        let ty = c.ty()?;
+                        let width = ty.float_width()?;
+                        if !matches!((width, suffix), (32, "f32") | (64, "f64")) {
+                            return Err("invalid fpclass precision".into());
+                        }
+                        c.attributes()?;
+                        let x = self.merge_operand(&mut c, ty)?;
+                        c.expect(",")?;
+                        c.expect("i32")?;
+                        c.attributes()?;
+                        let classes = int_literal(c.next()?, 32)?;
+                        if classes > 1023 {
+                            return Err("invalid fpclass mask".into());
+                        }
+                        c.expect(")")?;
+                        if c.0.trim_start().starts_with('#') {
+                            c.name('#')?
+                                .parse::<u32>()
+                                .map_err(|_| "invalid attribute group")?;
+                        }
+                        c.end()?;
+                        return Ok(Inst::Cmp(
+                            self.define(dst, ret)?,
+                            "is.fpclass".into(),
+                            width,
+                            x,
+                            Val::Imm(classes),
+                        ));
+                    }
                     if let Some(kind) = intrinsic.strip_prefix("vector.reduce.") {
                         if fast || self.signatures.contains_key(name) {
                             return Err("invalid vector reduction declaration".into());
@@ -2100,6 +2163,9 @@ impl Decoder<'_, '_> {
                         return self.float_intrinsic(c, dst, ret, op, suffix);
                     }
                     if let Some(("fma" | "fmuladd", suffix)) = intrinsic.split_once('.') {
+                        if fast || self.signatures.contains_key(name) {
+                            return Err("invalid multiply-add declaration".into());
+                        }
                         let width = ret.float_width()?;
                         if !matches!((width, suffix), (32, "f32") | (64, "f64")) {
                             return Err("invalid multiply-add precision".into());
@@ -2633,6 +2699,7 @@ pub fn parse_with_guest_globals(input: &str, symbols: &[&str]) -> Parsed<Module>
     let mut struct_layout = None;
     let mut lp64 = true;
     let mut sysv = None;
+    let mut linux_gnu = false;
     let mut flat_layout = false;
     let mut uses_spaces = false;
     let mut type_lines = Vec::new();
@@ -2690,6 +2757,7 @@ pub fn parse_with_guest_globals(input: &str, symbols: &[&str]) -> Parsed<Module>
             current = Some(header(line).map_err(|s| format!("line {n}: {s}"))?);
         } else if line.starts_with("target triple ") {
             let triple = line.split('"').nth(1).ok_or("invalid target triple")?;
+            linux_gnu = triple.ends_with("-linux-gnu");
             if sysv
                 .replace(triple.starts_with("x86_64-") && triple.split('-').any(|p| p == "linux"))
                 .is_some()
@@ -2763,8 +2831,9 @@ pub fn parse_with_guest_globals(input: &str, symbols: &[&str]) -> Parsed<Module>
         records.resolve(name, 1)?;
     }
     let types = records.resolved;
+    let original_functions = bodies.len();
     if lp64 {
-        link_libc(input, &mut bodies)?;
+        link_libc(input, &mut bodies, linux_gnu && sysv == Some(true))?;
     }
     let code: CodeIndex<'_, '_> = bodies
         .iter()
@@ -2807,6 +2876,13 @@ pub fn parse_with_guest_globals(input: &str, symbols: &[&str]) -> Parsed<Module>
         }
     }
     let sysv = sysv == Some(true) && lp64;
+    if bodies[original_functions..]
+        .iter()
+        .any(|b| b.sig.name == "__ctype_tolower_loc")
+    {
+        install_lowercase(&mut globals, writable.len(), budget)?;
+    }
+    let number_declarations = variadic::number_declarations(input);
     if uses_spaces && !(sysv && flat_layout) {
         return Err("requires an explicit flat x86-64 Linux address layout".into());
     }
@@ -2852,6 +2928,8 @@ pub fn parse_with_guest_globals(input: &str, symbols: &[&str]) -> Parsed<Module>
                 va_frame: None,
                 code: &code,
                 globals: &global_ids,
+                constants: &globals,
+                number_declarations: &number_declarations,
                 layout,
                 types: &types,
                 body,

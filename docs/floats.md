@@ -19,6 +19,17 @@ little-endian.
   negative epsilon squared, while separate operations give zero.
 - `fneg` flips exactly the sign bit. Same-width `bitcast` preserves every bit,
   including signed zeros and NaN payloads.
+- `llvm.is.fpclass.f32` and `llvm.is.fpclass.f64` accept a constant `i32`
+  mask from 0 to 1023 and return `i1`. From bit 0 through bit 9 the classes
+  are signaling NaN, quiet NaN, negative infinity, negative normal,
+  negative subnormal, negative zero, positive zero, positive subnormal,
+  positive normal and positive infinity. The check uses the original
+  bits so a signaling NaN stays distinguishable from a quiet NaN.
+  [Native LLVM tests](../tests/fpclass.rs) cover individual and combined
+  masks at category boundaries. The [Verus proof](../proofs/fpclass.py)
+  checks the extracted runtime predicate against sign, exponent and
+  fraction fields for every binary32 and binary64 encoding. It assumes
+  the parser supplies the correct width, input bits and mask.
 - All 16 `fcmp` predicates handle unordered comparisons explicitly. For example,
   ordered inequality is false when either operand is NaN. Unordered inequality
   is true in that case. Positive and negative zero compare equal.

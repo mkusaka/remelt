@@ -1,9 +1,10 @@
 # Guest C library
 
 The linker recognizes LP64 declarations of memcpy, memmove, memset,
-memcmp, bcmp, strcmp, strncmp, strlen, strnlen, memchr, strchr, strrchr,
-qsort and bsearch. It appends matching [byte helpers](../src/libc.ll)
-and [ordering helpers](../src/libc-order.ll) after user functions.
+memcmp, bcmp, strcpy, strcmp, strncmp, strlen, strnlen, memchr, strchr, strrchr,
+qsort, bsearch, tolower and strtod. It appends matching [byte helpers](../src/libc.ll),
+[ordering helpers](../src/libc-order.ll) and a [decimal wrapper](../src/libc.rs)
+after user functions.
 User definitions take priority. Unresolved and incompatible calls fail
 validation. No native function or host address is required.
 
@@ -45,6 +46,58 @@ keeps the previous pointer on a miss, records the current pointer on a
 match, and stops exactly at a zero byte. The two negative controls swap
 the selected pointers and invert the termination condition. This covers
 one iteration under the same accessible-storage assumption.
+
+## Decimal input
+
+The LP64 `double strtod(const char *, char **)` helper reads a NUL-terminated
+guest string of at most 65,536 bytes before the terminator. Every byte read
+costs one unit of fuel. A non-null output pointer must address eight writable
+guest bytes. Neither pointer leaves guest memory.
+
+Only C-locale decimal input is supported. After ASCII whitespace and an
+optional sign, the helper accepts digits with an optional decimal point,
+including `.5` and `1.`. An exponent needs at least one digit after its
+optional sign. For example, `2e+` yields 2 and leaves the pointer at `e`.
+With no conversion the result is positive zero and the pointer stays at
+the original input, before any skipped whitespace.
+
+Rust's `f64` parser rounds the consumed prefix. Signed zero and representable
+subnormal results are preserved. An infinite result or a nonzero decimal
+rounded to zero traps. Hexadecimal prefixes, infinities and NaNs also trap.
+The helper does not model errno or alternate rounding modes. The
+[differential tests](../tests/libc_calls.rs) compare both the returned bits
+and the consumed length against native C.
+
+## Numeric formatting and scanning
+
+On x86-64 Linux the parser recognizes these direct calls with a declared
+`i32 (ptr, ptr, ...)` C signature. The second argument must name an
+immutable global containing exactly one listed format and its NUL byte.
+
+| Function | Format | Remaining arguments | Result |
+| --- | --- | --- | --- |
+| `sprintf` | `null` | None | Literal `null` |
+| `sprintf` | `%d` | `i32` | Signed decimal text |
+| `sprintf` | `%i.%i.%i` | Three constant `i32` arguments | Signed decimal components separated by periods |
+| `sprintf` | `u%04x` | `i32` | Literal `u`, then at least four lowercase hexadecimal digits |
+| `sprintf` | `%1.15g`, `%1.17g` | `double` | Finite value with 15 or 17 significant digits before trimming |
+| `sscanf`, `__isoc99_sscanf` | `%lg` | `ptr` | One double in writable guest memory on success |
+
+Each call becomes a checked guest operation. The ordinary variadic frame
+still accepts only general-purpose arguments. Dynamic formats, extra
+arguments, incorrect types and other conversions fail validation.
+
+`sprintf` returns the byte length excluding the NUL and requires space
+for the entire terminated result. For `%g`, the rounded decimal exponent
+selects scientific notation below -4 or at least the precision. Trailing
+fractional zeros and a redundant point are omitted. Nonfinite values trap.
+
+`sscanf` uses the [decimal input](#decimal-input) grammar and limits.
+It returns one after storing the converted value, zero for no match,
+or -1 for an empty or whitespace-only input. A failed match leaves the
+destination untouched. [Native C tests](../tests/libc_calls.rs) compare
+4,160 cases per configuration, including the printed length, all output
+bytes and the bits obtained by scanning the floating-point output.
 
 ## Guest comparison callbacks
 
@@ -148,3 +201,29 @@ The linker gives these functions guest tokens and uses the existing
 checked heap operations inside the wrappers. No host address is imported.
 Indirect calls pay normal guest call and instruction costs. The
 [cJSON client](cjson.md) exercises the default allocator table.
+
+[The decimal scanner proof](../proofs/decimal.py) extracts the scanners'
+decision logic from the runtime. For any byte slice and starting index
+at or before its end, the digit scanner consumes the longest consecutive
+run of ASCII digits. At an exponent marker it consumes an optional sign
+and a nonempty run of digits or leaves the marker untouched. These
+claims exclude conversion to binary floating point, guest memory
+accesses and host locale conventions.
+
+## C locale and string copies
+
+On the x86-64 Linux GNU target, a matching declaration of
+`__ctype_tolower_loc` resolves to an immutable guest pointer cell and a
+384-entry C locale table. The cell addresses entry zero, after 128
+negative indices. Entries -128 to -2 map to unsigned bytes, -1 stays
+EOF, and only ASCII A to Z change among nonnegative indices. Both
+objects count against the normal global count and byte limits.
+The separate tolower helper accepts the C domain of unsigned bytes and EOF.
+Changing locale and replacing the pointer cell are unsupported.
+
+The guest strcpy loop copies through the first zero byte. As for C,
+the caller must supply disjoint accessible ranges. The
+[transition check](../proofs/byte_steps.py) extracts its stored value,
+exit predicate, increment and returned pointer. Z3 checks one iteration
+at an arbitrary byte index and observes an arbitrary destination byte.
+Changing any of the four extracted operations must yield a counterexample.

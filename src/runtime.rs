@@ -373,6 +373,145 @@ impl Machine {
     }
 }
 
+impl Machine {
+    // Only the C locale decimal grammar is supported. Scan a bounded guest
+    // string, then write the first unconsumed guest address on success.
+    fn decimal_string(&mut self, src: u64) -> Trap<Vec<u8>> {
+        let mut bytes = Vec::new();
+        loop {
+            self.charge(1)?;
+            let c = self.load(gep(src, 1, 64, bytes.len() as u64)?, 8)? as u8;
+            if c == 0 {
+                break;
+            }
+            if bytes.len() == 65536 {
+                return Err("strtod input limit");
+            }
+            bytes.push(c);
+        }
+        Ok(bytes)
+    }
+
+    pub(crate) fn strtod(&mut self, src: u64, end: u64) -> Trap<u64> {
+        let (number, used) = decimal_prefix(&self.decimal_string(src)?)?;
+        if end != 0 {
+            self.store(end, 64, gep(src, 1, 64, used as u64)?)?;
+        }
+        Ok(number.to_bits())
+    }
+}
+
+fn decimal_digits(bytes: &[u8], start: usize) -> usize {
+    let mut i = start;
+    while i < bytes.len() && b'0' <= bytes[i] && bytes[i] <= b'9' {
+        i += 1;
+    }
+    i
+}
+
+fn decimal_exponent(bytes: &[u8], mark: usize) -> usize {
+    if mark == bytes.len() || (bytes[mark] != b'e' && bytes[mark] != b'E') {
+        return mark;
+    }
+    let mut start = mark + 1;
+    if start < bytes.len() && (bytes[start] == b'+' || bytes[start] == b'-') {
+        start += 1;
+    }
+    let end = decimal_digits(bytes, start);
+    if end == start { mark } else { end }
+}
+
+impl Machine {
+    pub(crate) fn number_io(&mut self, fmt: &str, io: u64, arg: u64) -> Trap<u64> {
+        let text = match fmt {
+            "%d" => (arg as i32).to_string(),
+            "u%04x" => format!("u{:04x}", arg as u32),
+            "%1.15g" => general_decimal(f64::from_bits(arg), 15)?,
+            "%1.17g" => general_decimal(f64::from_bits(arg), 17)?,
+            "%lg" => {
+                let bytes = self.decimal_string(io)?;
+                let (x, used) = decimal_prefix(&bytes)?;
+                if used == 0 {
+                    return Ok(if bytes.iter().all(|b| matches!(b, b' ' | 9..=13)) {
+                        u32::MAX as u64
+                    } else {
+                        0
+                    });
+                }
+                self.store(arg, 64, x.to_bits())?;
+                return Ok(1);
+            }
+            _ => return Err("unsupported number format"),
+        };
+        self.write_number(io, &text)
+    }
+
+    pub(crate) fn write_number(&mut self, io: u64, text: &str) -> Trap<u64> {
+        self.charge(text.len() as u64 + 1)?;
+        let out = self.access(io, text.len() + 1)?;
+        for (byte, value) in out.iter_mut().zip(text.bytes().chain([0])) {
+            *byte = Some(value);
+        }
+        Ok(text.len() as u64)
+    }
+}
+
+// C %g chooses the notation using the exponent *after* rounding.
+fn general_decimal(value: f64, precision: usize) -> Trap<String> {
+    if !value.is_finite() {
+        return Err("nonfinite number format");
+    }
+    let scientific = format!("{:.*e}", precision - 1, value);
+    let (mantissa, exponent) = scientific
+        .split_once('e')
+        .ok_or("missing decimal exponent")?;
+    let exp = exponent
+        .parse::<i32>()
+        .map_err(|_| "invalid decimal exponent")?;
+    let trim = |s: &str| s.trim_end_matches('0').trim_end_matches('.').to_owned();
+    if exp < -4 || exp >= precision as i32 {
+        return Ok(format!("{}e{exp:+03}", trim(mantissa)));
+    }
+    let places = (precision as i32 - 1 - exp) as usize;
+    let fixed = format!("{value:.places$}");
+    Ok(if places == 0 { fixed } else { trim(&fixed) })
+}
+
+fn decimal_prefix(bytes: &[u8]) -> Trap<(f64, usize)> {
+    let mut i = 0;
+    while matches!(bytes.get(i), Some(b' ' | 9..=13)) {
+        i += 1;
+    }
+    let start = i;
+    if matches!(bytes.get(i), Some(b'+' | b'-')) {
+        i += 1;
+    }
+    let tail = &bytes[i..];
+    if tail.get(..2).is_some_and(|s| s.eq_ignore_ascii_case(b"0x"))
+        || tail
+            .get(..3)
+            .is_some_and(|s| s.eq_ignore_ascii_case(b"inf") || s.eq_ignore_ascii_case(b"nan"))
+    {
+        return Err("unsupported strtod syntax");
+    }
+    let digits = i;
+    i = decimal_digits(bytes, i);
+    if bytes.get(i) == Some(&b'.') {
+        i = decimal_digits(bytes, i + 1);
+    }
+    let mantissa = &bytes[digits..i];
+    if mantissa.is_empty() || mantissa == b"." {
+        return Ok((0.0, 0));
+    }
+    i = decimal_exponent(bytes, i);
+    let text = std::str::from_utf8(&bytes[start..i]).map_err(|_| "invalid strtod input")?;
+    let value = text.parse::<f64>().map_err(|_| "invalid strtod decimal")?;
+    if !value.is_finite() || (value == 0.0 && mantissa.iter().any(|b| matches!(b, b'1'..=b'9'))) {
+        return Err("strtod out of range");
+    }
+    Ok((value, i))
+}
+
 fn readonly_id(id: u32) -> bool {
     (GLOBAL_BASE..0xc000_0000).contains(&id)
 }
@@ -475,6 +614,45 @@ pub(crate) fn bin(op: &str, w: u32, a: u64, b: u64) -> Trap<u64> {
     Ok(v & m)
 }
 
+// Classify raw IEEE bits. Host arithmetic could quiet a signaling NaN.
+fn fpclass(x: u64, w: u32, classes: u64) -> bool {
+    let sign = if w == 32 {
+        0x80000000u64
+    } else {
+        0x8000000000000000u64
+    };
+    let infinity = if w == 32 {
+        0x7f800000u64
+    } else {
+        0x7ff0000000000000u64
+    };
+    let normal = if w == 32 {
+        0x800000u64
+    } else {
+        0x10000000000000u64
+    };
+    let magnitude = x & (sign - 1);
+    let negative = x & sign != 0;
+    let flag = if magnitude > infinity {
+        if magnitude & (normal >> 1) == 0 {
+            1u64
+        } else {
+            2u64
+        }
+    } else if magnitude == infinity {
+        if negative { 4u64 } else { 512u64 }
+    } else if magnitude >= normal {
+        if negative { 8u64 } else { 256u64 }
+    } else if magnitude != 0 {
+        if negative { 16u64 } else { 128u64 }
+    } else if negative {
+        32u64
+    } else {
+        64u64
+    };
+    flag & classes != 0
+}
+
 pub(crate) fn cmp(op: &str, w: u32, a: u64, b: u64) -> Trap<u64> {
     if let Some(predicate) = op.strip_prefix('p') {
         if w != 64 {
@@ -489,6 +667,7 @@ pub(crate) fn cmp(op: &str, w: u32, a: u64, b: u64) -> Trap<u64> {
     }
     let (a, b) = (a & mask(w), b & mask(w));
     Ok(u64::from(match op {
+        "is.fpclass" if matches!(w, 32 | 64) => fpclass(a, w, b),
         pred if pred.starts_with('f') => {
             float_cmp(&pred[1..], float_value(a, w)?, float_value(b, w)?)?
         }

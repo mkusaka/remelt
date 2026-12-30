@@ -27,7 +27,7 @@ fn visit(b: usize, edges: &[Vec<usize>], seen: &mut [bool], post: &mut Vec<usize
     post.push(b);
 }
 
-fn order(f: &Function) -> Option<Plan> {
+fn order(f: &Function, include_single: bool) -> Option<Plan> {
     if f.variadic
         || !(1..=64).contains(&f.blocks.len())
         || f.args.len() > 128
@@ -45,7 +45,7 @@ fn order(f: &Function) -> Option<Plan> {
     if f.regs > if borrowed { 512 } else { 128 } {
         return None;
     }
-    if borrowed && f.args.is_empty() || !borrowed && f.blocks.len() == 1 {
+    if borrowed && f.args.is_empty() || !include_single && !borrowed && f.blocks.len() == 1 {
         return None;
     }
     let mut edges = vec![Vec::new(); f.blocks.len()];
@@ -152,7 +152,7 @@ pub(super) fn emit(out: &mut String, module: &Module) -> Result<Backend, String>
     );
     let mut items = vec![];
     for (id, f) in module.functions.iter().enumerate() {
-        if let Some(plan) = order(f) {
+        if let Some(plan) = order(f, false) {
             if !plan.borrowed {
                 writeln!(out, "{:?}=>Some(dag{id}(args,fuel)),", f.name).unwrap();
             }
@@ -196,6 +196,31 @@ pub(super) fn emit(out: &mut String, module: &Module) -> Result<Backend, String>
             out.push_str("_=>None,}}\n");
         }
     }
+    emit_items(out, module, items)?;
+    Ok(if complete {
+        Backend::Pure
+    } else if borrowed {
+        Backend::WithViews
+    } else {
+        Backend::Mixed
+    })
+}
+
+// A selected direct entry has no dynamic name dispatch or fallback machine.
+pub(super) fn emit_selected(out: &mut String, module: &Module, id: usize) -> Result<(), String> {
+    let f = &module.functions[id];
+    let plan = order(f, true).ok_or("entry requires the full runtime")?;
+    if plan.borrowed {
+        super::direct_core::push_views(out)?;
+    }
+    emit_items(out, module, [(0, f, plan)])
+}
+
+fn emit_items<'a>(
+    out: &mut String,
+    module: &Module,
+    items: impl IntoIterator<Item = (usize, &'a Function, Plan)>,
+) -> Result<(), String> {
     for (id, f, plan) in items {
         if plan.borrowed {
             let arity = f.args.len() - 1;
@@ -310,11 +335,5 @@ pub(super) fn emit(out: &mut String, module: &Module) -> Result<Backend, String>
             out.push_str("}\n");
         }
     }
-    Ok(if complete {
-        Backend::Pure
-    } else if borrowed {
-        Backend::WithViews
-    } else {
-        Backend::Mixed
-    })
+    Ok(())
 }

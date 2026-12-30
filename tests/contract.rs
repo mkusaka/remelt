@@ -267,7 +267,7 @@ fn operand_and_target_boundaries() {
         "add nsw i8 undef, 1",
         "call i8 %fp()",
         "call i8 @external()",
-        "alloca {i8,[2 x i8]}",
+        "alloca {i8,[2 x i7]}",
     ] {
         let ir = format!("define void @f() {{\n%r = {expr}\nret void\n}}");
         assert!(

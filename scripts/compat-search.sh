@@ -2,6 +2,7 @@
 # Exercise indirect callbacks, bit sets and guest pointer subtraction.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/reuse-compat-rust.sh
 revision=0784374d561435f7c787a555aeab8ede699ed298
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -109,8 +110,7 @@ for level in "${levels[@]}"; do
         if [[ $mode == optimized ]]; then flags+=(--opt); fi
         "$compiler" emit input.ll "${flags[@]}" -o generated.rs
         cat check.rs >> generated.rs
-        rustc --edition=2024 -O -Funsafe-code -Dwarnings -C link-arg=-fuse-ld=mold generated.rs -o translated
-        ./translated > actual
+        run_compat_program generated.rs > actual
         cmp actual expected
         test "$(wc -l < actual)" = 13272
         echo "musl bsearch + strspn -O$level $mode passed 13272 checks"

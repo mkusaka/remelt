@@ -1,6 +1,6 @@
 // Lower a fixed set of C library declarations to ordinary checked guest IR.
 // Append after input definitions so their function IDs remain stable.
-fn link_libc(input: &str, bodies: &mut Vec<Body<'_>>) -> Parsed<()> {
+fn link_libc(input: &str, bodies: &mut Vec<Body<'_>>, linux_gnu: bool) -> Parsed<()> {
     if !input.contains("declare ") {
         return Ok(());
     }
@@ -27,6 +27,15 @@ define void @free(ptr %p) {
 entry:
   \x01heap (ptr %p)
   ret void
+}";
+    const CTYPE: &str = "define ptr @__ctype_tolower_loc() {
+entry:
+  ret ptr \x01tolower
+}";
+    const DECIMAL: &str = "define double @strtod(ptr %s, ptr %end) {
+entry:
+  %v = \x01strtod ptr %s, ptr %end
+  ret double %v
 }";
     let mut hooks = std::collections::BTreeSet::new();
     for row in input
@@ -64,13 +73,17 @@ entry:
         };
         let name = name.trim_end();
         if (hooks.contains(name)
+            || (linux_gnu && name == "__ctype_tolower_loc")
             || matches!(
                 name,
                 "memcpy"
                     | "memset"
                     | "memmove"
+                    | "tolower"
+                    | "strcpy"
                     | "strlen"
                     | "strnlen"
+                    | "strtod"
                     | "memcmp"
                     | "bcmp"
                     | "strcmp"
@@ -93,6 +106,8 @@ entry:
         include_str!("libc.ll"),
         include_str!("libc-order.ll"),
         HOOKS,
+        DECIMAL,
+        CTYPE,
     ]
     .into_iter()
     .flat_map(|s| s.split_terminator("\n}"))
@@ -145,4 +160,27 @@ fn libc_signature(decl: &str, sig: &Signature<'_>) -> Parsed<bool> {
         }
     }
     Ok(c.take(")"))
+}
+
+// The glibc C locale indexes a 384-entry table at its 128th offset.
+// Entries -128 through -2 map signed char values back to unsigned bytes.
+// EOF (-1) is distinct. Neither guest allocation points into host libc.
+fn install_lowercase(globals: &mut Vec<Vec<u8>>, writable: usize, budget: usize) -> Parsed<()> {
+    if globals.len() + writable > 1022 || budget < 384 * 4 + 8 {
+        return Err("lowercase table exceeds global budget".into());
+    }
+    let address = ((0x8000_0000u64 + globals.len() as u64) << 32) + 128 * 4;
+    let table = (-128i32..256)
+        .flat_map(|n| {
+            let mapped = if n == -1 {
+                -1
+            } else {
+                i32::from((n as u8).to_ascii_lowercase())
+            };
+            mapped.to_le_bytes()
+        })
+        .collect();
+    globals.push(table);
+    globals.push(address.to_le_bytes().to_vec());
+    Ok(())
 }
