@@ -914,6 +914,8 @@ impl Decoder<'_, '_> {
                             | "fshr"
                             | "sadd.sat"
                             | "ssub.sat"
+                            | "smulh"
+                            | "umulh"
                             | "sshl.sat"
                             | "ushl.sat"
                             | "usub.sat"

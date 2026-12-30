@@ -155,3 +155,41 @@ fn poison_address_is_checked_only_when_consumed() {
         opt::fold(&mut m);
     }
 }
+
+#[test]
+fn high_multiply_intrinsics_keep_lane_boundaries_and_poison() {
+    let ir = include_str!("new_ir/products.ll");
+    for bad in [
+        ir.replace("umulh.i64", "umulh.i063"),
+        ir.replace("smulh.v2i32", "smulh.v2i16"),
+        ir.replace("call i64", "call fastcc i64"),
+    ] {
+        assert!(parse(&bad).is_err());
+    }
+    let mut m = parse(ir).unwrap();
+    for _ in 0..2 {
+        for (name, expected) in [
+            ("signed_high", 1),
+            ("unsigned_high", u64::MAX - 1),
+            ("signed_pair", 0),
+            ("unsigned_pair", 0xffff_fffe_ffff_fffe),
+        ] {
+            let args = if name.starts_with("signed") {
+                [1 << 63, u64::MAX - 2]
+            } else {
+                [u64::MAX; 2]
+            };
+            assert_eq!(run(&m, name, &args, 128), Ok(expected), "{name}");
+        }
+        opt::fold(&mut m);
+    }
+    for op in ["smulh", "umulh"] {
+        let mut m=parse(&format!("define i8 @f(i1 %choose,i1 %use) {{\n %a = select i1 %choose, i8 poison, i8 1\n %p = call i8 @llvm.{op}.i8(i8 %a,i8 2)\n %r = select i1 %use, i8 %p, i8 5\n ret i8 %r\n}}")).unwrap();
+        for _ in 0..2 {
+            assert_eq!(run(&m, "f", &[1, 0], 128), Ok(5));
+            assert_eq!(run(&m, "f", &[0, 1], 128), Ok(0));
+            assert!(run(&m, "f", &[1, 1], 128).is_err());
+            opt::fold(&mut m);
+        }
+    }
+}

@@ -643,6 +643,10 @@ pub(crate) fn bin(op: &str, w: u32, a: u64, b: u64) -> Trap<u64> {
         "uadd.sat" => a.saturating_add(b).min(m),
         "sub" => a.wrapping_sub(b),
         "mul" => a.wrapping_mul(b),
+        "umulh" if (1..=64).contains(&w) => ((u128::from(a) * u128::from(b)) >> w) as u64,
+        "smulh" if (1..=64).contains(&w) => {
+            ((i128::from(signed(a, w)) * i128::from(signed(b, w))) >> w) as u64
+        }
         "mulhi" if w == 64 => ((u128::from(a) * u128::from(b)) >> 64) as u64,
         "and" => a & b,
         "or" => a | b,

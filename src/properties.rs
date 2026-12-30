@@ -431,3 +431,28 @@ fn buffer_initialization_matches_alloc_then_store() {
         assert_eq!(direct.alloc(1), reference.alloc(1));
     }
 }
+
+#[test]
+fn high_products_round_toward_negative_infinity() {
+    for op in ["smulh", "umulh"] {
+        for width in [0, 65, 128] {
+            assert!(bin(op, width, 1, 1).is_err());
+        }
+        for width in 1..=64 {
+            let top = 1u64 << (width - 1);
+            let m = mask(width);
+            let values = [0, 1, top - 1, top, top + 1, m - 1, m, u64::MAX];
+            for a in values {
+                for b in values {
+                    let signed = |v: u64| i128::from((v & m) ^ top) - i128::from(top);
+                    let expected = if op == "smulh" {
+                        (signed(a) * signed(b)).div_euclid(1i128 << width) as u64 & m
+                    } else {
+                        ((u128::from(a & m) * u128::from(b & m)) / (1u128 << width)) as u64
+                    };
+                    assert_eq!(bin(op, width, a, b), Ok(expected), "{op} i{width} {a} {b}");
+                }
+            }
+        }
+    }
+}

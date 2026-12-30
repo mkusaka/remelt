@@ -224,3 +224,55 @@ fn dynamic_typeid_requires_matching_pointer_paths() {
         );
     }
 }
+
+#[test]
+fn downcast_requires_a_verified_base_and_zero_adjustment() {
+    let mut ir = CLASS.split_once("  %address =").unwrap().0.to_string();
+    ir.push_str(
+        r#"
+  %null = icmp eq i64 %slot, 0
+  %object = select i1 %null, ptr null, ptr %obj
+  %p = call ptr @__dynamic_cast(ptr %object, ptr @_ZTI1B, ptr @_ZTI1D, i64 0)
+  %ok = icmp eq ptr %p, %obj
+  %result = zext i1 %ok to i32
+  ret i32 %result
+}
+declare ptr @__dynamic_cast(ptr, ptr, ptr, i64)
+"#,
+    );
+    for line in CLASS
+        .lines()
+        .filter(|s| s.starts_with("@_ZTS1D =") || s.starts_with("@_ZTI1D ="))
+    {
+        ir.push_str(&line.replace("1D", "1E"));
+        ir.push('\n');
+    }
+    let sibling = ir.replace("ptr @_ZTI1D, i64 0)", "ptr @_ZTI1E, i64 0)");
+    for (input, expected) in [(&ir, 1), (&sibling, 0)] {
+        let mut m = parser::parse(input).unwrap();
+        for _ in 0..2 {
+            assert_eq!(interpreter::run(&m, "call", &[1], 1000), Ok(expected));
+            assert_eq!(interpreter::run(&m, "call", &[0], 1000), Ok(0));
+            assert!(interpreter::run(&m, "call", &[1], 5).is_err());
+            opt::promote(&mut m);
+            opt::fold(&mut m);
+        }
+    }
+    for (from, to) in [
+        ("ptr @_ZTI1D, i64 0)", "ptr @_ZTI1D, i64 -2)"),
+        ("ptr @_ZTI1D, i64 0)", "ptr @_ZTI1D, i64 %slot)"),
+        ("ptr @_ZTI1D, i64 0)", "ptr %object, i64 0)"),
+        ("ptr @_ZTI1B, ptr @_ZTI1D", "ptr @_ZTI1E, ptr @_ZTI1D"),
+        ("ptr @_ZTI1B, ptr @_ZTI1D", "ptr @_ZTI1B, ptr @_ZTI1B"),
+        ("declare ptr @__dynamic_cast(ptr, ptr, ptr, i64)", ""),
+        ("declare ptr @__dynamic_cast", "declare i64 @__dynamic_cast"),
+        (
+            "ret i32 %result",
+            "%escape = ptrtoint ptr %p to i64\n  ret i32 %result",
+        ),
+    ] {
+        let bad = ir.replace(from, to);
+        assert_ne!(bad, ir);
+        assert!(parser::parse(&bad).is_err(), "{to}");
+    }
+}

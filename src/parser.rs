@@ -2454,6 +2454,11 @@ impl Decoder<'_, '_> {
                         return self.memory_intrinsic(&mut c, op, w);
                     }
                     let w = ret.integer()?;
+                    if matches!(kind, "smulh" | "umulh")
+                        && (fast || width != w.to_string() || self.signatures.contains_key(name))
+                    {
+                        return Err("invalid multiply-high signature".into());
+                    }
                     if matches!(kind, "scmp" | "ucmp") {
                         let (result, input) =
                             width.split_once(".i").ok_or("missing comparison width")?;
@@ -2496,7 +2501,14 @@ impl Decoder<'_, '_> {
                     }
                     if !matches!(
                         kind,
-                        "smax" | "smin" | "umax" | "umin" | "uadd.sat" | "usub.sat"
+                        "smax"
+                            | "smin"
+                            | "umax"
+                            | "umin"
+                            | "uadd.sat"
+                            | "usub.sat"
+                            | "umulh"
+                            | "smulh"
                     ) || width.parse::<u32>() != Ok(w)
                     {
                         return Err("unsupported intrinsic or invalid width".into());

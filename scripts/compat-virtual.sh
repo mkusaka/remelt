@@ -42,7 +42,7 @@ __attribute__((noinline)) int dispatch(Base& r,int n) {
     int start=r.eval(n);
     int next=r.bump(n);
     int result=start+next+r.eval(2);
-#if defined(__GXX_RTTI) && !defined(DYNAMIC_TYPES)
+#if defined(__GXX_RTTI) && !defined(DYNAMIC_TYPES) && !defined(POINTER_CASTS)
     if (typeid(r)==typeid(Sum)) result+=301;
     if (typeid(r)!=typeid(Product)) result-=73;
     if (&typeid(r)==&typeid(Product)) result+=907;
@@ -55,11 +55,25 @@ __attribute__((noinline)) int compare_types(Base& a, Base& b) {
     return value+(&typeid(a)==&typeid(b) ? 300 : 90);
 }
 #endif
+#ifdef POINTER_CASTS
+__attribute__((noinline)) int cast_result(Base* p, int n) {
+    Sum* sum=dynamic_cast<Sum*>(p);
+    Product* product=dynamic_cast<Product*>(p);
+    Middle* middle=dynamic_cast<Middle*>(p);
+    int value=sum ? sum->eval(n) : 17;
+    value+=product ? product->eval(n) : 31;
+    if (middle) value+=middle->bump(1);
+    return value;
+}
+#endif
 extern "C" int probe(unsigned char* p,int x,int n) {
     Sum a(x);
     Product b(x);
     Base& r=p[0]?static_cast<Base&>(a):static_cast<Base&>(b);
     int y=dispatch(r,n);
+#ifdef POINTER_CASTS
+    y+=cast_result(x ? &r : nullptr,n);
+#endif
 #ifdef DYNAMIC_TYPES
     // The second reference can have the same type without aliasing r.
     Sum c(n);
@@ -96,7 +110,7 @@ fn compare(run: impl Fn(&str, &mut [u8], &[u64], u64) -> Result<u64,String>) {
     println!("306 direct and virtual dispatch cases matched native C++");
 }
 RS
-for rtti in -fno-rtti -frtti dynamic; do
+for rtti in -fno-rtti -frtti dynamic casts; do
     echo "Testing $rtti"
     mkdir "case$rtti"
     cd "case$rtti"
@@ -104,6 +118,8 @@ for rtti in -fno-rtti -frtti dynamic; do
     flags=(-std=c++17 -O2)
     if [[ $rtti == dynamic ]]; then
         flags+=(-frtti -DDYNAMIC_TYPES)
+    elif [[ $rtti == casts ]]; then
+        flags+=(-frtti -DPOINTER_CASTS)
     else
         flags+=("$rtti")
     fi
@@ -127,6 +143,10 @@ for rtti in -fno-rtti -frtti dynamic; do
         grep -q 'call i32 @strcmp(' linked.ll
         grep -Eq 'icmp (eq|ne) ptr %[0-9]+, %[0-9]+' linked.ll
         if grep -Eq '^ +%.*@_ZT[IS]' linked.ll; then exit 1; fi
+    elif [[ $rtti == casts ]]; then
+        grep -Eq 'icmp (eq|ne) ptr %[0-9]+, getelementptr inbounds inrange.*@_ZTV3Sum' linked.ll
+        grep -Eq 'icmp (eq|ne) ptr %[0-9]+, getelementptr inbounds inrange.*@_ZTV7Product' linked.ll
+        grep -Eq 'call ptr @__dynamic_cast.*@_ZTI4Base, .*@_ZTI6Middle, i64 0' linked.ll
     fi
     run_comparisons
     cd ..

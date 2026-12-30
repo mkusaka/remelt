@@ -69,6 +69,28 @@ compare unoptimized results and check that rejected plans leave the entire
 function untouched. As for scalar promotion, the theorem assumes the
 original private allocations fit the guest resource budget.
 
+## Extracted field checks
+
+[The Z3 comparison](../proofs/promotion.py) reads the allocation limit,
+packed GEP comparison, width rounding, end bound and both field mismatch
+predicates from the optimizer. It checks the lookup keys, update loop
+and forwarded value against the expected Rust statements. The arithmetic
+model starts after successful GEP evaluation. A signed offset packed
+into the low word passes the promotion check exactly from zero through
+the slot size, including one-past. A positive-width access still has to
+fit the slot.
+
+For widths 1 through 64 the model expands up to eight byte visits and
+compares them against an arbitrary existing field. A matching root and
+overlapping interval produce a visit. A store rejects any such owner
+with a different starting byte or bit width, even for equal rounded
+lengths. Assuming the ownership invariant above, a matching load at
+the first byte identifies the owner of every byte to be read. Nine
+negative controls cover altered source guards, a missing root check and
+a skipped byte. The model assumes valid SSA, a private base and an
+accurate map before each step. It does not prove escape analysis or
+the complete module rewrite.
+
 ## Cross-crate structural check
 
 [The consumer test](../tests/zero_copy.rs) requires ten successful
@@ -89,3 +111,18 @@ preserves the allocation watermark across successful instance calls.
 The [session regression](../tests/generated.rs) alternates a private slot
 call with a heap allocation and checks the exact returned tokens before
 and after optimization and in compiled Rust.
+
+[The scope check](../proofs/private_slots.py) reads the admitted
+instruction arms and the `Val` fields of the corresponding IR variants.
+It enumerates all 30 combinations of private and nonprivate operands of
+the admitted scalar operations and return. It also checks the special
+store, load and constant-GEP patterns against the expected source. The
+check assumes that the slot table correctly identifies private registers.
+
+For each interpreter arm that can issue a dynamic ID, the check extracts
+whether the module is rejected or the instruction is counted. Z3 compares
+the final removal guard with the absence of any other allocation site for
+arbitrary nonnegative site counts. The argument assumes a distinct planned
+entry for each private alloca, with no duplicates. It covers successful
+allocation and traces within the available resources. Three operand
+mutations and six allocation mutations must be detected.

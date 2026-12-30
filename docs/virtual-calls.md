@@ -9,8 +9,8 @@ scripts/compat-virtual.sh --all
 ```
 
 Clang compiles one C++17 client at `-O2` for native execution and textual
-LLVM IR. The three configurations disable RTTI, compare a dynamic type
-with named classes, and compare two dynamic types. The test passes the
+LLVM IR. The four configurations disable RTTI, compare a dynamic type
+with named classes, compare two dynamic types and cast base pointers. The test passes the
 compiler's output directly to Remelt. It checks that both concrete virtual tables, indirect
 calls and direct calls to both overrides are present in that IR.
 
@@ -56,7 +56,7 @@ executes the emitted pointer comparisons and libstdc++'s `strcmp` fallback.
 Two distinct zero-length guest allocations stand for the external ABI
 address points. Their identities can be compared, but reading through
 either pointer traps. The frontend rejects direct accesses to external
-vtables, dynamic casts and explicit pointer/integer conversions. The
+vtables and explicit pointer/integer conversions. The
 comparison checks class identities within a closed guest module and does
 not expose the host ABI or native addresses.
 
@@ -73,3 +73,30 @@ still execute under the guest memory and fuel checks.
 These cases use natural object layout. They exclude class exceptions,
 virtual destructors, packed base subobjects, multiple inheritance and
 virtual inheritance.
+
+## Pointer downcasts
+
+For final targets Clang compares an object's virtual pointer with the
+exact address point of a known table. For other targets the frontend
+accepts direct calls to the Itanium `__dynamic_cast` helper with a zero
+offset hint and two named descriptors. The target must be a strict
+descendant of the source in the validated single-inheritance forest.
+
+A [guest helper](../src/class-cast.ll) walks that object's descriptor
+chain. On success it returns the same pointer, since all supported bases
+are public and at offset zero. A failed cast returns null. All loads,
+branches and calls use the normal guest memory, stack and fuel checks.
+The native comparison includes both final classes and an intermediate
+abstract class. Successful intermediate casts call an override that
+updates the original object. Zero inputs exercise the null path.
+Reference casts that throw, cross-casts, nonzero adjustments and external
+or multiple-inheritance descriptors are outside this subset.
+
+The [Z3 induction](../proofs/class_cast.py) extracts the guest helper's
+branch predicates, table offsets and return values. Given a valid object,
+a distinct descriptor for each node and a strict descendant target, each
+step either returns the required pointer or moves one node closer to the
+source without skipping a match. Nine negative controls alter the guards,
+loads or results. This check assumes the validated ABI layout, successful
+guest memory accesses and sufficient fuel. It excludes the frontend's
+validation and the separate final-class address comparison.

@@ -153,6 +153,23 @@ test the flag, operand and selection checks. This covers the two named
 control-flow shapes with sufficient fuel, without quantifying over other
 vector widths, loops or generated backends.
 
+### Signed and unsigned high products
+
+[The multiply-high checker](../proofs/multiply_high.py) extracts the
+`smulh` and `umulh` width guards, multiplication operands and shift counts
+from the runtime. It checks both guards over the u32 domain. Two integer
+bounds show that the signed and unsigned products fit i128 and u128,
+respectively, including the signed minimum times itself.
+
+For each operation and every width `w` from 1 to 64, Z3 checks that
+masking and widening each operand yields the corresponding sign or zero
+extension of its low `w` bits. Equal widened operands give equal products.
+For every 128-bit product word, the shifted, narrowed and masked result
+equals bits `2w-1` through `w`. These 132 checks cover runtime arithmetic.
+They assume the caller has selected the right operation and routed the
+operands. Eight mutations of the Rust source alter a guard, shift count
+or signed operand and must give counterexamples.
+
 ### Unsigned widening products
 
 [The widening checker](../proofs/wide.py) obtains 15 Rust entries from the

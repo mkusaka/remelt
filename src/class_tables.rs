@@ -28,6 +28,8 @@ fn class_tables(input: &str) -> Parsed<std::borrow::Cow<'_, str>> {
     let mut methods = BTreeSet::new();
     let mut linux = false;
     let mut inspect = false;
+    let mut cast_declaration = None;
+    let mut casts = BTreeSet::new();
     let mut class_values = BTreeMap::new();
     for line in lines() {
         if line.len() > 65536 {
@@ -45,6 +47,29 @@ fn class_tables(input: &str) -> Parsed<std::borrow::Cow<'_, str>> {
             && name.starts_with("_ZN")
         {
             methods.insert(name);
+        }
+        if line.contains("@__dynamic_cast") {
+            if let Some(tail) = line.strip_prefix("declare ptr @__dynamic_cast(ptr, ptr, ptr, i64)")
+            {
+                if !(tail.is_empty()
+                    || tail
+                        .strip_prefix(" local_unnamed_addr #")
+                        .is_some_and(|n| n.parse::<u32>().is_ok()))
+                    || cast_declaration.replace(line).is_some()
+                {
+                    return Err(fail());
+                }
+            } else {
+                casts.insert(class_cast_call(line).ok_or_else(fail)?);
+                if casts.len() > 1024 {
+                    return Err(fail());
+                }
+                inspect = true;
+            }
+            continue;
+        }
+        if line.starts_with('%') && line.contains("@_ZTV") {
+            inspect = true;
         }
         if !inspect && dynamic_type_comparison(line, &mut class_values) {
             inspect = true;
@@ -148,6 +173,13 @@ fn class_tables(input: &str) -> Parsed<std::borrow::Cow<'_, str>> {
         }
         resolved.extend(path);
     }
+    if cast_declaration.is_some() == casts.is_empty()
+        || casts
+            .iter()
+            .any(|(base, derived)| !class_downcast(&parents, base, derived))
+    {
+        return Err(fail());
+    }
     for (code, (_, slots)) in &tables {
         if !parents.contains_key(code)
             || !slots.split(", ").all(|entry| {
@@ -161,7 +193,9 @@ fn class_tables(input: &str) -> Parsed<std::borrow::Cow<'_, str>> {
     }
     let mut out = String::with_capacity(input.len());
     for line in lines() {
-        if descriptors.contains(line) {
+        if Some(line) == cast_declaration {
+            out.push('\n');
+        } else if descriptors.contains(line) {
             if !inspect {
                 out.push('\n');
             } else if let Some(name) = line.strip_suffix(EXTERNAL) {
@@ -199,16 +233,28 @@ fn class_tables(input: &str) -> Parsed<std::borrow::Cow<'_, str>> {
         } else if line.contains("ptrtoint")
             || line.contains("ptrtoaddr")
             || line.contains("inttoptr")
-            || line.contains("@__dynamic_cast")
         {
             return Err(fail());
         } else if let Some((_, tail)) = line.split_once("@_ZTV") {
             let (code, _) = tail.split_once(',').ok_or_else(fail)?;
             let (n, _) = tables.get(code).ok_or_else(fail)?;
-            let prefix = format!(
-                "store ptr getelementptr inbounds inrange(-16, {}) (i8, ptr @_ZTV{code}, i64 16), ptr %",
+            let point = format!(
+                "getelementptr inbounds inrange(-16, {}) (i8, ptr @_ZTV{code}, i64 16)",
                 n * 8
             );
+            // For a final target Clang compares vptrs instead of calling the ABI helper.
+            if let Some((_, rhs)) = line.strip_prefix('%').and_then(|s| s.split_once(" = "))
+                && let Some(args) = rhs
+                    .strip_prefix("icmp eq ptr %")
+                    .or_else(|| rhs.strip_prefix("icmp ne ptr %"))
+                && let Some((var, operand)) = args.split_once(", ")
+                && valid_name(var)
+                && operand == point
+            {
+                writeln!(out, "{line}").unwrap();
+                continue;
+            }
+            let prefix = format!("store ptr {point}, ptr %");
             let rest = line.strip_prefix(&prefix).ok_or_else(fail)?;
             if rest.contains('@') {
                 return Err(fail());
@@ -221,6 +267,9 @@ fn class_tables(input: &str) -> Parsed<std::borrow::Cow<'_, str>> {
         } else {
             writeln!(out, "{line}").unwrap();
         }
+    }
+    if cast_declaration.is_some() {
+        out.push_str(include_str!("class-cast.ll"));
     }
     Ok(Cow::Owned(out))
 }
@@ -279,6 +328,50 @@ fn dynamic_type_comparison<'a>(
     {
         let kind = values.get(left);
         return matches!(kind, Some(Info | Name)) && kind == values.get(first(right));
+    }
+    false
+}
+
+// Only public nonvirtual downcasts with a statically checked zero
+// adjustment. Both descriptor operands must be constants. Do not infer
+// a cast from the function name or a nonnegative ABI hint alone.
+fn class_cast_call(line: &str) -> Option<(&str, &str)> {
+    let (_, rhs) = line.strip_prefix('%')?.split_once(" = ")?;
+    let rhs = rhs.strip_prefix("tail ").unwrap_or(rhs);
+    let mut args = Cursor(rhs.strip_prefix("call ptr @__dynamic_cast(")?);
+    args.expect("ptr").ok()?;
+    args.take("nonnull");
+    args.name('%').ok()?;
+    let mut descriptor = || {
+        args.expect(",").ok()?;
+        args.expect("ptr").ok()?;
+        args.take("nonnull");
+        args.name('@').ok()?.strip_prefix("_ZTI")
+    };
+    let base = descriptor()?;
+    let derived = descriptor()?;
+    args.expect(",").ok()?;
+    args.expect("i64").ok()?;
+    args.expect("0").ok()?;
+    args.expect(")").ok()?;
+    if !args.0.trim().is_empty() {
+        args.name('#').ok()?.parse::<u32>().ok()?;
+        args.end().ok()?;
+    }
+    Some((base, derived))
+}
+
+// The class graph is already validated as a forest before this check.
+fn class_downcast<'a>(
+    parents: &BTreeMap<&str, Option<&'a str>>,
+    base: &str,
+    mut derived: &'a str,
+) -> bool {
+    while let Some(Some(parent)) = parents.get(derived) {
+        if *parent == base {
+            return true;
+        }
+        derived = parent;
     }
     false
 }

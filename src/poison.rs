@@ -63,6 +63,8 @@ pub(crate) fn lower(blocks: &mut [Vec<Inst>], mut regs: usize) -> Result<usize, 
                         | "sub"
                         | "mul"
                         | "mulhi"
+                        | "smulh"
+                        | "umulh"
                         | "and"
                         | "or"
                         | "xor"

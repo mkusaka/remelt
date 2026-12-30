@@ -52,14 +52,21 @@ the new instructions before translation.
   are scalar integers, floats, doubles and register byte values.
   Byte-typed function signatures, vector fields and pointer payloads
   are outside this implementation.
+- The [multiply-high fixture](../tests/new_ir/products.ll) covers signed
+  and unsigned i64 products and paired i32 lanes packed into one word.
+  Each variant has 4,096 input pairs. The runtime widens before multiplying,
+  shifts by the original width and masks the high half. Both intrinsic
+  names require their exact input and result widths. The host arithmetic
+  tests also cover non-power-of-two scalar widths.
 
 Run `cargo +ohm test --locked --test address_index` locally. The optional
 [object comparison](../scripts/compare-new-ir.sh) needs a matching llc
-with both field instructions, Clang, mold and an x86-64 Linux host.
+with the field and multiply-high instructions, Clang, mold and an x86-64 Linux host.
 Override LLC for a versioned compiler. The local comparison used the
 LLVM C API object emitter from snapshot 3aacc49f9571 through an adapter
 for the script's file arguments. The default and optimized guest code
-each matched 29,697 native values, including 8,193 signed address
+each matched 46,081 native values, including 16,384 multiply-high results
+and 8,193 signed address
 differences. The address fixture also ran with Ohm's LLVM 23.1 backend.
 The native driver avoids consuming an out-of-range result.
 
