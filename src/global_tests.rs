@@ -111,3 +111,49 @@ fn writable_globals_survive_calls_and_never_become_heap_objects() {
     assert_eq!(budget.install_writable(0, &[1]), Err("out of fuel"));
     assert!(budget.load(first, 8).is_err());
 }
+
+#[test]
+fn writable_global_tracks_partial_initialization_after_copy() {
+    let mut m = Machine::new(6);
+    let base = 0xc000_0000_0000_0000;
+    m.install_writable(0, &[1, 2, 3, 4]).unwrap();
+    assert_eq!(m.dense_buffer(base, 4), Ok(Some(&[1, 2, 3, 4][..])));
+    let p = m.alloc(2).unwrap();
+    m.store(p, 8, 9).unwrap();
+    m.copy(base + 1, p, 2, false).unwrap();
+    m.restore(0);
+    assert_eq!(m.dense_buffer(base, 4), Ok(None));
+    assert_eq!(m.load(base, 16), Ok(0x0901));
+    assert_eq!(m.load(base + 2, 8), Err("uninitialized byte"));
+    assert_eq!(m.load(base + 3, 8), Ok(4));
+    m.store(base + 2, 8, 7).unwrap();
+    assert_eq!(m.load(base, 32), Ok(0x0407_0901));
+    assert_eq!(m.charge(1), Err("out of fuel"));
+}
+
+#[test]
+fn short_initialized_copies_preserve_dense_globals() {
+    for n in [1, 2, 3, 4, 7, 8, 9, 16, 65] {
+        for hole in [None, Some(0), Some(n / 2), Some(n - 1)] {
+            let mut m = Machine::new(68 + n);
+            let base = 0xc000_0000_0000_0000;
+            m.install_writable(0, &[0xaa; 68]).unwrap();
+            let p = m.alloc(n + 2).unwrap();
+            for i in 0..n {
+                if hole != Some(i) {
+                    m.store(p + i + 1, 8, i).unwrap();
+                }
+            }
+            m.copy(base + 2, p + 1, n, false).unwrap();
+            assert_eq!(m.charge(1), Err("out of fuel"));
+            if matches!(n, 1 | 2 | 4 | 8) && hole.is_none() {
+                assert!(m.dense_buffer(base, 68).unwrap().is_some());
+            }
+            assert_eq!(m.load(base + 1, 8), Ok(0xaa));
+            assert_eq!(m.load(base + n + 2, 8), Ok(0xaa));
+            for i in 0..n {
+                assert_eq!(m.load(base + i + 2, 8), m.load(p + i + 1, 8));
+            }
+        }
+    }
+}

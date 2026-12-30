@@ -161,11 +161,31 @@ def copy_checks(runtime):
     Cells use zero for absence and byte + 1 otherwise. Resolution, valid
     bounds and disjoint allocations are premises. The source is unchanged.
     """
+    # Derive the source check and model from the same list of widths.
+    widths = (1, 2, 4, 8)
+    arms = ["[Some(a)] => out[0] = *a,"]
+    for width in widths[1:]:
+        names = "abcdefgh"[:width]
+        pattern = ", ".join(f"Some({x})" for x in names) + ("," if width == 8 else "")
+        fields = ", ".join(f"*{x}" for x in names)
+        body = f"out.copy_from_slice(&[{fields}])"
+        arms.append(f"[{pattern}] => " + (body + "," if width == 2 else "{ " + body + "; }"))
     fragments = [
         """match &from.bytes {
             Cells::Dense(b) => to.bytes.write(dst, &b[source]),
-            Cells::Tracked(b) => to.bytes.tracked()?[dst].copy_from_slice(&b[source]),
-        }""",
+            Cells::Tracked(b) => {
+                let input = &b[source];
+                if let Cells::Dense(bytes) = &mut to.bytes {
+                    let out = &mut bytes[dst.clone()];
+                    match input {
+                        ARMS
+                        _ => to.bytes.tracked()?[dst].copy_from_slice(input),
+                    }
+                } else {
+                    to.bytes.tracked()?[dst].copy_from_slice(input);
+                }
+            }
+        }""".replace("ARMS", "".join(arms)),
         """match self {
             Self::Dense(b) => b[range].copy_from_slice(input),
             Self::Tracked(b) => {
@@ -207,14 +227,24 @@ def copy_checks(runtime):
 (define-fun dense_write () Int (+ 1 (ite inside (raw j) old_byte)))
 (define-fun tracked_write () Int
   (ite inside (ite src_dense (+ 1 (raw j)) (tracked j)) before))
+(define-fun scalar () Bool (or SCALAR_GUARDS))
+(define-fun unpacked () Int (ite (= (tracked j) 0) 0 (- (tracked j) 1)))
+(define-fun scalar_write () Int (+ 1 (ite inside unpacked old_byte)))
 (define-fun after () Int
-  (ite (and dst_dense src_dense) dense_write tracked_write))
+  (ite (and dst_dense src_dense) dense_write
+       (ite (and dst_dense scalar) scalar_write tracked_write)))
 (define-fun expected () Int
   (ite (and (<= 0 (- i d)) (< (- i d) n))
        (ite src_dense (+ 1 (raw j)) (tracked j)) before))
 (assert (distinct after expected))
 """
+    guards = []
+    for width in widths:
+        present = " ".join(f"(> (tracked (+ s {k})) 0)" for k in range(width))
+        guards.append(f"(and (= n {width}) {present})")
+    check = check.replace("SCALAR_GUARDS", " ".join(guards))
     return [check,
+            check.replace("(> (tracked (+ s 7)) 0)", "true"),
             check.replace("inside (raw j) old_byte", "inside (raw (+ j 1)) old_byte"),
             check.replace(
                 "(tracked j)) before))", "(ite (= (tracked j) 0) 1 (tracked j))) before))", 1)]
@@ -313,7 +343,7 @@ if __name__ == "__main__":
     tests += snapshot(sources[0])
     script = "".join(q + "\n(check-sat)\n(reset)\n" for q in tests)
     results = subprocess.check_output([sys.argv[1], "-in"], input=script, text=True, timeout=120)
-    expected = ["unsat"] * 3 + ["sat"] * 8 + ["unsat", "sat", "sat"]
+    expected = ["unsat"] * 3 + ["sat"] * 8 + ["unsat", "sat", "sat", "sat"]
     if results.split() != expected + ["unsat", "sat", "sat", "sat"] * 2:
         raise ValueError(f"review buffer import obligations: {results}")
-    print("Buffer admission, allocation, initialization and copying verified with sixteen negative controls")
+    print("Buffer admission, allocation, initialization and copying verified with seventeen negative controls")

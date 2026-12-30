@@ -208,7 +208,10 @@ and ID limits. Z3 checks six obligations.
 * For a copy between disjoint allocations, Z3 compares the resulting
   cell at an arbitrary index with a snapshot of the source. Either
   allocation may be dense or tracked. The model assumes valid source and
-  destination ranges. Same-allocation moves use the existing slice model.
+  destination ranges. For 1, 2, 4 and 8 bytes, it checks the initialized
+  source cells required by each dense write. Removing the eighth check
+  permits a missing byte to become initialized in the model.
+  Same-allocation moves use the existing slice model.
 
 * When a successful destination lookup and a source pointer carry the
   same allocation ID, the source range check can reuse the destination
@@ -223,22 +226,27 @@ and ID limits. Z3 checks six obligations.
   Reading the evolving destination in either order and omitting the
   final store each produce a counterexample.
 
-Sixteen negative controls change snapshot handling, admission boundaries, error precedence,
+Seventeen negative controls change snapshot handling, admission boundaries, error precedence,
 ID matching, source overflow detection, end-point inclusion,
 byte selection or initialization. The check models lengths representable
 as u64 and assumes a host slice length fits usize, successful host
 allocation, and the standard iterator and container semantics. It does
 not model a whole guest invocation.
 
-Dense imports retain their representation across stores, fills, moves,
+Host imports and writable globals start dense because every byte has
+an initial value. Each machine owns a copy of its writable globals.
+[The global extractor](../proofs/global.py) checks the installation
+code separately from the Verus model of read-only slices. The dense
+representation persists across stores, fills, moves,
 copies from read-only globals and copies from another dense allocation.
 Any request for mutable optional cells converts the destination once by
-mapping every existing byte to `Some`. This includes copying from a
-tracked allocation, even when its copied range happens to be initialized.
+mapping every existing byte to `Some`. A tracked source preserves a
+dense destination when the copied range is fully initialized and has
+length 1, 2, 4 or 8. Other nonempty tracked transfers require conversion.
 The conversion preserves the guest allocation ID, byte count and fuel.
 It can temporarily hold both vectors, and a small tracked write may incur
 a full allocation conversion. The guest memory limit counts guest bytes.
-Stack allocations, writable globals and heap allocations start tracked.
+Stack and dynamic heap allocations start tracked.
 The [runtime tests](../src/template_tests.rs) compare both representations
 across scalar widths, overlapping moves, saved locations, forward copy
 prefixes and uninitialized transfers.

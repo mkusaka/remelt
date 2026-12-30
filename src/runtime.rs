@@ -26,7 +26,7 @@ struct Allocation {
     bytes: Cells,
 }
 
-// Only an initialized host import starts dense. Mutable access to optional
+// Host imports and writable globals start dense. Mutable access to optional
 // cells converts it once, preserving all bytes and the allocation identity.
 enum Cells {
     Dense(Vec<u8>),
@@ -396,7 +396,34 @@ impl Machine {
             };
             match &from.bytes {
                 Cells::Dense(b) => to.bytes.write(dst, &b[source]),
-                Cells::Tracked(b) => to.bytes.tracked()?[dst].copy_from_slice(&b[source]),
+                Cells::Tracked(b) => {
+                    let input = &b[source];
+                    if let Cells::Dense(bytes) = &mut to.bytes {
+                        let out = &mut bytes[dst.clone()];
+                        match input {
+                            [Some(a)] => out[0] = *a,
+                            [Some(a), Some(b)] => out.copy_from_slice(&[*a, *b]),
+                            [Some(a), Some(b), Some(c), Some(d)] => {
+                                out.copy_from_slice(&[*a, *b, *c, *d]);
+                            }
+                            [
+                                Some(a),
+                                Some(b),
+                                Some(c),
+                                Some(d),
+                                Some(e),
+                                Some(f),
+                                Some(g),
+                                Some(h),
+                            ] => {
+                                out.copy_from_slice(&[*a, *b, *c, *d, *e, *f, *g, *h]);
+                            }
+                            _ => to.bytes.tracked()?[dst].copy_from_slice(input),
+                        }
+                    } else {
+                        to.bytes.tracked()?[dst].copy_from_slice(input);
+                    }
+                }
             }
         }
         Ok(())
@@ -717,7 +744,7 @@ impl Machine {
         self.storage.push(Allocation {
             id,
             exception_tag: 0,
-            bytes: Cells::Tracked(data.iter().copied().map(Some).collect()),
+            bytes: Cells::Dense(data.to_vec()),
         });
         self.live += data.len();
         Ok(())
