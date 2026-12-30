@@ -244,7 +244,9 @@ fn msvc_edges(input: &str) -> Parsed<String> {
                     .and_then(|s| s.split_once(", ptr "))
                     .ok_or_else(fail)?;
                 match (flags, dest, slots.get(dest).copied()) {
-                    ("0", "null", _) => (),
+                    // An unnamed handler needs no destination, even
+                    // when the C++ catch declaration is a reference.
+                    ("0" | "8", "null", _) => (),
                     ("0", _, Some("i32")) => {
                         writeln!(out,"{temp}.value = load i32, ptr {temp}\nstore i32 {temp}.value, ptr {dest}").unwrap();
                     }

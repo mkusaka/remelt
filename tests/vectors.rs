@@ -367,3 +367,70 @@ define double @sum(double %seed) {
         assert!(parser::parse(&invalid).is_err());
     }
 }
+
+#[test]
+fn float_to_integer_poison_is_local_to_observed_lanes() {
+    for op in ["fptosi", "fptoui"] {
+        let mut m = parser::parse(&format!(
+            r#"
+define i8 @cast(double %a, double %b, i32 %i) {{
+  %v0 = insertelement <2 x double> zeroinitializer, double %a, i32 0
+  %v = insertelement <2 x double> %v0, double %b, i32 1
+  %z = {op} <2 x double> %v to <2 x i8>
+  %x = extractelement <2 x i8> %z, i32 %i
+  ret i8 %x
+}}
+"#
+        ))
+        .unwrap();
+        for optimized in [false, true] {
+            if optimized {
+                opt::fold(&mut m);
+                opt::promote(&mut m);
+            }
+            let run = |a: f64, b: f64, i| {
+                interpreter::run(&m, "cast", &[a.to_bits(), b.to_bits(), i], 1000)
+            };
+            for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -129.0, 256.0] {
+                assert_eq!(run(bad, 42.9, 1), Ok(42));
+                assert_eq!(run(-0.9, bad, 0), Ok(0));
+                assert!(run(bad, 42.9, 0).is_err());
+                assert!(run(42.9, bad, 1).is_err());
+            }
+            if op == "fptosi" {
+                assert_eq!(run(-128.9, 128.0, 0), Ok(128));
+                assert!(run(-128.9, 128.0, 1).is_err());
+            } else {
+                assert_eq!(run(-1.0, 255.9, 1), Ok(255));
+                assert!(run(-1.0, 255.9, 0).is_err());
+            }
+            codegen::generate(&m).unwrap();
+        }
+    }
+}
+
+#[test]
+fn unary_flags_poison_only_exceptional_lanes() {
+    for (op, exceptional, expected) in [("ctlz", 0, 6), ("cttz", 0, 1), ("abs", -128, 2)] {
+        let ir = format!(
+            r#"
+define i8 @lane(i32 %i) {{
+  %v = call <2 x i8> @llvm.{op}.v2i8(<2 x i8> <i8 {exceptional}, i8 2>, i1 true)
+  %r = extractelement <2 x i8> %v, i32 %i
+  ret i8 %r
+}}
+"#
+        );
+        let mut m = parser::parse(&ir).unwrap();
+        for optimized in [false, true] {
+            if optimized {
+                opt::fold(&mut m);
+                opt::promote(&mut m);
+            }
+            assert_eq!(interpreter::run(&m, "lane", &[1], 100), Ok(expected));
+            assert!(interpreter::run(&m, "lane", &[0], 100).is_err());
+        }
+        assert!(parser::parse(&ir.replace("i1 true", "i32 1")).is_err());
+        assert!(parser::parse(&ir.replace("v2i8", "v4i8")).is_err());
+    }
+}

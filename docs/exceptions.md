@@ -111,7 +111,7 @@ change guest state and use `cleanupret` to continue unwinding to the
 caller. A root-level `catchswitch` selects one handler. Its `catchpad`
 copies a by-value integer into a local integer slot, stores the guest
 address into a local pointer slot for a reference or discards the value
-for an unnamed integer or catch-all handler. The object remains live
+for an unnamed integer, unnamed integer reference or catch-all handler. The object remains live
 until the matching catch return. A matching `catchret` branches out of
 that block. A handler can instead rethrow via the two-null
 `_CxxThrowException` call. It must be a non-returning call followed by

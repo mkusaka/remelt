@@ -35,3 +35,8 @@ void conversions(Four *v) {
     v[0] = __builtin_convertvector(a - b, Four);
     v[1] = __builtin_convertvector(c + b, Four);
 }
+
+void to_integers(Four *v) {
+    v[0] = (Four)__builtin_convertvector(v[0], Int4);
+    v[1] = (Four)__builtin_convertvector(v[1], UInt4);
+}

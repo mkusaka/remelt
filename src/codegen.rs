@@ -672,6 +672,32 @@ fn scalar(s: &mut String, inst: &Inst) -> std::fmt::Result {
             writeln!(s, "r[{d}] = fma({w},{},{},{})?;", expr(a), expr(b), expr(c))
         }
         Unary(d, ref op, w, a) => writeln!(s, "r[{d}] = unary({op:?}, {w}, {})?;", expr(a)),
+        // Preserve the original precision and evaluation order, including the
+        // explicit seed and every rounding step of ordered vector reductions.
+        Bin(d, ref op, w @ (32 | 64), a, b)
+            if matches!(op.as_str(), "fadd" | "fsub" | "fmul" | "fdiv" | "frem") =>
+        {
+            let symbol = match op.as_str() {
+                "fadd" => "+",
+                "fsub" => "-",
+                "fmul" => "*",
+                "fdiv" => "/",
+                _ => "%",
+            };
+            let lhs = expr(a);
+            let rhs = expr(b);
+            if w == 32 {
+                writeln!(
+                    s,
+                    "r[{d}] = u64::from((f32::from_bits({lhs} as u32) {symbol} f32::from_bits({rhs} as u32)).to_bits());"
+                )
+            } else {
+                writeln!(
+                    s,
+                    "r[{d}] = (f64::from_bits({lhs}) {symbol} f64::from_bits({rhs})).to_bits();"
+                )
+            }
+        }
         Bin(d, ref op, w, a, b) if matches!(op.as_str(), "add" | "sub" | "mul") => {
             writeln!(
                 s,

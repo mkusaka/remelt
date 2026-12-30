@@ -462,6 +462,42 @@ impl Decoder<'_, '_> {
             .ok_or_else(|| "empty vector".into())
     }
 
+    // Invalid floating conversions poison just their own lane. Keep the
+    // check on the original input and feed only a legal value to the
+    // trapping scalar cast, including when the source itself is poison.
+    fn float_to_integer_lane(&mut self, op: &str, w: u32, value: Val, out: u32) -> Parsed<Val> {
+        let signed = op == "fptosi";
+        let limit = (1u128 << (out - u32::from(signed))) as f64;
+        let bits = |n: f64| {
+            Val::Imm(if w == 32 {
+                u64::from((n as f32).to_bits())
+            } else {
+                n.to_bits()
+            })
+        };
+        let low = bits(if signed { -limit } else { 0.0 });
+        let truncated = self.temp_reg()?;
+        let above = self.temp_reg()?;
+        let below = self.temp_reg()?;
+        let valid = self.temp_reg()?;
+        let masked = self.temp_reg()?;
+        let safe = self.temp_reg()?;
+        let payload = self.temp_reg()?;
+        let result = self.temp_reg()?;
+        use Val::{Imm, Poison, Reg};
+        self.lowered_prefix.extend([
+            Inst::Unary(truncated, "trunc".into(), w, value),
+            Inst::Cmp(above, "foge".into(), w, Reg(truncated), low),
+            Inst::Cmp(below, "folt".into(), w, Reg(truncated), bits(limit)),
+            Inst::Bin(valid, "and".into(), 1, Reg(above), Reg(below)),
+            Inst::Select(masked, Reg(valid), value, Imm(0)),
+            Inst::Freeze(safe, Reg(masked)),
+            Inst::Cast(payload, op.into(), w, Reg(safe), out),
+            Inst::Select(result, Reg(valid), Reg(payload), Poison),
+        ]);
+        Ok(Reg(result))
+    }
+
     pub(super) fn vector_compare(
         &mut self,
         pred: &str,
@@ -565,7 +601,8 @@ impl Decoder<'_, '_> {
                     }
                 }
             }
-            "sext" | "zext" | "trunc" | "uitofp" | "sitofp" | "fpext" | "fptrunc" => {
+            "sext" | "zext" | "trunc" | "uitofp" | "sitofp" | "fpext" | "fptrunc" | "fptosi"
+            | "fptoui" => {
                 let source = self.vector_operand(&mut c, shape)?;
                 c.expect("to")?;
                 let target = c.shape()?;
@@ -573,6 +610,7 @@ impl Decoder<'_, '_> {
                     ("sext" | "zext", Ty::Int(a), Ty::Int(b)) => a < b,
                     ("trunc", Ty::Int(a), Ty::Int(b)) => a > b,
                     ("uitofp" | "sitofp", Ty::Int(_), Ty::Float(_))
+                    | ("fptosi" | "fptoui", Ty::Float(_), Ty::Int(_))
                     | ("fpext", Ty::Float(32), Ty::Float(64))
                     | ("fptrunc", Ty::Float(64), Ty::Float(32)) => true,
                     _ => false,
@@ -581,6 +619,15 @@ impl Decoder<'_, '_> {
                     return Err("invalid vector cast shape".into());
                 }
                 for lane in source {
+                    if matches!(op, "fptosi" | "fptoui") {
+                        lanes.push(Some(self.float_to_integer_lane(
+                            op,
+                            w,
+                            concrete(lane)?,
+                            target.w,
+                        )?));
+                        continue;
+                    }
                     let tmp = self.temp_reg()?;
                     self.lowered_prefix.push(Inst::Cast(
                         tmp,
@@ -745,7 +792,13 @@ impl Decoder<'_, '_> {
                         .ok_or("expected LLVM intrinsic")?;
                     if !matches!(
                         kind,
-                        "fshl"
+                        "abs"
+                            | "ctlz"
+                            | "cttz"
+                            | "ctpop"
+                            | "bswap"
+                            | "bitreverse"
+                            | "fshl"
                             | "fshr"
                             | "sadd.sat"
                             | "ssub.sat"
@@ -766,37 +819,90 @@ impl Decoder<'_, '_> {
                     }
                 }
                 let left = self.vector_operand(&mut c, shape)?;
-                c.expect(",")?;
-                if op == "call" && c.shape()? != shape {
-                    return Err("vector argument type mismatch".into());
-                }
-                let right = self.vector_operand(&mut c, shape)?;
-                let counts = if matches!(kind, "fshl" | "fshr") {
-                    c.expect(",")?;
-                    if c.shape()? != shape {
-                        return Err("vector count type mismatch".into());
+                if matches!(
+                    kind,
+                    "abs" | "ctlz" | "cttz" | "ctpop" | "bswap" | "bitreverse"
+                ) {
+                    if kind == "bswap" && !matches!(w, 16 | 32 | 64) {
+                        return Err("invalid vector byte swap width".into());
                     }
-                    Some(self.vector_operand(&mut c, shape)?)
-                } else {
-                    None
-                };
-                if op == "call" {
-                    c.expect(")")?;
-                }
-                for (i, (x, y)) in left.into_iter().zip(right).enumerate() {
-                    let tmp = self.temp_reg()?;
-                    let (x, y) = (concrete(x)?, concrete(y)?);
-                    let inst = match &counts {
-                        Some(shifts) => {
-                            self.funnel(tmp, w, kind == "fshl", [x, y, concrete(shifts[i])?])?
+                    let exceptional = if matches!(kind, "abs" | "ctlz" | "cttz") {
+                        c.expect(",")?;
+                        c.expect("i1")?;
+                        c.attributes()?;
+                        match self.value(&mut c, Ty::Int(1))? {
+                            Val::Imm(0) => None,
+                            Val::Imm(1) => Some(if kind == "abs" { 1u64 << (w - 1) } else { 0 }),
+                            _ => return Err("expected constant poison flag".into()),
                         }
-                        None if matches!(kind, "sadd.sat" | "ssub.sat") => {
-                            self.signed_sat(tmp, w, kind == "sadd.sat", x, y)?
-                        }
-                        None => Inst::Bin(tmp, kind.into(), w, x, y),
+                    } else {
+                        None
                     };
-                    self.lowered_prefix.push(inst);
-                    lanes.push(Some(Val::Reg(tmp)));
+                    c.expect(")")?;
+                    if c.0.trim_start().starts_with('#') {
+                        c.next()?;
+                    }
+                    for lane in left {
+                        let x = concrete(lane)?;
+                        let r = self.temp_reg()?;
+                        self.lowered_prefix.push(Inst::Unary(r, kind.into(), w, x));
+                        let mut result = Val::Reg(r);
+                        if let Some(limit) = exceptional {
+                            let cmp = self.temp_reg()?;
+                            let masked = self.temp_reg()?;
+                            self.lowered_prefix.push(Inst::Cmp(
+                                cmp,
+                                "eq".into(),
+                                w,
+                                x,
+                                Val::Imm(limit),
+                            ));
+                            self.lowered_prefix.push(Inst::Select(
+                                masked,
+                                Val::Reg(cmp),
+                                Val::Poison,
+                                result,
+                            ));
+                            result = Val::Reg(masked);
+                        }
+                        lanes.push(Some(result));
+                    }
+                } else {
+                    c.expect(",")?;
+                    if op == "call" && c.shape()? != shape {
+                        return Err("vector argument type mismatch".into());
+                    }
+                    let right = self.vector_operand(&mut c, shape)?;
+                    let counts = if matches!(kind, "fshl" | "fshr") {
+                        c.expect(",")?;
+                        if c.shape()? != shape {
+                            return Err("vector count type mismatch".into());
+                        }
+                        Some(self.vector_operand(&mut c, shape)?)
+                    } else {
+                        None
+                    };
+                    if op == "call" {
+                        c.expect(")")?;
+                        if c.0.trim_start().starts_with('#') {
+                            c.next()?;
+                        }
+                    }
+                    for (i, (x, y)) in left.into_iter().zip(right).enumerate() {
+                        let tmp = self.temp_reg()?;
+                        let (x, y) = (concrete(x)?, concrete(y)?);
+                        let inst = match &counts {
+                            Some(shifts) => {
+                                self.funnel(tmp, w, kind == "fshl", [x, y, concrete(shifts[i])?])?
+                            }
+                            None if matches!(kind, "sadd.sat" | "ssub.sat") => {
+                                self.signed_sat(tmp, w, kind == "sadd.sat", x, y)?
+                            }
+                            None => Inst::Bin(tmp, kind.into(), w, x, y),
+                        };
+                        self.lowered_prefix.push(inst);
+                        lanes.push(Some(Val::Reg(tmp)));
+                    }
                 }
             }
             _ => return Err("unsupported vector operation".into()),

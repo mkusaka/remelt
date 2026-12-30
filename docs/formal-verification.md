@@ -137,7 +137,9 @@ Some have narrower runtime or model checks below.
 - [Conversion checks](../proofs/conversions.py) compare truncation followed
   by the half-open range check with the smallest representable bit-pattern
   cutoffs for both signs, both precisions and 64 integer widths. All 256
-  acceptance domains include infinities, NaNs and signed zero. This checks
+  acceptance domains include infinities, NaNs and signed zero. For the
+  vector guard, another 128 checks truncate binary32 directly instead
+  of widening it first. The binary64 formula is shared. This checks
   the guard. The Verus residue lemma shows that a representable integral
   value decodes correctly after reduction modulo the destination width,
   assuming the language conversion implements that reduction.

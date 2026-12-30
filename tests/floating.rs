@@ -220,6 +220,7 @@ void transform(Four *);
 void fused(Four *);
 void conversions(Four *);
 void ratios(Two *);
+void to_integers(Four *);
 int main(void) {
     for(int k=-256;k<256;k++) {
         Four f[2]={{k/8.f, -k, -0.f, k*3.f},{-3.5f, k/16.f, k, 1.f}};
@@ -236,6 +237,10 @@ int main(void) {
         fwrite(d,1,32,stdout);
         ratios(d);
         fwrite(d,1,32,stdout);
+        Four cast[2]={{k/7.f, -k, -0.f, k*3.25f},{-0.75f, k+256.f, k*k, 1.f}};
+        fwrite(cast,1,32,stdout);
+        to_integers(cast);
+        fwrite(cast,1,32,stdout);
     }
 }
 "#,
@@ -259,7 +264,7 @@ int main(void) {
         let oracle = run(cc.args(["driver.c", "lanes.ll", "-lm", "-o", "reference"]));
         assert!(oracle.is_empty());
         let records = run(&mut Command::new(dir.join("reference")));
-        assert_eq!(records.len(), 2048 * 64);
+        assert_eq!(records.len(), 2560 * 64);
         fs::write(dir.join("records"), &records).unwrap();
         let mut m = parser::parse(&fs::read_to_string(dir.join("lanes.ll")).unwrap()).unwrap();
         for optimized in [false, true] {
@@ -269,7 +274,7 @@ int main(void) {
                 opt::narrow_unsigned(&mut m);
             }
             for (i, row) in records.as_chunks::<64>().0.iter().enumerate() {
-                let name = ["transform", "fused", "conversions", "ratios"][i % 4];
+                let name = ["transform", "fused", "conversions", "ratios", "to_integers"][i % 5];
                 let mut bytes = row[..32].to_vec();
                 interpreter::run_with_buffer(&m, name, &mut bytes, &[], 1000).unwrap();
                 assert_eq!(bytes, &row[32..], "{level} {name} record {i}");
@@ -279,7 +284,7 @@ int main(void) {
                 r#"
 fn main() {
     for (i,row) in include_bytes!("records").chunks_exact(64).enumerate() {
-        let name=["transform","fused","conversions","ratios"][i%4];
+        let name=["transform","fused","conversions","ratios","to_integers"][i%5];
         let mut data=row[..32].to_vec();
         run_with_buffer(name,&mut data,&[],1000).unwrap();
         assert_eq!(data,&row[32..],"record {i}");

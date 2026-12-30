@@ -15,7 +15,8 @@ impl Scratch {
         let output = cmd.current_dir(&self.0).output().unwrap();
         assert!(
             output.status.success(),
-            "{cmd:?}: {}",
+            "{cmd:?} exited with {}: {}",
+            output.status,
             String::from_utf8_lossy(&output.stderr)
         );
     }
@@ -30,6 +31,16 @@ fn kernel(op: &str, width: usize, name: &str) -> String {
         (
             format!("declare {v} @llvm.{op}.v4i{width}({v}, {v}, {v})"),
             format!("call {v} @llvm.{op}.v4i{width}({v} %x, {v} %b, {v} %k)"),
+        )
+    } else if matches!(op, "abs" | "ctlz" | "cttz") {
+        (
+            format!("declare {v} @llvm.{op}.v4i{width}({v}, i1 immarg)"),
+            format!("call {v} @llvm.{op}.v4i{width}({v} %x, i1 false)"),
+        )
+    } else if matches!(op, "ctpop" | "bswap" | "bitreverse") {
+        (
+            format!("declare {v} @llvm.{op}.v4i{width}({v})"),
+            format!("call {v} @llvm.{op}.v4i{width}({v} %x)"),
         )
     } else if matches!(op, "sadd.sat" | "ssub.sat") {
         (
@@ -105,6 +116,12 @@ fn sample(width: usize, op: &str, seed: u64) -> (Record, Record) {
                 let value = if op == "sadd.sat" { a + b } else { a - b };
                 value.clamp(-limit, limit - 1) as u64
             }
+            "abs" => signed.unsigned_abs(),
+            "bitreverse" => (0..width).fold(0, |a, i| (a << 1) | ((x >> i) & 1)),
+            "ctpop" => (0..width).map(|i| (x >> i) & 1).sum(),
+            "ctlz" => (0..width).rev().take_while(|i| ((x >> i) & 1) == 0).count() as u64,
+            "cttz" => (0..width).take_while(|i| ((x >> i) & 1) == 0).count() as u64,
+            "bswap" => (0..bytes).fold(0, |a, i| (a << 8) | ((x >> (i * 8)) & 255)),
             "shl" => x << y,
             "lshr" => x >> y,
             "ashr" => (signed >> y) as u64,
@@ -121,6 +138,13 @@ fn sample(width: usize, op: &str, seed: u64) -> (Record, Record) {
 
 #[test]
 fn vector_arithmetic_matches_native_and_independent_lane_results() {
+    // Keep rustc's peak memory independent of the number of lane widths.
+    for width in [8, 16, 32, 64] {
+        compare_width(width);
+    }
+}
+
+fn compare_width(width: usize) {
     let scratch = Scratch(env::temp_dir().join(format!("remelt-funnel-{}", std::process::id())));
     fs::create_dir(&scratch.0).unwrap();
     let mut ir = String::new();
@@ -128,20 +152,36 @@ fn vector_arithmetic_matches_native_and_independent_lane_results() {
     let mut names = Vec::new();
     let mut input = Vec::new();
     let mut expected = Vec::new();
-    for width in [8, 16, 32, 64] {
-        for op in [
-            "fshl", "fshr", "sadd.sat", "ssub.sat", "shl", "ashr", "lshr", "udiv", "sdiv", "urem",
-            "srem",
-        ] {
-            let name = format!("{}{width}", op.replace('.', "_"));
-            ir.push_str(&kernel(op, width, &name));
-            writeln!(driver, "extern void {name}(unsigned char *);").unwrap();
-            names.push(name);
-            for seed in 0..256 {
-                let (src, dst) = sample(width, op, seed);
-                input.push(src);
-                expected.push(dst);
-            }
+    for op in [
+        "fshl",
+        "fshr",
+        "sadd.sat",
+        "ssub.sat",
+        "shl",
+        "ashr",
+        "lshr",
+        "udiv",
+        "sdiv",
+        "urem",
+        "srem",
+        "abs",
+        "ctpop",
+        "bswap",
+        "bitreverse",
+        "ctlz",
+        "cttz",
+    ] {
+        if op == "bswap" && width == 8 {
+            continue;
+        }
+        let name = format!("{}{width}", op.replace('.', "_"));
+        ir.push_str(&kernel(op, width, &name));
+        writeln!(driver, "extern void {name}(unsigned char *);").unwrap();
+        names.push(name);
+        for seed in 0..256 {
+            let (src, dst) = sample(width, op, seed);
+            input.push(src);
+            expected.push(dst);
         }
     }
     fs::write(scratch.0.join("input.bin"), input.as_flattened()).unwrap();

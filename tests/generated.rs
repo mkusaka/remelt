@@ -1015,3 +1015,44 @@ throw:
     code.push('}');
     build_and_run(&code, "unwind-groups");
 }
+
+#[test]
+fn ordered_float_reductions_avoid_generic_dispatch() {
+    let module = remelt::parser::parse(
+        r#"
+define float @sum(float %seed) {
+  %v = call float @llvm.vector.reduce.fadd.v3f32(float %seed, <3 x float> <float 1.0, float -16777216.0, float 1.0>)
+  ret float %v
+}
+define double @product(double %seed) {
+  %v = call double @llvm.vector.reduce.fmul.v2f64(double %seed, <2 x double> <double -3.0, double 0.5>)
+  ret double %v
+}
+define double @remainder(double %x, double %y) {
+  %a = fsub double %x, %y
+  %b = fdiv double %a, %y
+  %c = frem double %b, %y
+  ret double %c
+}
+"#,
+    )
+    .unwrap();
+    let mut code = generate(&module).unwrap();
+    assert!(!code.contains("fn bin("));
+    assert!(!code.contains("float_op("));
+    code.push_str(
+        r#"
+fn main() {
+    let seed = u64::from(16777216f32.to_bits());
+    assert_eq!(entry_0(&[seed],4),Ok(u64::from(1f32.to_bits())));
+    assert_eq!(entry_0(&[seed],3),Err("out of fuel"));
+    for x in [0.0f64,-0.0,1.25,f64::INFINITY,f64::from_bits(1)] {
+        assert_eq!(entry_1(&[x.to_bits()],3),Ok((x * -3.0 * 0.5).to_bits()));
+    }
+    assert_eq!(entry_2(&[9f64.to_bits(),2f64.to_bits()],4),Ok(1.5f64.to_bits()));
+    assert!(f64::from_bits(entry_2(&[1f64.to_bits(),0],4).unwrap()).is_nan());
+}
+"#,
+    );
+    build_and_run(&code, "ordered-floats");
+}

@@ -10,7 +10,7 @@ fn accepted(op: &str) -> (&'static str, u64) {
             23,
         ),
         "cleanupret" | "cleanuppad" => (
-            "invoke void @raise() to label %ok unwind label %clean\nok:\nret void\nclean:\n%e = cleanuppad within none []\nstore i8 5, ptr @seen\ncleanupret from %e unwind to caller",
+            "invoke void @remelt_throw_int() to label %ok unwind label %clean\nok:\nret void\nclean:\n%e = cleanuppad within none []\nstore i8 5, ptr @seen\ncleanupret from %e unwind to caller",
             42,
         ),
         "catchret" | "catchswitch" | "catchpad" => (
@@ -485,7 +485,7 @@ fn malformed_funclet_graphs_are_rejected() {
         ("caught:", "caught:\n%before = add i32 1, 2"),
         (
             "catchret from %pad",
-            "call void @raise()\ncatchret from %pad",
+            "call void @remelt_throw_int()\ncatchret from %pad",
         ),
         (
             "catchret from %pad to label %done",
@@ -503,7 +503,7 @@ fn malformed_funclet_graphs_are_rejected() {
         ("i32 0, ptr %dest", "i32 8, ptr %dest"),
         ("i32 0, ptr %dest", "i32 16, ptr %dest"),
         ("%dest = alloca i32", "%dest = alloca ptr"),
-        ("i32 0, ptr %dest", "i32 8, ptr null"),
+        ("i32 0, ptr %dest", "i32 16, ptr null"),
         ("i32 4, i32 0 }", "i32 8, i32 0 }"),
         ("%dest", "%remelt.eh.fake"),
     ] {
@@ -513,14 +513,28 @@ fn malformed_funclet_graphs_are_rejected() {
     }
 }
 
+#[test]
+fn unnamed_integer_catches_discard_values_and_references() {
+    for flags in [0, 8] {
+        let ir = funclet_ir()
+            .replace("i32 0, ptr %dest", &format!("i32 {flags}, ptr null"))
+            .replace("%value = load i32, ptr %dest", "%value = add i32 0, 73");
+        let module = parser::parse(&ir).unwrap();
+        assert_eq!(interpreter::run(&module, "dispatch", &[], 500), Ok(78));
+    }
+}
+
 fn rethrow_ir() -> String {
-    let mut ir = funclet_ir().replace("invoke void @raise()", "invoke void @replace_error()");
+    let mut ir = funclet_ir().replace(
+        "invoke void @remelt_throw_int()",
+        "invoke void @replace_error()",
+    );
     ir.push_str(
         r#"
 define void @again() personality ptr @__CxxFrameHandler3 {
 entry:
   %slot = alloca ptr, align 8
-  invoke void @raise() to label %ok unwind label %switch
+  invoke void @remelt_throw_int() to label %ok unwind label %switch
 ok:
   ret void
 switch:
@@ -619,7 +633,8 @@ fn native_windows_funclets() {
             .unwrap();
         assert!(
             out.status.success(),
-            "{name}: {}",
+            "{name}: {}\n{}",
+            String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
         out.stdout

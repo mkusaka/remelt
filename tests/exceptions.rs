@@ -198,7 +198,7 @@ extern "C" int by_ref(int x) {
 }
 extern "C" int unnamed(int x) {
     try { return checked(x); }
-    catch (int) { return 73; }
+    catch (const int&) { return 73; }
 }
 extern "C" int once(int a) {
     try { return checked(a) + checked(a + 3); }
@@ -263,6 +263,7 @@ int main() {
         let ir = fs::read_to_string(dir.0.join("throw.ll")).unwrap();
         if msvc {
             assert!(ir.contains("@_CxxThrowException(ptr null, ptr null)"));
+            assert!(ir.contains(r#"ptr @"??_R0H@8", i32 8, ptr null]"#));
             if matches!(level, "-O0" | "/Od") {
                 let bundle = " [ \"funclet\"(token ";
                 assert!(ir.contains(bundle));

@@ -5,7 +5,7 @@ target triple = "x86_64-pc-windows-msvc"
 declare i32 @__CxxFrameHandler3(...)
 declare void @_CxxThrowException(ptr, ptr)
 
-define void @raise() {
+define void @remelt_throw_int() {
 entry:
 %object = alloca i32
 store i32 37, ptr %object

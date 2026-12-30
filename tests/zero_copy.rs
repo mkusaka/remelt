@@ -132,10 +132,40 @@ fn optimized_consumer(name: &str, code: &str, consumer: &str) -> String {
         .split_once("\n}")
         .unwrap()
         .0;
+    // LLVM can reform an ordered intrinsic from the four scalar additions.
+    let checked = body.replace(" call float @llvm.vector.reduce.fadd.v4f32(", " reduction(");
     for needle in [
         " call ", " invoke ", " store ", " alloca ", " br ", " switch ",
     ] {
-        assert!(!body.contains(needle), "{body}");
+        assert!(!checked.contains(needle), "{body}");
     }
     body.to_owned()
+}
+
+#[test]
+fn ordered_sum_keeps_four_additions_without_dispatch() {
+    let module = parse(
+        r#"
+define float @sum(float %seed) {
+  %v = call float @llvm.vector.reduce.fadd.v4f32(float %seed, <4 x float> <float 1.0, float -16777216.0, float 1.0, float 2.0>)
+  ret float %v
+}
+"#,
+    )
+    .unwrap();
+    let body = optimized_consumer(
+        "ordered_sum",
+        &generate(&module).unwrap(),
+        r#"
+#![forbid(unsafe_code)]
+#[inline(never)]
+pub fn ordered_sum(x:f32)->f32 {
+    f32::from_bits(borrowed::entry_0(&[x.to_bits().into()],5).unwrap_or_default() as u32)
+}
+"#,
+    );
+    let additions = body.matches(" fadd float ").count();
+    let reductions = body.matches("@llvm.vector.reduce.fadd.v4f32(").count();
+    assert_eq!(additions + 4 * reductions, 4, "{body}");
+    assert!(!body.contains(" load "), "{body}");
 }

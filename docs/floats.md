@@ -37,7 +37,7 @@ little-endian.
 The model assumes ordinary host floating-point execution with default rounding
 and no flushing of subnormals. It does not model a dynamic floating-point
 environment, exception flags, constrained intrinsics, fast-math assumptions,
-vector lanes or extended precision. NaN arithmetic and precision-changing casts
+scalable vectors or extended precision. NaN arithmetic and precision-changing casts
 can change NaN sign or payload. Portable tests should compare NaN classes for
 arithmetic and reserve bitwise payload checks for `bitcast` and `fneg`.
 
@@ -46,3 +46,30 @@ predicates with both NaN positions, signed zeros, extreme integer bounds and
 a 64-bit integer that would round differently through binary64. They exercise
 the runtime directly. End-to-end translation also depends on the frontend's
 supported syntax and target layout.
+
+## Ordered arithmetic in emitted Rust
+
+The emitter lowers binary32 and binary64 add, subtract, multiply, divide
+and remainder to Rust operators on the corresponding float type. Each
+operation decodes its own inputs and writes the result bits back to its
+original register. Ordered vector sums and products keep their initial
+value, lane order and instruction charges. The interpreter retains the
+generic checked evaluator.
+
+On Linux x86-64 with Ohm 1.100.0-18, a two-function module used an f32
+sum of a runtime seed followed by 1, -16777216, 1 and 2, and an f64 product
+of a runtime seed followed by -3, 0.5, 1.25 and -4. Both used the ordered
+four-lane reduction intrinsics. After emission with `--opt`, the generated
+source shrank from 15,787 to 7,952 bytes. A separate Rust crate called
+the fixed entries with five units of fuel and converted the bits back to
+floats. With `rustc -O` on both crates, the two caller bodies together
+went from 94 assembly instructions including eight generic calls to 11
+instructions with no calls. Clang 19.1.7 at `-O2 -ffp-contract=off` emitted
+the same 11 instructions for the two scalar C expressions. Counts include
+returns and exclude directives. These results concern generated code shape
+for constant lanes and a variable seed. They do not measure throughput
+or imply SIMD execution.
+
+The cross-crate regression in `tests/zero_copy.rs` checks that the ordered
+sum retains four float additions without dispatch. `tests/generated.rs`
+exercises the runtime results and fuel boundaries.
