@@ -1442,7 +1442,7 @@
     "proofs/heap_resize.py": "9e445cc8c176f422c5bfa9822b53669fc719f54525da406235ae8d28847e9e92",
     "proofs/decimal_prefix.py": "58335ce56430ff891591af0ce27f09b47581674418a55f9dd7d25952e01bd688",
     "src/loop_load.rs": "ae6684d8cc3377de41cc3425143d0bdc3dcf129c12fa03dfcfcbf43757cbe225",
-    "src/template_tests.rs": "0f7019635216177f53993f6cfec50b9358f1552bce933c78e8cc8ccadcfef453",
+    "src/template_tests.rs": "dfbaef7de7674241723eb734ff686d33050ee0677467a1fe7c0f3e5fc51b4bb7",
     "proofs/address_index.py": "23ad18e79e5d399e3b27fc0a4162c6a8e6b8560f94ec62a09cee3c3b68b5f280",
     "proofs/promotion.py": "5fe2e1af43268e152f5cdfaf7ad8a1635a53d6f1b6047e437d985bc1849a6db6",
     "proofs/private_slots.py": "b532b9ea8e8cb088d21ce5ce2e373d36465412675da12f9e12424753f010cf36",

@@ -588,3 +588,37 @@ fn floating_arithmetic_keeps_poison_local_to_either_operand() {
         }
     }
 }
+
+#[test]
+fn pointer_select_preserves_live_allocations_and_allows_overwriting_poison() {
+    let ir = r#"
+define i8 @probe(i1 %choose, i32 %lane) {
+  %p = alloca i8
+  %q = alloca i8
+  store i8 37, ptr %p
+  store i8 91, ptr %q
+  %a = insertelement <3 x ptr> poison, ptr %p, i32 0
+  %b = insertelement <3 x ptr> poison, ptr %q, i32 1
+  %pair = select <3 x i1> <i1 true, i1 false, i1 poison>, <3 x ptr> %a, <3 x ptr> %b
+  %filled = insertelement <3 x ptr> %pair, ptr %q, i32 2
+  %v = select i1 %choose, <3 x ptr> %filled, <3 x ptr> %pair
+  %addr = extractelement <3 x ptr> %v, i32 %lane
+  %out = load i8, ptr %addr
+  ret i8 %out
+}"#;
+    assert!(parser::parse(&ir.replace("<3 x ptr> %b", "<3 x i64> %b")).is_err());
+    let mut m = parser::parse(ir).unwrap();
+    for _ in 0..2 {
+        let run = |choice, lane| interpreter::run(&m, "probe", &[choice, lane], 100);
+        for choice in [0, 1] {
+            assert_eq!(run(choice, 0), Ok(37));
+            assert_eq!(run(choice, 1), Ok(91));
+            assert!(run(choice, 3).is_err());
+        }
+        assert_eq!(run(1, 2), Ok(91));
+        assert_eq!(run(0, 2), Err("poison consumed".into()));
+        codegen::generate(&m).unwrap();
+        opt::promote(&mut m);
+        opt::fold(&mut m);
+    }
+}

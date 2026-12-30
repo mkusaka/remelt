@@ -130,6 +130,15 @@ fn staged_cells_match_tracked_accesses() {
                 tracked.store(ptr, width, value)
             );
             assert_eq!(packed.load(ptr, width), tracked.load(ptr, width));
+            // Reloading at the same width hides stale bits in the last byte.
+            let n = width.div_ceil(8) as usize;
+            if offset as usize + n <= input.len() {
+                let expected = (value & (u64::MAX >> (64 - width))).to_le_bytes();
+                assert_eq!(packed.dense_buffer(ptr, n), Ok(Some(&expected[..n])));
+                for (i, &byte) in expected[..n].iter().enumerate() {
+                    assert_eq!(tracked.load(ptr + i as u64, 8), Ok(u64::from(byte)));
+                }
+            }
         }
     }
     let ro = u64::from(GLOBAL_BASE) << 32;

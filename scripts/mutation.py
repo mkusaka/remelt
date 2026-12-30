@@ -11,6 +11,8 @@ source = (root / "src/runtime.rs").read_text()
 review(source, (root / ".cargo/mutants.toml").read_text())
 replay(source)
 mutations = [
+    ('b.iter_mut().zip((value & mask(width)).to_le_bytes())', 'b.iter_mut().zip(value.to_le_bytes())'),
+    ('&(value & mask(width)).to_le_bytes()[..n]', '&value.to_le_bytes()[..n]'),
     ("&& matches!(to.bytes, Cells::Dense(_))", "&& true"),
     ('n == cells.len()', 'n <= cells.len()'),
     ('(9..=256).contains(&n)', '(9..256).contains(&n)'),
