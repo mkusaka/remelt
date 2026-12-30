@@ -2477,6 +2477,8 @@ impl Decoder<'_, '_> {
                             | "fshr"
                             | "sadd.sat"
                             | "ssub.sat"
+                            | "sshl.sat"
+                            | "ushl.sat"
                             | "expect"
                             | "expect.with.probability"
                     ) {

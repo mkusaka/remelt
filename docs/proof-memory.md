@@ -158,6 +158,29 @@ about caller-location and foreign-function constructs in the unit. The
 verified paths did not reach them. This is a bounded proof with fixed
 length, complementary to the arbitrary-length indexed Verus model.
 
+## Heap resize admission
+
+[The resize check](../proofs/heap_resize.py) compares the runtime guards
+with disjoint error conditions over mathematical integers. It shares the
+[allocation checks](../proofs/buffer_import.py) and inspects the heap
+lookup, release, allocation and resize bodies. Z3 ranges over all u64
+request sizes, pointer words and fuel budgets, with either a 32-bit or
+64-bit host size limit.
+
+A null pointer requests a new object even when the requested size is
+zero. A non-null base and zero size instead release the object without
+charging fuel or issuing an ID. Replacing a live object can succeed at
+the object count limit. The old size is credited before the byte budget
+check. On success the model checks byte and object totals, fuel cost and
+the separation of the fresh pointer from the old one. Failure leaves
+these totals and the budget unchanged. Nine negative controls exercise
+the branch order, pointer and size limits, accounting and fuel checks.
+
+The model assumes consistent storage and map entries, valid prior
+resource totals and successful host container operations. It projects
+the heap map onto the requested ID. The separate Verus memory model
+covers moved slots, retired IDs and prefix preservation.
+
 ## One-pass input import
 
 [The import check](../proofs/buffer_import.py) compares the source of
@@ -287,11 +310,27 @@ and 64-bit size, offset and return word it checks the following properties.
   reconstructs the original word from the checked offset and allocation
   base. Results outside the region are rejected before the runtime commits.
 
-The proof checks conversion of individual arguments and results. The
-[region tests](../tests/region.rs) separately cover ordering, inline and
-spill storage, memory effects, error precedence and rollback. Pointer
-arguments share one allocation, so C object boundaries and individual
-subrange lifetimes remain obligations of the caller.
+[The region check](../proofs/region.py) inspects the conversion and staging
+code and the ordering of calls in the generated paths. Z3 compares pointer
+conversion with subtraction from a nonzero, aligned allocation base.
+Distinct admitted offsets cannot alias. A valid one-past offset round
+trips, while the null result maps to a separate sentinel.
+
+For lists with at most 65,536 arguments, a prefix invariant checks that
+the inline slice or spill vector receives each resolved word in order.
+The first invalid argument stops the loop without invoking the guest.
+The induction treats resolved values as arbitrary and assumes the index
+of the first invalid argument, or the length when all arguments resolve.
+The earlier conversion checks determine whether an offset is valid.
+
+The error-order check models the input charge, memory limit, argument
+count, resolution, guest trap, pointer return validation and output
+charge in order. It assumes a fresh machine and models guest execution
+as a trap or a successful call with an affordable cost. It stops before
+the output initialization scan. Eight mutated paths must yield
+counterexamples. [Region tests](../tests/region.rs) exercise actual
+memory effects and rollback. All pointers share a guest allocation, so
+C object boundaries and subrange lifetimes remain caller obligations.
 
 ## Leaf frames with fixed local storage
 

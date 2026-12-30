@@ -10,7 +10,14 @@ enum Lifetime {
     Shared,
 }
 
-pub(super) fn analyze(f: &Function) -> Vec<bool> {
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Binding {
+    Frame,
+    Temporary,
+    Loop,
+}
+
+pub(super) fn analyze(f: &Function) -> Vec<Binding> {
     use Inst::*;
     use Lifetime::*;
 
@@ -60,7 +67,13 @@ pub(super) fn analyze(f: &Function) -> Vec<bool> {
             }
         }
     }
-    slots.into_iter().map(|s| matches!(s, Defined(_))).collect()
+    slots
+        .into_iter()
+        .map(|slot| match slot {
+            Defined(_) => Binding::Temporary,
+            _ => Binding::Frame,
+        })
+        .collect()
 }
 
 // Visit reads before the destination. This also keeps hand-built modules
@@ -153,19 +166,112 @@ pub(super) fn in_frame(inst: &Inst, regs: usize) -> bool {
     valid && dest.is_none_or(|d| d < regs)
 }
 
-pub(super) fn source(v: Val, locals: &[bool]) -> String {
-    if let Val::Reg(i) = v
-        && locals.get(i) == Some(&true)
-    {
-        return format!("_t{i}");
+pub(super) fn source(v: Val, locals: &[Binding]) -> String {
+    if let Val::Reg(i) = v {
+        match locals.get(i) {
+            Some(Binding::Temporary) => return format!("_t{i}"),
+            Some(Binding::Loop) => return format!("_l{i}"),
+            _ => {}
+        }
     }
     super::expr(v)
 }
 
-pub(super) fn destination(d: usize, locals: &[bool]) -> String {
-    if locals.get(d) == Some(&true) {
-        format!("let _t{d}")
-    } else {
-        format!("r[{d}]")
+pub(super) fn destination(d: usize, locals: &[Binding]) -> String {
+    match locals.get(d) {
+        Some(Binding::Temporary) => format!("let _t{d}"),
+        Some(Binding::Loop) => format!("_l{d}"),
+        _ => format!("r[{d}]"),
     }
+}
+
+// A local two-block loop can enter through either member and leave
+// through either branch. Snapshot all frame-backed destinations before
+// dispatch so even a skipped definition retains its incoming value.
+// No continuation, variable-index PHI commit or storage transition
+// can escape this scope. Guest loads and stores stay in source order.
+pub(super) fn loop_slots(
+    head: &[Inst],
+    tail: &[Inst],
+    block: usize,
+    locals: &mut [Binding],
+) -> Vec<usize> {
+    use Inst::*;
+    if head.len() + tail.len() > 64 {
+        return Vec::new();
+    }
+    let phis = head
+        .iter()
+        .take_while(|inst| matches!(inst, Phi(..)))
+        .count();
+    if phis == 0 || !super::tuple_shape(&head[..phis]) {
+        return Vec::new();
+    }
+    let mut slots = Vec::new();
+    for (id, insts, start) in [(block, head, phis), (block + 1, tail, 0)] {
+        if !matches!(insts.last(), Some(Cond(_, a, b)) if *a != id && *b != id) {
+            return Vec::new();
+        }
+        for (index, inst) in insts.iter().enumerate() {
+            if index >= start
+                && index + 1 != insts.len()
+                && !matches!(
+                    inst,
+                    Bin(..)
+                        | Cmp(..)
+                        | Cast(..)
+                        | Gep(..)
+                        | Load(..)
+                        | Store(..)
+                        | Select(..)
+                        | Unary(..)
+                        | Nop
+                )
+            {
+                return Vec::new();
+            }
+            if !in_frame(inst, locals.len()) {
+                return Vec::new();
+            }
+            let dest = operands(inst, |_| {});
+            if let Some(d) = dest
+                && locals[d] == Binding::Frame
+                && !slots.contains(&d)
+            {
+                slots.push(d);
+                if slots.len() > 16 {
+                    return Vec::new();
+                }
+            }
+        }
+    }
+    for &d in &slots {
+        locals[d] = Binding::Loop;
+    }
+    slots
+}
+
+// Called after loop_slots has moved every definition in the pair out
+// of Frame. A remaining frame register is invariant across both blocks.
+// Only a unique block-local GEP can carry its validated allocation ID.
+pub(super) fn loop_loads(tail: &[Inst], locals: &[Binding]) -> Vec<(usize, usize)> {
+    use Inst::*;
+    let mut sites = Vec::new();
+    for (pos, inst) in tail.iter().enumerate() {
+        let Load(_, 8 | 16 | 32 | 64, Val::Reg(pointer)) = *inst else {
+            continue;
+        };
+        if locals[pointer] != Binding::Temporary {
+            continue;
+        }
+        if let Some(base) = tail[..pos].iter().find_map(|op| match *op {
+            Gep(d, Val::Reg(base), ..) if d == pointer && locals[base] == Binding::Frame => {
+                Some(base)
+            }
+            _ => None,
+        }) {
+            sites.push((pos, base));
+        }
+    }
+    sites
 }

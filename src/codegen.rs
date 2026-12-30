@@ -482,6 +482,7 @@ impl Default for Instance { fn default()->Self { Self::new() } }
     const GROUP: usize = 32;
     let mut copies = false;
     let mut updates = false;
+    let mut hinted = false;
     // Straight-line transforms can have thousands of instructions spread
     // across just a few functions and relatively few branch targets.
     let split = module
@@ -526,13 +527,13 @@ impl Default for Instance { fn default()->Self { Self::new() } }
         s.push_str(LOOP);
     }
     for (id, f) in module.functions.iter().enumerate() {
-        let locals = if split {
+        let mut locals = if split {
             block_locals::analyze(f)
         } else {
             Vec::new()
         };
-        let expr = |v| block_locals::source(v, &locals);
-        let dest = |d| block_locals::destination(d, &locals);
+        let mut cached = Vec::new();
+        let mut sites = Vec::new();
         let mut paired = false;
         for (block, insts) in f.blocks.iter().enumerate() {
             if split && block % GROUP == 0 {
@@ -557,24 +558,38 @@ impl Default for Instance { fn default()->Self { Self::new() } }
                     .is_some_and(|next| local_edge(next, block));
             let repeat = split && !paired && !tail && local_edge(insts, block);
             if paired {
-                writeln!(
-                    s,
-                    "({id},{block}|{},0) => loop {{ if fr.pc.1 == {block} {{",
-                    block + 1
-                )
-                .unwrap();
+                cached = block_locals::loop_slots(insts, &f.blocks[block + 1], block, &mut locals);
+                write!(s, "({id},{block}|{},0) => ", block + 1).unwrap();
+                if !cached.is_empty() {
+                    s.push_str("{\n");
+                    if leaf.is_none() {
+                        sites = block_locals::loop_loads(&f.blocks[block + 1], &locals);
+                        hinted |= !sites.is_empty();
+                        for (index, &(_, base)) in sites.iter().enumerate() {
+                            if !sites[..index].iter().any(|&(_, b)| b == base) {
+                                writeln!(s, "let _base{base}=m.locate(r[{base}] & 0xffff_ffff_0000_0000,0).ok().map(|x|x.0);").unwrap();
+                            }
+                        }
+                    }
+                    for d in &cached {
+                        writeln!(s, "let mut _l{d}=r[{d}];").unwrap();
+                    }
+                }
+                writeln!(s, "loop {{ if fr.pc.1 == {block} {{").unwrap();
             } else if repeat {
                 writeln!(s, "({id},{block},0) => loop {{").unwrap();
             } else if !tail {
                 writeln!(s, "({id},{block},0) => {{").unwrap();
             }
+            let expr = |v| block_locals::source(v, &locals);
+            let dest = |d| block_locals::destination(d, &locals);
             writeln!(s, "m.charge({})?;", insts.len()).unwrap();
             // Read every incoming edge from the old register state before committing any value.
             let phis = insts
                 .iter()
                 .take_while(|i| matches!(i, Inst::Phi(..)))
                 .count();
-            if phis != 0 && !emit_phi_tuple(&mut s, &insts[..phis]) {
+            if phis != 0 && !emit_phi_tuple(&mut s, &insts[..phis], &locals) {
                 for inst in &insts[..phis] {
                     if let Inst::Phi(dst, edges) = inst {
                         writeln!(s, "phis.push(({dst}usize, match fr.prev {{").unwrap();
@@ -613,6 +628,15 @@ impl Default for Instance { fn default()->Self { Self::new() } }
                     StackArray(d, bytes, n) => writeln!(s, "r[{d}] = m.stack_array({bytes},{})?;", expr(n)),
                     StackSave(d) => writeln!(s, "r[{d}] = m.stack_save();"),
                     StackRestore(t) => writeln!(s, "m.stack_restore({},fr.mark)?;", expr(t)),
+                    Load(d,w,p) if tail && let Some(&(_,base)) = sites.iter().find(|&&(i,_)| i==pos) => {
+                        let load = format!("loop_load::<{}>(m,{},_base{base})?", w / 8, expr(p));
+                        if store_pos.is_none() && let Some(delta) = same_location(&insts[pos..], f.regs) {
+                            store_pos = Some(pos + delta);
+                            writeln!(s, "let (_read,_slot)={load}; {}=_read;", dest(d))
+                        } else {
+                            writeln!(s, "{} = {load}.0;", dest(d))
+                        }
+                    }
                     Load(d, w, p)
                         if split && leaf.is_none() && store_pos.is_none()
                             && let Some(offset) = same_location(&insts[pos..], f.regs) =>
@@ -724,6 +748,14 @@ let mut child=Frame::new(id,count,m.mark());
                     let head = if tail { block - 1 } else { block };
                     writeln!(s, "if fr.pc.1 != {head} {{ break; }}").unwrap();
                 }
+                if tail && !cached.is_empty() {
+                    sites.clear();
+                    s.push_str("}\n");
+                    for d in cached.drain(..) {
+                        writeln!(s, "r[{d}]=_l{d};").unwrap();
+                        locals[d] = block_locals::Binding::Frame;
+                    }
+                }
                 s.push_str("},\n");
             }
             if split && ((block + 1) % GROUP == 0 || block + 1 == f.blocks.len()) {
@@ -738,7 +770,10 @@ let mut child=Frame::new(id,count,m.mark());
     if !split {
         s.push_str(END);
     }
-    if updates {
+    if hinted {
+        s.push_str(include_str!("loop_load.rs"));
+    }
+    if updates || hinted {
         s.push_str(include_str!("saved_location.rs"));
     }
     if copies {
@@ -799,22 +834,28 @@ fn same_location(insts: &[Inst], regs: usize) -> Option<usize> {
 // Rust destructuring assignment evaluates the complete RHS before touching
 // the destinations. Match the predecessor just once for a small parallel
 // copy. Keep the vector path for wide groups or differing edge orders.
-fn emit_phi_tuple(s: &mut String, group: &[Inst]) -> bool {
+fn tuple_shape(group: &[Inst]) -> bool {
     let Some(Inst::Phi(_, first)) = group.first() else {
         return false;
     };
-    if group.len() > 16
-        || group.iter().skip(1).any(|inst| {
-            !matches!(inst, Inst::Phi(_, edges) if edges.len() == first.len()
+    group.len() <= 16
+        && group.iter().skip(1).all(|inst| {
+            matches!(inst, Inst::Phi(_, edges) if edges.len() == first.len()
             && edges.iter().zip(first).all(|(a,b)| a.0 == b.0))
         })
-    {
+}
+
+fn emit_phi_tuple(s: &mut String, group: &[Inst], locals: &[block_locals::Binding]) -> bool {
+    if !tuple_shape(group) {
         return false;
     }
+    let Inst::Phi(_, first) = &group[0] else {
+        return false;
+    };
     s.push('(');
     for inst in group {
         if let Inst::Phi(dst, _) = inst {
-            write!(s, "r[{dst}],").unwrap();
+            write!(s, "{},", block_locals::destination(*dst, locals)).unwrap();
         }
     }
     s.push_str(")=match fr.prev {\n");
@@ -822,7 +863,7 @@ fn emit_phi_tuple(s: &mut String, group: &[Inst]) -> bool {
         write!(s, "{from}=>(").unwrap();
         for inst in group {
             if let Inst::Phi(_, edges) = inst {
-                write!(s, "{},", expr(edges[i].1)).unwrap();
+                write!(s, "{},", block_locals::source(edges[i].1, locals)).unwrap();
             }
         }
         s.push_str("),\n");
@@ -835,7 +876,7 @@ fn scalar(s: &mut String, inst: &Inst) -> std::fmt::Result {
     scalar_in(s, inst, &[])
 }
 
-fn scalar_in(s: &mut String, inst: &Inst, locals: &[bool]) -> std::fmt::Result {
+fn scalar_in(s: &mut String, inst: &Inst, locals: &[block_locals::Binding]) -> std::fmt::Result {
     use Inst::*;
     let expr = |v| block_locals::source(v, locals);
     let dest = |d| block_locals::destination(d, locals);

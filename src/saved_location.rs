@@ -9,6 +9,15 @@ fn read_for_update<const N: usize>(m: &mut Machine, ptr: u64) -> Trap<(u64, Opti
         return Ok((m.load(ptr, (N * 8) as u32)?, None));
     }
     let (slot, range) = m.locate(ptr, N)?;
+    read_location::<N>(m, slot, range)
+}
+
+#[inline(always)]
+fn read_location<const N: usize>(
+    m: &Machine,
+    slot: usize,
+    range: std::ops::Range<usize>,
+) -> Trap<(u64, Option<usize>)> {
     let mut word = [0; 8];
     let bytes = &m.storage[slot].bytes[range];
     for i in 0..N {

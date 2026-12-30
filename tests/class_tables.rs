@@ -122,3 +122,65 @@ fn rooted_class_chains_reject_missing_parents_and_cycles() {
         Ok(91)
     );
 }
+
+#[test]
+fn typeid_reads_checked_name_and_parent_but_not_abi_tables() {
+    let ir = CLASS.split_once("  %address =").unwrap().0.to_string()
+        + r#"
+  %cell = getelementptr inbounds i8, ptr %vptr, i64 -8
+  %info = load ptr, ptr %cell
+  %namep = getelementptr inbounds i8, ptr %info, i64 8
+  %name = load ptr, ptr %namep
+  %basep = getelementptr inbounds i8, ptr %info, i64 16
+  %base = load ptr, ptr %basep
+  %abi = load ptr, ptr %info
+  %other = load ptr, ptr %base
+  %a = icmp eq ptr %info, @_ZTI1D
+  %b = icmp eq ptr %name, @_ZTS1D
+  %c = icmp eq ptr %base, @_ZTI1B
+  %d = icmp ne ptr %abi, %other
+  %e = and i1 %a, %b
+  %f = and i1 %c, %d
+  %g = and i1 %e, %f
+  %ret = zext i1 %g to i32
+  ret i32 %ret
+}
+"#;
+    let run = |input: &str| {
+        let mut m = parser::parse(input).unwrap();
+        let result = interpreter::run(&m, "call", &[0], 1000);
+        opt::promote(&mut m);
+        opt::narrow_unsigned(&mut m);
+        opt::fold(&mut m);
+        assert_eq!(interpreter::run(&m, "call", &[0], 1000), result);
+        result
+    };
+    assert_eq!(run(&ir), Ok(1));
+    assert_eq!(
+        run(&ir.replace("eq ptr %info, @_ZTI1D", "eq ptr %info, @_ZTI1B")),
+        Ok(0)
+    );
+    assert_eq!(
+        run(&ir.replace("eq ptr %name, @_ZTS1D", "eq ptr %name, @_ZTS1B")),
+        Ok(0)
+    );
+    for operation in [
+        "%byte = load i8, ptr %abi",
+        "%byte = load i8, ptr %other",
+        "store i8 0, ptr %name",
+        "store ptr null, ptr %cell",
+        "store ptr null, ptr %info",
+    ] {
+        let modified = ir.replace("ret i32 %ret", &format!("{operation}\n  ret i32 %ret"));
+        assert!(run(&modified).is_err(), "{operation}");
+    }
+    for operation in [
+        "%x = load ptr, ptr @_ZTI1D",
+        "%x = icmp eq ptr %info, @_ZTI9Undefined",
+        "%x = icmp eq ptr %abi, @_ZTVN10__cxxabiv117__class_type_infoE",
+        "%x = ptrtoint ptr %abi to i64",
+    ] {
+        let modified = ir.replace("ret i32 %ret", &format!("{operation}\n  ret i32 %ret"));
+        assert!(parser::parse(&modified).is_err(), "{operation}");
+    }
+}

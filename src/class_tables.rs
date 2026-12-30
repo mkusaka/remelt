@@ -1,7 +1,5 @@
-// The two ABI vtables used by Clang's root and single-inheritance descriptors
-// are external. Never invent their addresses or replace type_info with null.
-// Instead expose just the dispatch slots as a new guest allocation. Any
-// attempt to read the omitted negative slots must fail guest bounds checks.
+// Only exact, closed Itanium descriptors participate. Keep the original
+// dispatch-only path for modules that never compare class identities.
 fn class_tables(input: &str) -> Parsed<std::borrow::Cow<'_, str>> {
     use std::borrow::Cow;
     use std::fmt::Write;
@@ -29,6 +27,7 @@ fn class_tables(input: &str) -> Parsed<std::borrow::Cow<'_, str>> {
     let mut tables = BTreeMap::new();
     let mut methods = BTreeSet::new();
     let mut linux = false;
+    let mut inspect = false;
     for line in lines() {
         if line.len() > 65536 {
             return Err(fail());
@@ -47,6 +46,16 @@ fn class_tables(input: &str) -> Parsed<std::borrow::Cow<'_, str>> {
             methods.insert(name);
         }
         if !line.starts_with("@_ZT") {
+            if line.contains("@_ZTI") || line.contains("@_ZTS") {
+                // Clang may compare the descriptor itself or compare the
+                // name pointer and fall back to strcmp (libstdc++).
+                let compare = line.contains(" = icmp eq ptr ") || line.contains(" = icmp ne ptr ");
+                let names = line.contains("call i32 @strcmp(") && !line.contains("@_ZTI");
+                if !line.starts_with('%') || !(compare || names) {
+                    return Err(fail());
+                }
+                inspect = true;
+            }
             continue;
         }
         let (name, _) = line.split_once(" = ").ok_or_else(fail)?;
@@ -149,18 +158,41 @@ fn class_tables(input: &str) -> Parsed<std::borrow::Cow<'_, str>> {
     let mut out = String::with_capacity(input.len());
     for line in lines() {
         if descriptors.contains(line) {
-            out.push('\n');
+            if !inspect {
+                out.push('\n');
+            } else if let Some(name) = line.strip_suffix(EXTERNAL) {
+                // Distinct guest identities for the two ABI address points.
+                // No external ABI vtable byte may be read or called.
+                writeln!(
+                    out,
+                    "{name} = private constant [0 x i8] zeroinitializer, align 8"
+                )
+                .unwrap();
+            } else if let Some((name, _)) = line.split_once(HEADER) {
+                if let Some(code) = name.strip_prefix("@_ZTI") {
+                    match parents[code] {
+                        None => writeln!(out,"{name} = private constant [2 x ptr] [ptr {ROOT}, ptr @_ZTS{code}], align 8"),
+                        Some(base) => writeln!(out,"{name} = private constant [3 x ptr] [ptr {CHILD}, ptr @_ZTS{code}, ptr @_ZTI{base}], align 8"),
+                    }.unwrap();
+                } else {
+                    writeln!(out, "{}", line.replace(HEADER, " = private constant ")).unwrap();
+                }
+            } else {
+                return Err(fail());
+            }
         } else if let Some((code, _)) = line.strip_prefix("@_ZTV").and_then(|s| s.split_once(" = "))
         {
             let (n, slots) = tables.get(code).ok_or_else(fail)?;
-            writeln!(
-                out,
-                "@_ZTV{code} = private constant [{n} x ptr] [{slots}], align 8"
-            )
-            .unwrap();
-        } else if line.contains("@_ZTI")
-            || line.contains("@_ZTS")
-            || line.contains("ptrtoint")
+            if inspect {
+                writeln!(out,"@_ZTV{code} = private constant [{} x ptr] [ptr null, ptr @_ZTI{code}, {slots}], align 8",n+2).unwrap();
+            } else {
+                writeln!(
+                    out,
+                    "@_ZTV{code} = private constant [{n} x ptr] [{slots}], align 8"
+                )
+                .unwrap();
+            }
+        } else if line.contains("ptrtoint")
             || line.contains("ptrtoaddr")
             || line.contains("inttoptr")
             || line.contains("@__dynamic_cast")
@@ -177,7 +209,11 @@ fn class_tables(input: &str) -> Parsed<std::borrow::Cow<'_, str>> {
             if rest.contains('@') {
                 return Err(fail());
             }
-            writeln!(out, "store ptr @_ZTV{code}, ptr %{rest}").unwrap();
+            if inspect {
+                writeln!(out, "{line}").unwrap();
+            } else {
+                writeln!(out, "store ptr @_ZTV{code}, ptr %{rest}").unwrap();
+            }
         } else {
             writeln!(out, "{line}").unwrap();
         }

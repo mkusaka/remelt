@@ -16,6 +16,9 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 cat >client.cpp <<'CPP'
+#ifdef __GXX_RTTI
+#include <typeinfo>
+#endif
 struct Base {
     long x;
     explicit Base(int v):x(v) {}
@@ -38,7 +41,13 @@ struct Product final: Middle {
 __attribute__((noinline)) int dispatch(Base& r,int n) {
     int start=r.eval(n);
     int next=r.bump(n);
-    return start+next+r.eval(2);
+    int result=start+next+r.eval(2);
+#ifdef __GXX_RTTI
+    if (typeid(r)==typeid(Sum)) result+=301;
+    if (typeid(r)!=typeid(Product)) result-=73;
+    if (&typeid(r)==&typeid(Product)) result+=907;
+#endif
+    return result;
 }
 extern "C" int probe(unsigned char* p,int x,int n) {
     Sum a(x);
@@ -92,6 +101,9 @@ for rtti in -fno-rtti -frtti; do
     grep -q '^@_ZTV3Sum =' linked.ll
     grep -q '^@_ZTV7Product =' linked.ll
     if [[ $rtti == -frtti ]]; then
+        grep -Eq 'icmp (eq|ne) ptr .*@_ZTS3Sum' linked.ll
+        grep -q 'call i32 @strcmp(' linked.ll
+        grep -Eq 'icmp (eq|ne) ptr .*@_ZTI7Product' linked.ll
         grep -q '^@_ZTI3Sum =' linked.ll
         grep -q '^@_ZTI7Product = .*ptr @_ZTI6Middle }' linked.ll
         grep -q '^@_ZTI6Middle = .*ptr @_ZTI4Base }' linked.ll

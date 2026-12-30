@@ -53,6 +53,29 @@ impl Decoder<'_, '_> {
         Ok(Inst::Bin(dst, "or".into(), w, primary, secondary))
     }
 
+    // Reversing the shift recovers the input exactly iff no significant
+    // bits were lost. Both shifts retain the ordinary count poison rules.
+    pub(super) fn sat_shift(
+        &mut self,
+        dst: usize,
+        w: u32,
+        signed: bool,
+        a: Val,
+        k: Val,
+    ) -> Parsed<Inst> {
+        let shifted = self.binary_temp("shl", w, a, k)?;
+        let restored = self.binary_temp(if signed { "ashr" } else { "lshr" }, w, shifted, k)?;
+        let fits = self.scalar_temp(|r| Inst::Cmp(r, "eq".into(), w, a, restored))?;
+        let limit = if signed {
+            let negative = self.scalar_temp(|r| Inst::Cmp(r, "slt".into(), w, a, Val::Imm(0)))?;
+            let min = 1u64 << (w - 1);
+            self.scalar_temp(|r| Inst::Select(r, negative, Val::Imm(min), Val::Imm(min - 1)))?
+        } else {
+            Val::Imm(u64::MAX >> (64 - w))
+        };
+        Ok(Inst::Select(dst, fits, shifted, limit))
+    }
+
     pub(super) fn signed_sat(
         &mut self,
         dst: usize,
@@ -165,6 +188,7 @@ impl Decoder<'_, '_> {
         let [a, b, _] = args;
         match kind {
             "fshl" | "fshr" => self.funnel(dst, w, kind == "fshl", args),
+            "sshl.sat" | "ushl.sat" => self.sat_shift(dst, w, kind == "sshl.sat", a, b),
             "sadd.sat" | "ssub.sat" => self.signed_sat(dst, w, kind == "sadd.sat", a, b),
             "expect" | "expect.with.probability" => Ok(Inst::Select(dst, Val::Imm(1), a, a)),
             _ => Err("unsupported integer intrinsic".into()),

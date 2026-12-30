@@ -1200,14 +1200,110 @@ entry:
         writeln!(ir, " br label %b{i}\nb{i}:").unwrap();
     }
     ir.push_str(" ret i8 73\n}\n");
+    ir.push_str(
+        r#"
+define i8 @exchange(i8 %limit, i8 %den) {
+entry:
+  %p = alloca i8
+  store i8 9, ptr %p
+  br label %head
+head:
+  %i = phi i8 [ 0, %entry ], [ %next, %tail ]
+  %x = phi i8 [ 11, %entry ], [ %y, %tail ]
+  %y = phi i8 [ 27, %entry ], [ %x, %tail ]
+  %stop = icmp eq i8 %i, %limit
+  br i1 %stop, label %exit, label %tail
+tail:
+  %next = add i8 %i, 1
+  %quot = udiv i8 %x, %den
+  store i8 %quot, ptr %p
+  %done = icmp eq i8 %next, 4
+  br i1 %done, label %exit, label %head
+exit:
+  %v = load i8, ptr %p
+  %diff = sub i8 %x, %y
+  %out = add i8 %diff, %v
+  ret i8 %out
+}
+define i8 @either(i1 %skip, i8 %n) {
+entry:
+  br i1 %skip, label %tail, label %head
+head:
+  %v = phi i8 [ 7, %entry ], [ %next, %tail ]
+  %stop = icmp eq i8 %v, 8
+  br i1 %stop, label %exit, label %tail
+tail:
+  %next = add i8 %n, 1
+  %done = icmp eq i8 %n, 9
+  br i1 %done, label %exit, label %head
+exit:
+  %result = phi i8 [ %v, %head ], [ %next, %tail ]
+  ret i8 %result
+}
+"#,
+    );
+    ir.push_str(
+        r#"
+define i64 @hinted(ptr %base, i64 %offset, i64 %limit) {
+entry:
+  %origin = getelementptr i8, ptr %base, i64 %offset
+  br label %head
+head:
+  %i = phi i64 [ 1, %entry ], [ %next, %tail ]
+  %done = icmp uge i64 %i, %limit
+  br i1 %done, label %exit, label %tail
+tail:
+  %addr = getelementptr i8, ptr %origin, i64 %i
+  %old = load i16, ptr %addr, align 1
+  %low = load i8, ptr %addr
+  %ext = zext i8 %low to i16
+  %new = add i16 %old, %ext
+  store i16 %new, ptr %addr, align 1
+  %next = add i64 %i, 1
+  %stop = icmp eq i64 %next, 9
+  br i1 %stop, label %exit, label %head
+exit:
+  ret i64 %i
+}
+"#,
+    );
     let m = remelt::parser::parse(&ir).unwrap();
     let mut code = generate(&m).unwrap();
     assert!(code.contains("(0,1|2,0) => loop"));
     assert!(code.contains("(1,1,0) => loop"));
     assert!(!code.contains("(2,1,0) => loop"));
     assert!(!code.contains("(4,31|32,0)"));
+    for id in [5, 6] {
+        let marker = format!("({id},1|2,0) => {{\nlet mut _l");
+        let pair = code
+            .split_once(&marker)
+            .unwrap()
+            .1
+            .split_once("\n},\n")
+            .unwrap()
+            .0;
+        assert!(pair.contains("loop { if fr.pc.1 == 1 {"));
+        assert!(pair.contains("]=_l"));
+    }
+    assert_eq!(code.matches(".ok().map(|x|x.0);").count(), 1);
+    assert_eq!(code.matches("loop_load::<").count(), 2);
+    // A GEP that overwrites the invariant base cannot use its old slot.
+    let mut changed = m.clone();
+    let body = &mut changed.functions.last_mut().unwrap().blocks[2];
+    let Gep(_, Reg(base), ..) = body[0] else {
+        panic!("expected GEP")
+    };
+    body.insert(0, Gep(base, Reg(0), 1, 64, Imm(0)));
+    assert!(!generate(&changed).unwrap().contains("loop_load::<"));
+    let trap = remelt::interpreter::run(&m, "exchange", &[2, 0], 100).unwrap_err();
+    writeln!(
+        code,
+        r#"fn check_trap() {{ assert_eq!(run("exchange", &[2,0],100),Err({trap:?}.into())); }}"#
+    )
+    .unwrap();
     code.push_str(
         r#"fn main() {
+        check_trap();
         assert_eq!(run("seam",&[1],257),Ok(73));
         assert_eq!(run("seam",&[0],257),Err("out of fuel".into()));
     "#,
@@ -1221,6 +1317,15 @@ entry:
         ("paired", &[1, 3]),
         ("alone", &[4]),
         ("resumed", &[4]),
+        ("exchange", &[0, 0]),
+        ("exchange", &[1, 1]),
+        ("exchange", &[2, 2]),
+        ("exchange", &[3, 1]),
+        ("exchange", &[9, 3]),
+        ("either", &[0, 7]),
+        ("either", &[1, 7]),
+        ("either", &[0, 9]),
+        ("either", &[1, 9]),
     ] {
         let cost = (0..=100)
             .find(|&fuel| remelt::interpreter::run(&m, name, args, fuel).is_ok())
@@ -1235,6 +1340,43 @@ entry:
         )
         .unwrap();
     }
+    for args in [
+        [0, 1],
+        [0, 5],
+        [0, 9],
+        [u64::MAX, 5],
+        [6, 4],
+        [i32::MAX as u64, 3],
+    ] {
+        for fuel in [20, 48, 200] {
+            let mut data = [7u8; 8];
+            let expected =
+                remelt::interpreter::run_with_buffer(&m, "hinted", &mut data, &args, fuel);
+            writeln!(
+                code,
+                r#"{{
+let mut bytes=[7u8;8];
+let result=run_with_buffer("hinted",&mut bytes,&{args:?},{fuel});
+assert_eq!(result,Result::<u64,&str>::from({expected:?}).map_err(String::from));
+assert_eq!(bytes,{data:?});
+}}"#
+            )
+            .unwrap();
+        }
+    }
+    code.push_str(
+        r#"
+let mut m=Machine::new(500);
+assert_eq!(execute("hinted",&[0,0,1],&mut m),Ok(1));
+assert_eq!(execute("hinted",&[0,0,2],&mut m),Err("invalid allocation"));
+let base=m.alloc(8).unwrap();
+assert_eq!(execute("hinted",&[base,0,2],&mut m),Err("uninitialized byte"));
+m.install_global(&[1,2,3,4]).unwrap();
+let ro=0x8000_0000u64<<32;
+assert_eq!(execute("hinted",&[ro,0,1],&mut m),Ok(1));
+assert_eq!(execute("hinted",&[ro,0,2],&mut m),Err("read-only global"));
+"#,
+    );
     code.push('}');
     build_and_run(&code, "local-dispatch");
 }

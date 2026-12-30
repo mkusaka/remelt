@@ -410,3 +410,95 @@ order on one logical CPU.
 CPU time varied substantially on this shared host. The 1 MiB comparison
 reversed direction on replay. These observations do not establish a
 consistent speedup or an end-to-end library performance bound.
+
+## Keeping loop registers across two-block iterations
+
+A split dispatch arm can enter the first or second block of a paired
+loop. For a short eligible pair the generated code snapshots up to 16
+frame slots before choosing the entry. Each assignment updates a Rust
+local. An ordinary exit copies the locals back once, including entry
+values of any definitions skipped by that execution. Eligibility requires
+a tuple-compatible PHI group in the first block and no PHI in the second.
+The matcher excludes calls, continuations, self-edges, changes to storage
+layout and other operations outside the supported instruction list.
+Guest memory effects, predecessor selection and fuel charges stay in
+their original positions. A trap discards the current execution frame.
+
+The [symbolic model](../proofs/loop_slots.py) checks the pointwise
+induction step, entry and exit mapping, a parallel swap and observations
+at a branch or effect. It assumes correct operand routing and unchanged
+execution order. The [generated tests](../tests/generated.rs) exercise
+both entries, both exits, swapped PHIs, guest memory, division by zero
+and every fuel budget up to the successful cost of each finite example.
+
+For the LZ4 fixture, the [trace comparison](../scripts/count-loop-slots.py)
+reverses the snapshot rewrite and requires the reconstructed source to
+match the entire baseline. Supply two trusted Rust files containing the
+same benchmark driver and differing only by this transformation. Use
+successful traces and verify the output against the native fixture.
+
+```sh
+python3 scripts/count-loop-slots.py --instrument before.rs > trace.rs
+rustc --edition=2024 -Funsafe-code -Dwarnings trace.rs -o trace
+./trace encode 1 > compressed 2> encode.log
+./trace decode 1 > expanded 2> decode.log
+cat expanded compressed | cmp - fixture
+python3 scripts/count-loop-slots.py before.rs after.rs encode.log decode.log
+```
+
+Ten arms matched. Only the pair at compression blocks 12 and 13 ran
+on this fixture. Each member ran 1,080 times in 65 visits to the pair.
+The 12 tracked frame slots previously received 12,960 assignments.
+The transformed arm makes 780 initial reads and 780 exit assignments.
+The body still performs the original assignments to local variables.
+Expansion visited none of the transformed arms. These counts measure
+source operations in the recorded run, independent of register allocation.
+
+The timing trial reused the copy-prefix executable and replaced only
+its dispatcher. Both executables used the earlier region import and
+preceded same-address location reuse. The candidate grew from 602,536
+to 604,552 bytes. One build consumed 19.90 child CPU seconds and peaked
+at 215,552 KiB RSS. The 12-round trial used 512 calls per generated
+batch and 16,384 per native batch, reversing order every round on a
+single logical CPU. Every output matched. Values show median child CPU
+µs per call and observed ranges.
+
+| Operation | Native | Copy prefix | Loop snapshots |
+| --- | ---: | ---: | ---: |
+| Compress | 10.62 (3.21–17.85) | 318.97 (101.32–1,679.23) | 212.76 (101.20–615.04) |
+| Expand | 1.66 (0.67–4.33) | 138.07 (37.25–764.01) | 128.05 (46.52–543.50) |
+
+Seven compression pairs favored the candidate. Five expansion pairs
+favored it despite the unchanged dynamic path. The measurements show
+substantial host variation and cannot establish a stable speedup.
+
+### Reusing invariant allocation IDs
+
+In a snapshotted pair, each assigned register has a temporary or loop
+binding. A remaining frame register is therefore invariant. The matcher
+uses this fact for a second-block load whose pointer is a unique local
+GEP from such a frame register. A successful GEP retains the allocation
+ID. The loop cannot allocate, release or relocate storage. The generated
+code probes offset zero of each eligible base once on entry, so even an
+out-of-range base offset can later produce a valid derived address.
+An unsuccessful probe defers to the ordinary load at its original
+position. Every load checks its own byte range and reads current
+initialization bits and bytes, including changes through aliases.
+
+The [loop model](../proofs/loop_slots.py) checks the ID and offset after
+a successful GEP, the range test and deferred access under an invariant
+allocation map. Generated tests include a skipped invalid pointer, a
+negative offset, overflow, overlapping updates, read-only and
+uninitialized data, and a redefined base in hand-built IR.
+
+In the LZ4 dispatcher, two pairs each gained two probes and two load
+sites. Removing the probes and expanding the original calls recovers the
+previous dispatcher. The earlier trace maps by block order with all 306
+literal block charges unchanged. Only blocks 12 and 13 of the two
+eligible pairs were visited. In this call the hash table and input
+region both had mutable guest allocations. Two matched loads across
+1,080 tail executions previously required 2,160 location lookups.
+Two probes on each of 65 entries instead require 130. Expansion has
+no matched sites. These are projected source-level counts for the
+recorded fixture. They exclude range checks, cold fallbacks and other
+loads. No end-to-end timing improvement is inferred.

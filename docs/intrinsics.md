@@ -1,6 +1,6 @@
 # Integer intrinsic lowering
 
-The decoder accepts scalar i1 through i64 forms of six additional LLVM
+The decoder accepts scalar i1 through i64 forms of eight additional LLVM
 intrinsics. The return width, overload suffix and integer argument types
 must agree. Fast calling convention overrides and local definitions of
 these reserved names are rejected at the call site.
@@ -11,6 +11,8 @@ these reserved names are rejected at the call site.
 | `llvm.fshr` | Shift the same concatenation right and return its lower half. |
 | `llvm.sadd.sat` | Add and clamp to the signed interval of the input width. |
 | `llvm.ssub.sat` | Subtract and clamp to the signed interval of the input width. |
+| `llvm.sshl.sat` | Shift left and clamp to the signed interval. |
+| `llvm.ushl.sat` | Shift left and clamp to the unsigned interval. |
 | `llvm.expect` | Return the first operand. The second operand is a hint. |
 | `llvm.expect.with.probability` | Return the first operand after checking a constant double probability in [0, 1]. |
 
@@ -23,7 +25,20 @@ legal and their combined effect erases the secondary operand. Width one
 returns the selected half directly. This avoids oversized guest shifts
 and requires no wider integer backend or native target instructions.
 
-Signed saturation computes the wrapped result and detects overflow from
+Saturating shifts use a left shift followed by an arithmetic (signed)
+or logical (unsigned) right shift of the same distance. If this recovers
+the input, keep the shifted value. Otherwise clamp according to the
+original sign. The ordinary shift poison checks handle counts at least
+as large as the width, independently for each supported fixed vector lane.
+
+[The symbolic check](../proofs/saturating_shift.py) compares this identity
+with a double-width shift followed by a clamp for both signednesses at
+all 64 widths and all valid counts. Eight negative controls substitute
+zero on overflow. The model covers the arithmetic rule. The parser,
+poison propagation and generated code are exercised separately by
+[scalar and vector tests](../tests/vector_funnel.rs).
+
+The signed add/subtract lowering computes the wrapped result and detects overflow from
 operand and result sign changes. The first operand's sign selects the
 appropriate endpoint. All temporary values count toward the normal
 register, expansion and fuel budgets.

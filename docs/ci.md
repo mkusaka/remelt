@@ -99,7 +99,16 @@ unsigned narrowing and folding. It compares interpreter results and errors
 at the first defined entry using input-derived arguments and 128 units of
 fuel per invocation. For nonempty parameter lists it also compares a
 32-byte guest buffer after each call. The fuzzer does not compile the Rust
-it emits. The older runs below predate these differential checks.
+it emits. A development build of this differential target ran 100,000 inputs in
+526 seconds with Ohm, mold, libfuzzer-sys 0.4.13, 18 starting files,
+seed 183, a 16,384-byte limit and a 90-second per-input timeout. No
+mismatch, crash or timeout was reported. Instrumentation used inline
+8-bit counters, comparison tracing and a PC table without AddressSanitizer.
+The final corpus contained 1,036 entries. This result covers the target
+with the iterator-based whitespace scan and an index-based digit scan,
+before the move to enumerated digit scanning and loop register caching.
+
+The older runs below predate these differential checks.
 
 An isolated development snapshot of the parser and generator completed
 100,000 input executions with seed 174 and 1,000,000 more with seed 175

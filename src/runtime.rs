@@ -459,11 +459,12 @@ impl Machine {
 }
 
 fn decimal_digits(bytes: &[u8], start: usize) -> usize {
-    let mut i = start;
-    while i < bytes.len() && b'0' <= bytes[i] && bytes[i] <= b'9' {
-        i += 1;
+    for (i, byte) in bytes.iter().enumerate().skip(start) {
+        if !byte.is_ascii_digit() {
+            return i;
+        }
     }
-    i
+    bytes.len()
 }
 
 fn decimal_exponent(bytes: &[u8], mark: usize) -> usize {
@@ -535,11 +536,11 @@ fn general_decimal(value: f64, precision: usize) -> Trap<String> {
 }
 
 fn decimal_prefix(bytes: &[u8]) -> Trap<(f64, usize)> {
-    let mut i = 0;
-    while matches!(bytes.get(i), Some(b' ' | 9..=13)) {
-        i += 1;
-    }
-    let start = i;
+    let start = bytes
+        .iter()
+        .take_while(|&&b| matches!(b, b' ' | 9..=13))
+        .count();
+    let mut i = start;
     if matches!(bytes.get(i), Some(b'+' | b'-')) {
         i += 1;
     }

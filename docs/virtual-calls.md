@@ -32,7 +32,7 @@ immutable allocation exactly. Calls still go through the ordinary
 signature and target checks. The parser does not synthesize a method
 from a mangled name.
 
-## Unobserved class descriptors
+## Class descriptors and type identity
 
 With RTTI enabled, Clang emits class descriptors that refer to external
 C++ ABI vtables. On x86-64 Linux this frontend accepts a closed set of
@@ -40,14 +40,27 @@ root and acyclic single-inheritance descriptors using simple or nested
 source names. It checks the name strings, parent links, slot counts,
 method definitions and the exact address-point stores.
 
-The guest exposes the method slots as a read-only array with the address
-point at byte zero. Offset-to-top and type information are outside this
-allocation. A negative-slot read traps. The frontend rejects direct RTTI
-references, other uses of the table symbol, dynamic casts and explicit
-pointer/integer conversions in this subset. The test concerns dispatch
-through opaque pointers. It makes no claim about the raw representation
-of object pointers or native addresses.
+Without a static descriptor or name comparison, the guest exposes only the method
+slots as a read-only array. The address point is byte zero and a
+negative-slot read traps.
 
-These cases use natural object layout. They exclude class exceptions,
+The RTTI-enabled test also compares `typeid(r)` with two concrete types
+using equality, inequality and descriptor address identity. When Clang compares
+a descriptor or name pointer with a named class, the frontend retains the complete
+read-only table, including the zero offset-to-top and descriptor pointer.
+The address point is then byte 16. Descriptors refer to the checked name
+strings and, for derived classes, to the parent descriptor. The guest
+executes the emitted pointer comparisons and libstdc++'s `strcmp` fallback.
+
+Two distinct zero-length guest allocations stand for the external ABI
+address points. Their identities can be compared, but reading through
+either pointer traps. The frontend rejects direct accesses to external
+vtables, dynamic casts and explicit pointer/integer conversions. The
+comparison checks class identities within a closed guest module and does
+not expose the host ABI or native addresses.
+
+A module that compares only dynamically loaded types, without any named
+class comparison, still traps on a negative slot read. These cases use
+natural object layout. They exclude class exceptions,
 virtual destructors, packed base subobjects, multiple inheritance and
 virtual inheritance.

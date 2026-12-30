@@ -7,15 +7,30 @@ def extract(name):
     [body] = re.findall(r"fn decimal_" + name + r"\(bytes: &\[u8\], \w+: usize\) -> usize (\{.*?\n\})", source, re.S)
     return body
 
+# Project the enumerated slice suffix and early return onto an indexed while.
+# When the digit predicate first fails, both versions yield that index.
+# Exhausting the range leaves i equal to the final bytes.len() expression.
 digits = extract("digits")
-guard = "while i < bytes.len() && b'0' <= bytes[i] && bytes[i] <= b'9' {"
-if digits.count(guard) != 1:
+if digits != """{
+    for (i, byte) in bytes.iter().enumerate().skip(start) {
+        if !byte.is_ascii_digit() {
+            return i;
+        }
+    }
+    bytes.len()
+}""":
     raise SystemExit("Review decimal digit loop")
-digits = digits.replace(guard, guard[:-1] + """
+digits = """{
+    let mut i = start;
+    while i < bytes.len() && b'0' <= bytes[i] && bytes[i] <= b'9' """ + """
         invariant start <= i <= bytes.len(),
             forall|j: int| start <= j < i ==> 48 <= #[trigger] bytes@[j] <= 57,
         decreases bytes.len() - i
-    {""")
+    {
+        i += 1;
+    }
+    i
+}"""
 print("""
 #![forbid(unsafe_code)]
 use vstd::prelude::*;

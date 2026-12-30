@@ -42,7 +42,7 @@ fn kernel(op: &str, width: usize, name: &str) -> String {
             format!("declare {v} @llvm.{op}.v4i{width}({v})"),
             format!("call {v} @llvm.{op}.v4i{width}({v} %x)"),
         )
-    } else if matches!(op, "sadd.sat" | "ssub.sat") {
+    } else if matches!(op, "sadd.sat" | "ssub.sat" | "sshl.sat" | "ushl.sat") {
         (
             format!("declare {v} @llvm.{op}.v4i{width}({v}, {v})"),
             format!("call {v} @llvm.{op}.v4i{width}({v} %x, {v} %k)"),
@@ -88,7 +88,7 @@ fn sample(width: usize, op: &str, seed: u64) -> (Record, Record) {
         .zip(counts)
     {
         let count = match op {
-            "shl" | "ashr" | "lshr" => count % width as u64,
+            "shl" | "ashr" | "lshr" | "sshl.sat" | "ushl.sat" => count % width as u64,
             "udiv" | "sdiv" | "urem" | "srem" => 1 + count % 127,
             _ => count,
         };
@@ -122,6 +122,11 @@ fn sample(width: usize, op: &str, seed: u64) -> (Record, Record) {
             "ctlz" => (0..width).rev().take_while(|i| ((x >> i) & 1) == 0).count() as u64,
             "cttz" => (0..width).take_while(|i| ((x >> i) & 1) == 0).count() as u64,
             "bswap" => (0..bytes).fold(0, |a, i| (a << 8) | ((x >> (i * 8)) & 255)),
+            "sshl.sat" => {
+                let limit = 1i128 << (width - 1);
+                (i128::from(signed) << y).clamp(-limit, limit - 1) as u64
+            }
+            "ushl.sat" => (u128::from(x) << y).min((1u128 << width) - 1) as u64,
             "shl" => x << y,
             "lshr" => x >> y,
             "ashr" => (signed >> y) as u64,
@@ -138,25 +143,13 @@ fn sample(width: usize, op: &str, seed: u64) -> (Record, Record) {
 
 #[test]
 fn vector_arithmetic_matches_native_and_independent_lane_results() {
-    // Keep rustc's peak memory independent of the number of lane widths.
-    for width in [8, 16, 32, 64] {
-        compare_width(width);
-    }
-}
-
-fn compare_width(width: usize) {
-    let scratch = Scratch(env::temp_dir().join(format!("remelt-funnel-{}", std::process::id())));
-    fs::create_dir(&scratch.0).unwrap();
-    let mut ir = String::new();
-    let mut driver = String::from("#include <stdio.h>\n");
-    let mut names = Vec::new();
-    let mut input = Vec::new();
-    let mut expected = Vec::new();
-    for op in [
+    let operations = [
         "fshl",
         "fshr",
         "sadd.sat",
         "ssub.sat",
+        "sshl.sat",
+        "ushl.sat",
         "shl",
         "ashr",
         "lshr",
@@ -170,7 +163,29 @@ fn compare_width(width: usize) {
         "bitreverse",
         "ctlz",
         "cttz",
-    ] {
+    ];
+    let batch_size = if env::var_os("REMELT_LOW_MEMORY").is_some() {
+        5
+    } else {
+        operations.len()
+    };
+    // Keep rustc's peak memory independent of the number of lane widths.
+    for width in [8, 16, 32, 64] {
+        for batch in operations.chunks(batch_size) {
+            compare_width(width, batch);
+        }
+    }
+}
+
+fn compare_width(width: usize, operations: &[&str]) {
+    let scratch = Scratch(env::temp_dir().join(format!("remelt-funnel-{}", std::process::id())));
+    fs::create_dir(&scratch.0).unwrap();
+    let mut ir = String::new();
+    let mut driver = String::from("#include <stdio.h>\n");
+    let mut names = Vec::new();
+    let mut input = Vec::new();
+    let mut expected = Vec::new();
+    for &op in operations {
         if op == "bswap" && width == 8 {
             continue;
         }
@@ -459,5 +474,43 @@ int main(void) {
         ("i32 %n", "i64 %n"),
     ] {
         assert!(parser::parse(&ir.replace(from, to)).is_err(), "{to}");
+    }
+}
+
+#[test]
+fn saturating_shift_observes_only_selected_results() {
+    for width in 1..=64 {
+        let sign = 1u64 << (width - 1);
+        let mask = sign | (sign - 1);
+        for op in ["sshl", "ushl"] {
+            let ir = format!(
+                "define i{width} @entry(i{width} %a, i{width} %b, i1 %use) {{\n %r = call i{width} @llvm.{op}.sat.i{width}(i{width} %a, i{width} %b)\n %out = select i1 %use, i{width} %r, i{width} 1\n ret i{width} %out\n}}"
+            );
+            let mut m = parser::parse(&ir).unwrap();
+            for optimized in [false, true] {
+                if optimized {
+                    opt::narrow_unsigned(&mut m);
+                    opt::fold(&mut m);
+                }
+                for x in [0, 1, sign - 1, sign, mask] {
+                    for k in [0, width - 1, width, mask] {
+                        let result = interpreter::run(&m, "entry", &[x, k, 1], 256);
+                        if k >= width {
+                            assert!(result.is_err());
+                            assert_eq!(interpreter::run(&m, "entry", &[x, k, 0], 256), Ok(1));
+                        } else {
+                            let limit = i128::from(sign);
+                            let oracle = if op == "sshl" {
+                                let signed = i128::from(x ^ sign) - limit;
+                                (signed << k).clamp(-limit, limit - 1) as u64 & mask
+                            } else {
+                                (u128::from(x) << k).min(mask.into()) as u64
+                            };
+                            assert_eq!(result, Ok(oracle), "{op} i{width} {x} {k}");
+                        }
+                    }
+                }
+            }
+        }
     }
 }

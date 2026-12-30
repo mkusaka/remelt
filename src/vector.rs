@@ -914,6 +914,8 @@ impl Decoder<'_, '_> {
                             | "fshr"
                             | "sadd.sat"
                             | "ssub.sat"
+                            | "sshl.sat"
+                            | "ushl.sat"
                             | "usub.sat"
                             | "uadd.sat"
                             | "smin"
@@ -1005,6 +1007,9 @@ impl Decoder<'_, '_> {
                             }
                             None if matches!(kind, "scmp" | "ucmp") => {
                                 self.compare_lane(tmp, w, input.w, kind == "scmp", [x, y])?
+                            }
+                            None if matches!(kind, "sshl.sat" | "ushl.sat") => {
+                                self.sat_shift(tmp, w, kind == "sshl.sat", x, y)?
                             }
                             None if matches!(kind, "sadd.sat" | "ssub.sat") => {
                                 self.signed_sat(tmp, w, kind == "sadd.sat", x, y)?

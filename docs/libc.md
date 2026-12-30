@@ -62,6 +62,12 @@ guest string of at most 65,536 bytes before the terminator. Every byte read
 costs one unit of fuel. A non-null output pointer must address eight writable
 guest bytes. Neither pointer leaves guest memory.
 
+The [digit proof](../proofs/decimal.py) checks the exact iterator body
+before translating it to a bounded index loop. This assumes that
+enumeration before skipping preserves the original byte offsets, that
+exhaustion returns the slice length and that `is_ascii_digit` recognizes
+bytes 48 through 57. The exponent scanner is extracted directly.
+
 Only C-locale decimal input is supported. After ASCII whitespace and an
 optional sign, the helper accepts digits with an optional decimal point,
 including `.5` and `1.`. An exponent needs at least one digit after its
@@ -217,6 +223,19 @@ run of ASCII digits. At an exponent marker it consumes an optional sign
 and a nonempty run of digits or leaves the marker untouched. These
 claims exclude conversion to binary floating point, guest memory
 accesses and host locale conventions.
+
+[The decimal prefix check](../proofs/decimal_prefix.py) matches the
+runtime prefix body and extracts the whitespace bounds and unsupported
+prefix literals. For every possible leading triple, including truncated
+input, Z3 compares the ASCII case fold with the explicit spellings of
+`0x`, `inf` and `nan`. Given the maximal digit runs above, a second check
+accounts for whitespace, sign, decimal point and exponent. Missing
+mantissa digits give zero consumption. Incomplete exponents leave their
+marker unconsumed. The range check treats the parsed floating-point
+class and the presence of a nonzero mantissa digit as inputs. It verifies
+the decision to reject nonfinite values and nonzero mantissas rounded
+to zero. It assumes successful host parsing and does not verify rounding.
+Six negative controls exercise token recognition and these decisions.
 
 ## C locale and string copies
 
