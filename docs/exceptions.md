@@ -11,16 +11,29 @@ Clang targets the accepted payloads are
 | 1 | `bool`, `char`, `signed char`, `unsigned char` |
 | 2 | `short`, `unsigned short` |
 | 4 | `int`, `unsigned int`, `float` |
-| 8 | `long`, `unsigned long`, `long long`, `unsigned long long`, `double` |
+| 8 | `long`, `unsigned long`, `long long`, `unsigned long long`, `double`, `const char *` |
 
-The [payload test](../tests/exception_types.rs) compiles each of these
-14 cases separately, then compares 128 inputs with a linked native driver
+For a by-value `const char *` catch the runtime loads the pointer from
+the eight-byte exception allocation. A scalar catch receives the
+address of its object even when the scalar and pointer have the same
+width. End-catch and rethrow keep using the original allocation.
+The native test at -O0 and -O2 mixes string literals and typed null
+pointers with `long long`, `double` and `int`. It exercises rethrow,
+a local throw and the catch-all path. On x86-64 GNU/Linux the frontend
+also recognizes Clang's `const char *&` binding through the 32-byte
+unwind header immediately after begin-catch. Updating the reference
+before rethrow changes the pointer seen by the outer catch. The test
+rejects a different header offset and a different target. The subset excludes
+`std::nullptr_t` and pointer conversions.
+
+The [payload test](../tests/exception_types.rs) compiles the
+14 arithmetic cases separately, then compares 128 inputs with a linked native driver
 and both execution engines before and after optimization. Each case can
 throw from a local invoke or from a callee. A second native test mixes
 `int` and `double` payloads in the same module at -O0 and -O2, checking
 a skipped handler, a multi-clause handler, a trailing catch-all and
 rethrow after updating the caught object by reference. The same test
-exercises all 14 descriptors on a single landing pad. Each handler adds
+exercises all 15 descriptors on a single landing pad. Each handler adds
 a distinct offset so that dispatch errors between equal-width payloads
 remain observable. The generated driver checks after every successful
 return that no pending exception, guest bytes, allocation slots or stack
@@ -40,12 +53,12 @@ Raising an exception restores each exited frame's stack mark and passes the
 guest pointer to the nearest saved unwind successor. A landing pad must be
 the first non-phi instruction in that block, which can only be entered on
 an unwind edge. Its `{ ptr, i32 }` value carries the object and a selector
-that identifies a matching scalar type, zero for cleanup or 15 for a
+that identifies a matching scalar type, zero for cleanup or 16 for a
 trailing catch-all. Each tagged allocation retains its type across
 cleanup and rethrow. Throw checks the allocation size against the
 descriptor. A nonmatching catch without cleanup leaves the exception
 pending and continues unwinding. The [selector check](../proofs/unwind.py)
-compares the runtime bit test to 14 explicit type comparisons across
+compares the runtime bit test to 15 explicit type comparisons across
 every 16-bit catch mask, including cleanup, catch-all and propagation
 fallbacks. It requires counterexamples for a shifted mask and a dropped
 fallback. A cleanup

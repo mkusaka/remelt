@@ -113,7 +113,7 @@ a function `move_bytes(dst, src, count)` returning the destination, use
 For x86-64 Linux, Clang can lower a large struct to a hidden result slot
 and one or more private by-value copies. With
 [these conventions](record-abi.md), both the header and object generator
-can recover a dense sequence of integer, float and double fields. For
+can recover a flat sequence of integer, float and double fields. For
 example, with `Triple shift(Triple, double)` and a three-double
 `Triple`, use `{"shift": {}}`. The result storage and argument byte counts
 come from the record types. The client uses ordinary C values. The
@@ -127,9 +127,21 @@ The [fixture](../tests/record_abi.rs) covers both a three-double record
 and a mixed integer and floating record, including unchanged object
 code relinked against the generated definitions.
 
-This mode requires flat, naturally aligned records with no internal or
-trailing padding. Exclude pointers, nested aggregates, unions, arrays,
-bit fields, packed layouts and custom attributes. Other parameters can include
+This mode requires flat, naturally aligned records. By default it
+rejects memory records with internal or trailing padding. If only named
+field values are observable, a profile can opt into zero padding for a
+function. For example, given `typedef struct { int id; double weight;
+short delta; } Padded;` and `Padded adjust(Padded, int);`, use
+`{"adjust":{"padding":"zero"}}`. The adapter copies each field with
+`memcpy` at its checked offset into a zeroed byte array. The guest sees
+zero bytes in the gaps. For a padded result, only the named fields are
+copied out after a successful call.
+
+The option applies to all padded memory records of that function.
+Do not use it with code relying on raw record representations or
+padding contents. Guest copies containing uninitialized bytes can
+still trap during output validation. Exclude pointers, nested aggregates,
+unions, arrays, bit fields, packed layouts and custom attributes. Other parameters can include
 scalars and profiled data pointers. Index explicit pointers from zero
 in the original C prototype, excluding the hidden result slot.
 For example, `Triple combine(Triple, const double *, double *)` with
@@ -147,14 +159,43 @@ field offset, the overall size and alignment. It reads split arguments
 by field and initializes the result span before use. Natural padding
 between and after fields is supported for this register form.
 
+Clang also combines two 8-bit, two 16-bit or two 32-bit integer fields
+into one wider integer register on x86-64 Linux. The adapter handles
+these dense argument and result pairs by copying the object bytes
+between an unsigned word and the C record. It verifies the exact word
+width against Clang and checks offsets, alignment and size. The
+[upstream test](compat-records.md) calls musl `div` through an original
+`div_t` prototype with two signed 32-bit fields.
+
 Use the same trusted original declaration, target and ABI options as
 the translated module. Two LLVM scalar operands alone cannot distinguish
 a source struct from two scalar parameters. The generator separately
 asks Clang to lower references to the selected C declarations. It
 compares the resulting ABI with the actual LLVM signature before
-writing the header or object. This catches pairs that Clang packs into
-one integer or vector register and cases where earlier arguments force
+writing the header or object. This catches mismatches between
+one integer, separate scalars, a vector and cases where earlier arguments force
 a record onto the stack. The check does not execute any C input.
+
+## Verifying combined integer fields
+
+Run `bash scripts/prove-c-buffer.sh` with Clang 19 and CBMC 6.11.0.
+The [record checker](../proofs/integer_records.py) compiles a C identity
+function for each pair width, translates the LLVM input, generates a
+binding and includes the resulting header unchanged. CBMC checks the
+actual C packing and unpacking operations. A stub replaces the checked
+Rust call. It requires the exact packed input word and fuel value and
+returns an independent arbitrary result and status. The caller checks
+the low signed and high unsigned fields separately against shifts and
+casts. A test replacement for `abort` checks a nonzero status and one
+call before ending that path.
+
+Each width requires the complete set of 27 successful properties.
+Four negative controls per width must fail exactly the expected checks.
+They flip a packed argument bit, corrupt the low or high result field,
+or invert the status test. The scope is the inline C adapter on LP64
+x86-64 with one signed and one unsigned field of equal width. The
+Rust implementation, compiler correctness, linking and execution of
+the real abort function remain outside these checks.
 
 ## Scope
 

@@ -85,7 +85,8 @@ pub fn abi_signatures(input: &str) -> Result<Vec<Option<AbiSignature>>, String> 
 }
 
 /// Record the original byval and sret positions separately from the checked
-/// span ABI. Only dense, flat numeric records can be reconstructed from C.
+/// span ABI. The C adapter checks offsets and requires explicit padding
+/// handling for non-dense records.
 pub fn abi_record_arguments(
     input: &str,
 ) -> Result<BTreeMap<String, BTreeMap<usize, String>>, String> {
@@ -98,25 +99,15 @@ pub fn abi_record_arguments(
             continue;
         }
         let mut fields = Vec::new();
-        let mut bytes = 0usize;
-        let mut align = 1;
         while let Ok(ty) = c.ty() {
             let word = match ty {
                 Ty::Int(w @ (8 | 16 | 32 | 64)) => format!("i{w}"),
                 Ty::Float(w) => format!("f{w}"),
                 _ => break,
             };
-            let width = ty.bytes()?;
-            if !bytes.is_multiple_of(width) {
-                break;
-            }
-            bytes += width;
-            align = align.max(width);
             fields.push(word);
             if c.take("}") {
-                if bytes.is_multiple_of(align) {
-                    records.insert(name, fields.join(","));
-                }
+                records.insert(name, fields.join(","));
                 break;
             }
             if !c.take(",") {

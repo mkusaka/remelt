@@ -63,6 +63,7 @@ pub enum Inst {
     Invoke(Option<usize>, InvokeTarget, Vec<Val>, usize, usize),
     /// Associate a scalar descriptor and expected byte count with a new payload.
     ExceptionTag(Val, u8, u8),
+    CatchValue(usize, Val),
     /// Object, selector, accepted type mask and fallback selector.
     Landing(usize, usize, u16, Option<u8>),
     /// Start or resume unwinding with a guest exception object.

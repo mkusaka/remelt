@@ -182,6 +182,14 @@ Triple shift(Triple, double);
 Triple combine(Triple, const double *, double *);
 struct Sample make_sample(unsigned long, double);
 double measure(struct Sample);
+typedef struct { int id; double weight; short delta; } Padded;
+Padded adjust(Padded, int);
+typedef struct { int x; unsigned y; } Counter;
+Counter change(Counter, int);
+typedef struct { signed char x; unsigned char y; } Tiny;
+typedef struct { short x; unsigned short y; } Half;
+Tiny pass_tiny(Tiny);
+Half pass_half(Half);
 typedef struct { int n; double x; } Pair;
 Pair step(Pair, int);
 double magnitude(Pair);
@@ -206,6 +214,15 @@ struct Sample make_sample(unsigned long id, double x) {
 Pair step(Pair p, int k) { p.n += k; p.x += k; return p; }
 double magnitude(Pair p) { return p.n + p.x; }
 double measure(struct Sample s) { return s.id + s.weight + s.value + s.delta; }
+Tiny pass_tiny(Tiny t) { return t; }
+Half pass_half(Half t) { return t; }
+Counter change(Counter v, int k) { v.x += k; v.y += 42u; return v; }
+Padded adjust(Padded v, int k) {
+    v.id += k;
+    v.weight *= 2;
+    v.delta -= 1;
+    return v;
+}
 "#,
     )
     .unwrap();
@@ -229,6 +246,19 @@ int main(void) {
         struct Sample s = make_sample(i, i*0.25);
         assert(s.id == i && s.weight == i*0.25 && s.value == 1.5f && s.delta == -3);
         assert(measure(s) == 1.25*i - 1.5);
+        Tiny tiny = { (signed char)((int)i - 128), (unsigned char)(255-i) };
+        Tiny a = pass_tiny(tiny);
+        assert(a.x == tiny.x && a.y == tiny.y);
+        Half half = { (short)((int)i - 32768), (unsigned short)(65535-i) };
+        Half b = pass_half(half);
+        assert(b.x == half.x && b.y == half.y);
+        Counter c = { (int)i - 255, 0xffffffffu - i };
+        Counter changed = change(c, -17);
+        assert(changed.x == (int)i - 272 && changed.y == 41u-i);
+        Padded input = { (int)i, i*0.5, -3 };
+        Padded output = adjust(input, -17);
+        assert(output.id == (int)i - 17 && output.weight == i && output.delta == -4);
+        assert(input.id == (int)i && input.delta == -3);
     }
 }
 "#,
@@ -236,7 +266,7 @@ int main(void) {
     .unwrap();
     fs::write(
         w.0.join("profile.json"),
-        r#"{"step":{},"magnitude":{},"shift":{},"measure":{},"make_sample":{},"combine":{"bytes":{"1":8,"2":8}}}"#,
+        r#"{"pass_tiny":{},"pass_half":{},"change":{},"adjust":{"padding":"zero"},"step":{},"magnitude":{},"shift":{},"measure":{},"make_sample":{},"combine":{"bytes":{"1":8,"2":8}}}"#,
     )
     .unwrap();
     w.run(Command::new(&clang).args(["-std=c11", "-O2", "-c", "client.c", "-o", "client.o"]));
@@ -251,6 +281,23 @@ int main(void) {
         "-o",
         "package",
     ]));
+    for profile in [
+        r#"{"adjust":{}}"#,
+        r#"{"adjust":{"padding":"copy"}}"#,
+        r#"{"shift":{"padding":"zero"}}"#,
+    ] {
+        fs::write(w.0.join("bad.json"), profile).unwrap();
+        assert!(
+            !Command::new("python3")
+                .current_dir(&w.0)
+                .args(["package/bindings.py", "api.h", "bad.json", "--clang"])
+                .arg(&clang)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
     let api = fs::read_to_string(w.0.join("api.h")).unwrap();
     for bad in [
         "unsigned long x, y, z",

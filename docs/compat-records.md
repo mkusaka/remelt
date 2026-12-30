@@ -10,7 +10,8 @@ bash scripts/compat-records.sh
 bash scripts/compat-records.sh 2
 ```
 
-The script uses musl [ldiv](https://github.com/ifduyue/musl/blob/0784374d561435f7c787a555aeab8ede699ed298/src/stdlib/ldiv.c),
+The script uses musl [div](https://github.com/ifduyue/musl/blob/0784374d561435f7c787a555aeab8ede699ed298/src/stdlib/div.c),
+[ldiv](https://github.com/ifduyue/musl/blob/0784374d561435f7c787a555aeab8ede699ed298/src/stdlib/ldiv.c),
 [lldiv](https://github.com/ifduyue/musl/blob/0784374d561435f7c787a555aeab8ede699ed298/src/stdlib/lldiv.c)
 and [bsearch](https://github.com/ifduyue/musl/blob/0784374d561435f7c787a555aeab8ede699ed298/src/stdlib/bsearch.c),
 plus the Emscripten [search client](https://github.com/emscripten-core/emscripten/blob/ab283022f41d6c179f21bd97e3e520fbc09004e1/test/core/test_bsearch.c)
@@ -23,13 +24,14 @@ Neither the upstream sources nor their LLVM instructions are edited.
 
 ## Comparisons
 
-- A single downstream C object directly calls `ldiv`, `lldiv` and an
+- A single downstream C object directly calls `div`, `ldiv`, `lldiv` and an
   ordering function. The script checks its unresolved symbols, then
   relinks it with native objects and the generated archive using
-  [object bindings](c-bindings.md#relinking-an-existing-object). Both
-  functions return two signed integer fields in registers. The client
-  checks both fields against C division and remainder on 155 defined
-  pairs, including positive and negative extremes. It skips division
+  [object bindings](c-bindings.md#relinking-an-existing-object). Clang
+  returns the two 32-bit fields of `div_t` in one register and each
+  64-bit pair in two registers. The client checks both fields against
+  C division and remainder on 155 defined pairs per integer width,
+  including positive and negative extremes. It skips division
   by zero and the overflowing signed division.
 - For 72 seeds, the ordering function fills zero through seventeen
   quotient and remainder records, sorts them with a two-field comparator

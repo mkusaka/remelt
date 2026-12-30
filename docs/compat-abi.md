@@ -83,3 +83,33 @@ unreachable. [Regression tests](../tests/abi.rs) cover leading, middle
 and trailing pointers, multiple-pointer rejection and both register-only
 backends. Ordinary leading-buffer calls use a compile-time position of
 zero and skip the rearrangement.
+
+## Buffer argument storage
+
+The interpreter and ordinary machine backend keep the guest buffer
+token and up to fifteen scalar arguments on the stack. Longer lists
+use a vector. This saves the argument allocation only. Guest memory
+and frames can still allocate. Register-only control flow has at most
+128 argument registers, so its buffer adapter uses 128 inline slots.
+Oversize lists still reach the existing argument and name checks
+after the input fuel charge.
+
+The [Kani harness](../scripts/prove-buffer.sh) checks one arbitrary
+base and three scalar words with both four inline slots and three
+slots plus heap storage. It checks order, length and return forwarding.
+[Machine tests](../tests/buffer.rs) also pass 15, 16 and 128 scalars
+through both engines and verify a guest write and the final scalar.
+
+A local x86-64 Linux test used the same compiler versions, timing loop,
+allocation hooks and inputs as the [record measurements](compat-records.md).
+A synthetic LLVM function took a numerator, an unused pointer and a
+denominator. It branched on a zero denominator, returning zero there
+and otherwise returning the wrapping sum of signed quotient and
+remainder. A Rust wrapper called `run_with_buffer_at::<1>` with a
+one-byte slice and 10,000 fuel, returning this sum in the first
+field and zero in the second. The checksum remained
+`12410368679114234577`. Over 150,000 calls the linker hooks recorded
+150,000 allocations before the change and zero afterwards. Seven
+alternating samples gave median process CPU times of 74.91 and
+68.00 ns per call respectively. The ranges of 28.46–274.78 and
+36.07–208.58 ns overlap substantially.

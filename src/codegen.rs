@@ -37,6 +37,7 @@ fn leaf_layout(module: &Module) -> Option<(usize, usize)> {
                     | Cond(_, _, 0)
                     | Call(..)
                     | Invoke(..)
+                    | CatchValue(..)
                     | ExceptionTag(..)
                     | Landing(..)
                     | Raise(..)
@@ -181,11 +182,11 @@ pub fn run_with_buffer_at<const POS: usize>(name:&str,bytes:&mut [u8],args:&[u64
     let size = bytes.len() as u64;
     let mut remaining = fuel.checked_sub(size).ok_or("out of fuel")?;
     if bytes.len() > MEMORY_LIMIT { return Err("memory limit".into()); }
-    let mut all = Vec::with_capacity(args.len() + 1);
-    all.push(1u64 << 32);
-    all.extend_from_slice(args);
-    if POS != 0 { position_buffer(&mut all, POS)?; }
-    let value = direct(name,&all,&mut remaining).unwrap_or(Err("unknown function"))?;
+    // The register-only backend admits at most 128 argument registers.
+    let value = buffer_arguments::<128>(1u64 << 32,args,|all|{
+        if POS != 0 { position_buffer(all, POS)?; }
+        direct(name,all,&mut remaining).unwrap_or(Err("unknown function"))
+    })?;
     remaining.checked_sub(size).ok_or("out of fuel")?;
     Ok(value)
 }
@@ -567,6 +568,7 @@ impl Default for Instance { fn default()->Self { Self::new() } }
                         expr(c)
                     ),
                     Phi(..) => return Err("late phi".into()),
+                    CatchValue(d,v) => writeln!(s,"r[{d}] = m.catch_value({})?;",expr(v)),
                     ExceptionTag(v,tag,n) => writeln!(s,"m.tag_exception({}, {tag}, {n})?;",expr(v)),
                     Landing(d,selector,mask,default) => {
                         writeln!(s, "let Some((object,tag)) = m.enter_pad({mask},{default:?})? else {{").unwrap();

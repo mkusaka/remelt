@@ -1372,6 +1372,9 @@ impl Decoder<'_, '_> {
             }
             "\x01exception.alloc" => Inst::Malloc(self.define(dst, Ty::Ptr)?, Val::Imm(4)),
             "\x01exception.free" if dst.is_none() => Inst::Free(self.pointer(&mut c)?),
+            "\x01exception.value" => {
+                Inst::CatchValue(self.define(dst, Ty::Ptr)?, self.pointer(&mut c)?)
+            }
             "\x01exception.tag" if dst.is_none() => {
                 let tag = int_literal(c.next()?, 8)? as u8;
                 let bytes = int_literal(c.next()?, 8)? as u8;
@@ -1484,6 +1487,9 @@ impl Decoder<'_, '_> {
                         | "true"
                 ) {
                     return Err("unknown float comparison".into());
+                }
+                if c.0.trim_start().starts_with('<') {
+                    return self.vector_compare(&format!("f{pred}"), c, dst);
                 }
                 let t = c.ty()?;
                 let x = self.merge_operand(&mut c, t)?;

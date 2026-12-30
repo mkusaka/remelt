@@ -20,14 +20,16 @@ fail on a different entry.
 ## Claim
 
 For every vector of u64 input words for which the LLVM function has a
-defined integer return, the optimized Rust consumer of its fixed entry
+defined integer return, the optimized Rust consumer of its generated entry
 at maximum fuel returns the zero-extended LLVM bit pattern. The reference
 uses each parameter's declared low bits. The consumer receives the entire
 u64 vector. The checker requires at least one defined input for each entry.
 
 1. Read one snapshot for both LLVM and Remelt. Assemble and disassemble
    the reference with LLVM. Run Remelt twice on the unmodified snapshot.
-2. For each mode and selected function, check its generated name constant.
+2. For a fixed entry, check the generated name constant. When only name
+   dispatch is available, use the public `run` interface with a compile-time
+   name. Encode each ASCII byte as a Rust string escape.
    Compile the generated Rust and a fixed-arity consumer with rustc at
    optimization level 3. Pass `u64::MAX` as fuel and encode a successful
    return as a zero-extended u128. Encode traps as 2^64 so no valid value
@@ -56,6 +58,62 @@ This proves coverage for that input module and limit. Increasing N can
 help if the optimized consumer uses more blocks than the source.
 Exploration above 2,048 block visits per graph fails without a result.
 
+## Private stack storage
+
+For a single basic block the reference can also contain private
+`alloca` objects of type i8, i16, i32 or i64. Each object has a separate
+symbolic slot. A full-width store replaces its value and poison condition.
+A load reads the last stored value. The pointer must be the allocation
+base, its alignment must cover the specified access and the load must
+follow a store. Uninitialized loads, different widths, volatile or atomic
+accesses, derived addresses and pointer escapes are outside the model.
+Use the same command on unmodified Clang output from `-O0`.
+
+The input goes to Remelt unchanged. This covers a stack-backed dispatcher
+when rustc can eliminate all storage, and a promoted fixed entry when
+Remelt can eliminate it. The checker still rejects residual memory
+operations in the consumer. A control compares two slots and an
+overwrite against a register-only expression, then requires a mismatch
+for the result of reading a stale value.
+
+### Reproduce the private-slot checks
+
+The first input comes from this C source at Clang 19 optimization level
+zero. Pass the complete compiler output directly to the validator.
+
+```sh
+cat > slot.c <<'C'
+unsigned sum(unsigned a, unsigned b) {
+    unsigned r = a + b;
+    return r ^ (a >> 3);
+}
+C
+clang -O0 -S -emit-llvm slot.c -o slot.ll
+python3 -B proofs/validate.py target/debug/remelt z3 slot.ll
+```
+
+The second input is hand-written LLVM assembly with one private object.
+It isolates the write followed by a read from the same address.
+
+```sh
+cat > stack.ll <<'IR'
+define i32 @slot(i32 %x, i32 %y) {
+  %p = alloca i32, align 4
+  store i32 %x, ptr %p, align 4
+  %v = load i32, ptr %p, align 4
+  %r = add i32 %v, %y
+  ret i32 %r
+}
+IR
+python3 -B proofs/validate.py target/debug/remelt z3 stack.ll
+```
+
+Both examples use the public name dispatcher in default mode and the
+fixed entry after promotion in optimized mode. The no-file CI invocation
+also includes a hand-written two-object case with a repeated store.
+Success at maximum fuel leaves allocation limits and low-fuel behavior
+to the separate runtime proofs.
+
 ## Scope and trust
 
 The accepted graphs are closed and use scalar integer arguments
@@ -81,10 +139,10 @@ also introduce unsupported forms. Rejection alone does not imply a wrong
 translation.
 
 The trusted base includes LLVM parsing and verification, Rust compilation,
-the checker and Z3. The proof covers direct fixed entries for a concrete
-module on the current host toolchain. It does not establish a theorem
+the checker and Z3. The proof covers a concrete entry on the current
+host toolchain. It does not establish a theorem
 about all modules, dynamic name dispatch, low-fuel behavior, native
-calling conventions, memory effects or unwinding. Keep the independent
+calling conventions, externally visible memory effects or unwinding. Keep the independent
 native differential tests and bounded fuel checks.
 
 The no-file invocation used by CI checks a composed arithmetic function and

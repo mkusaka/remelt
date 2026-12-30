@@ -4,7 +4,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-def generate(compiler,work,w,flags):
+def generate(compiler,work,w,flags, lane=None):
     ty, t = ("float","f32") if w == 32 else ("double","f64")
     mod = []
     bridges = []
@@ -18,13 +18,33 @@ def generate(compiler,work,w,flags):
         expr = (f"call {ty} @llvm.{op}.{t}({params})" if op=="fma" or op in unary
                 else f"{op} {ty} " + ", ".join(f"%{a}" for a in names))
         expected[op] = (ty, ty, names, expr)
-        mod.append(f"define {ty} @op{i}({params}) {{\n %r = {expr}\n ret {ty} %r\n}}\n")
+        if lane is None:
+            instructions = f"%r = {expr}"
+            fuel = 2
+        else:
+            # Place the symbolic argument in only the selected lane.
+            # The other lane contains exact 1.0 bit patterns.
+            vector = f"<2 x {ty}>"
+            instructions = ""
+            for a in names:
+                instructions += (f"%v{a} = insertelement {vector} <{ty} 1.0, {ty} 1.0>, "
+                                 f"{ty} %{a}, i32 {lane}\n ")
+            if op=="fma" or op in unary:
+                operands = ", ".join(f"{vector} %v{a}" for a in names)
+                signature = ", ".join([vector]*count)
+                mod.append(f"declare {vector} @llvm.{op}.v2{t}({signature})\n")
+                operation = f"call {vector} @llvm.{op}.v2{t}({operands})"
+            else:
+                operation = f"{op} {vector} " + ", ".join(f"%v{a}" for a in names)
+            instructions += f"%pair = {operation}\n %r = extractelement {vector} %pair, i32 {lane}"
+            fuel = count + 4
+        mod.append(f"define {ty} @op{i}({params}) {{\n {instructions}\n ret {ty} %r\n}}\n")
         args = ", ".join(f"{a}: {t}" for a in names)
         bits = ", ".join(f"{a}.to_bits() as u64" for a in names)
         bridges.append(f"#[inline(never)] pub fn probe_{op}({args})->{t} {{\n"
-                       f" {t}::from_bits(entry_{i}(&[{bits}],2).unwrap() as u{w})\n}}\n")
+                       f" {t}::from_bits(entry_{i}(&[{bits}],{fuel}).unwrap() as u{w})\n}}\n")
     other = 96 - w
-    for kind in ("uitofp", "sitofp", "fpext" if w == 64 else "fptrunc"):
+    for kind in (() if lane is not None else ("uitofp", "sitofp", "fpext" if w == 64 else "fptrunc")):
         integer = kind in ("uitofp","sitofp")
         for size in ((8,16,32,64) if integer else (other,)):
             index = len(mod)
@@ -82,18 +102,19 @@ def main(compiler):
     with tempfile.TemporaryDirectory() as work:
         for w in (32,64):
             for flags in ([],["--opt"]):
-                ir, expected = generate(compiler, Path(work), w, flags)
-                check(ir,expected)
-                # A genuine semantic change at a half-integer must fail.
-                wrong = re.sub(r"@llvm\.(?:roundeven|rint)\.", "@llvm.round.", ir)
-                try:
-                    check(wrong, expected)
-                except ValueError as error:
-                    if not str(error).startswith("roundeven:"):
-                        raise
-                else:
-                    raise ValueError("missed ties-away mutation")
-                print(w, flags, len(expected)-1, "identical LLVM bodies and one nearest-even check")
+                for lane in (None,0,1):
+                    ir, expected = generate(compiler, Path(work), w, flags, lane)
+                    check(ir,expected)
+                    # A genuine semantic change at a half-integer must fail.
+                    wrong = re.sub(r"@llvm\.(?:roundeven|rint)\.", "@llvm.round.", ir)
+                    try:
+                        check(wrong, expected)
+                    except ValueError as error:
+                        if not str(error).startswith("roundeven:"):
+                            raise
+                    else:
+                        raise ValueError("missed ties-away mutation")
+                    print(w, flags, lane, len(expected)-1, "identical LLVM bodies and one nearest-even check")
 
 
 if __name__ == "__main__":

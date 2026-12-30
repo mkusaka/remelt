@@ -46,6 +46,24 @@ fn region_pointer_and_scalar() {
 
 #[kani::proof]
 #[kani::unwind(8)]
+fn inline_and_spilled_arguments() {
+    let args: [u64; 3] = kani::any();
+    let base: u64 = kani::any();
+    let result: u64 = kani::any();
+    let verify = |words: &mut [u64]| {
+        assert_eq!(words.len(), 4);
+        assert_eq!(words[0], base);
+        for i in 0..3 {
+            assert_eq!(words[i+1], args[i]);
+        }
+        Ok(result)
+    };
+    assert_eq!(buffer_arguments::<4>(base, &args, verify), Ok(result));
+    assert_eq!(buffer_arguments::<3>(base, &args, verify), Ok(result));
+}
+
+#[kani::proof]
+#[kani::unwind(8)]
 fn positioned_guest_pointer() {
     let original: [u64; 5] = kani::any();
     let mut all = original;

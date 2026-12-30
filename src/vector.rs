@@ -1,4 +1,4 @@
-//! Fixed integer vector operands lower directly into scalar instructions.
+//! Fixed numeric vector operands lower directly into scalar instructions.
 //! No generated names or reparsing of synthetic LLVM source.
 use super::*;
 
@@ -6,6 +6,33 @@ use super::*;
 struct Shape {
     n: usize,
     w: u32,
+    float: bool,
+}
+
+impl Shape {
+    fn new(n: usize, ty: Ty) -> Parsed<Self> {
+        match ty {
+            Ty::Int(w) => Ok(Self { n, w, float: false }),
+            Ty::Float(w @ (32 | 64)) => Ok(Self { n, w, float: true }),
+            _ => Err("expected numeric lane".into()),
+        }
+    }
+    fn ty(self) -> Ty {
+        if self.float {
+            Ty::Float(self.w)
+        } else {
+            Ty::Int(self.w)
+        }
+    }
+    fn literal(self, s: &str) -> Parsed<u64> {
+        if !self.float {
+            return int_literal(s, self.w);
+        }
+        match float_constant(s, self.w)? {
+            Val::Imm(x) => Ok(x),
+            _ => Err("expected constant floating lane".into()),
+        }
+    }
 }
 
 // Only insertion and permutation may retain an unobserved poison lane.
@@ -37,12 +64,12 @@ impl<'a> Cursor<'a> {
             .parse::<usize>()
             .map_err(|_| "invalid vector length")?;
         c.expect("x")?;
-        let w = c.ty()?.integer()?;
+        let shape = Shape::new(n, c.ty()?)?;
         c.end()?;
-        if !(1..=16).contains(&n) || !matches!(w, 1 | 8 | 16 | 32 | 64) {
+        if !(1..=16).contains(&n) || !matches!(shape.w, 1 | 8 | 16 | 32 | 64) {
             return Err("unsupported vector shape".into());
         }
-        Ok(Shape { n, w })
+        Ok(shape)
     }
 
     // With default LLVM vector alignment a power-of-two byte extent
@@ -51,7 +78,7 @@ impl<'a> Cursor<'a> {
         &mut self,
         layout: StructLayout,
     ) -> Parsed<(usize, Option<usize>)> {
-        let Shape { n, w } = self.shape()?;
+        let Shape { n, w, .. } = self.shape()?;
         let bits = n * w as usize;
         if !layout.default_vectors || bits < 8 || !bits.is_power_of_two() {
             return Err("unsupported vector storage layout".into());
@@ -65,10 +92,10 @@ impl<'a> Cursor<'a> {
         }
         if self.take("splat") {
             self.expect("(")?;
-            if self.ty()? != Ty::Int(shape.w) {
+            if self.ty()? != shape.ty() {
                 return Err("vector splat type mismatch".into());
             }
-            let x = int_literal(self.next()?, shape.w)?;
+            let x = shape.literal(self.next()?)?;
             self.expect(")")?;
             return Ok(vec![Some(x); shape.n]);
         }
@@ -78,13 +105,13 @@ impl<'a> Cursor<'a> {
             if i > 0 {
                 c.expect(",")?;
             }
-            if c.ty()? != Ty::Int(shape.w) {
+            if c.ty()? != shape.ty() {
                 return Err("vector lane type mismatch".into());
             }
             lanes.push(if c.take("poison") {
                 None
             } else {
-                Some(int_literal(c.next()?, shape.w)?)
+                Some(shape.literal(c.next()?)?)
             });
         }
         c.end()?;
@@ -225,8 +252,8 @@ impl Decoder<'_, '_> {
             return Err("unsupported vector reduction".into());
         }
         c.expect("(")?;
-        let shape @ Shape { n, w } = c.shape()?;
-        if ret != Ty::Int(w) || suffix != format!("{n}i{w}") {
+        let shape @ Shape { n, w, .. } = c.shape()?;
+        if shape.float || ret != Ty::Int(w) || suffix != format!("{n}i{w}") {
             return Err("vector reduction type mismatch".into());
         }
         let lanes = self.vector_operand(&mut c, shape)?;
@@ -330,13 +357,7 @@ impl Decoder<'_, '_> {
         scalar: Option<(Ty, Val)>,
     ) -> Parsed<Inst> {
         let (from, values) = if let Some((ty, x)) = scalar {
-            (
-                Shape {
-                    n: 1,
-                    w: ty.integer()?,
-                },
-                vec![Some(x)],
-            )
+            (Shape::new(1, ty)?, vec![Some(x)])
         } else {
             let shape = c.shape()?;
             let values = self.vector_operand(&mut c, shape)?;
@@ -347,10 +368,7 @@ impl Decoder<'_, '_> {
         let to = if vector {
             c.shape()?
         } else {
-            Shape {
-                n: 1,
-                w: c.ty()?.integer()?,
-            }
+            Shape::new(1, c.ty()?)?
         };
         c.end()?;
         if from.n * from.w as usize != to.n * to.w as usize {
@@ -359,7 +377,7 @@ impl Decoder<'_, '_> {
         let lanes = self.repack(values, from.w, to.w)?;
         if !vector {
             return Ok(Inst::Cast(
-                self.define(dst, Ty::Int(to.w))?,
+                self.define(dst, to.ty())?,
                 "bitcast".into(),
                 to.w,
                 concrete(lanes[0])?,
@@ -421,6 +439,9 @@ impl Decoder<'_, '_> {
         dst: Option<usize>,
     ) -> Parsed<Inst> {
         let shape = c.shape()?;
+        if shape.float != pred.starts_with('f') {
+            return Err("vector comparison type mismatch".into());
+        }
         let a = self.vector_operand(&mut c, shape)?;
         c.expect(",")?;
         let b = self.vector_operand(&mut c, shape)?;
@@ -441,7 +462,11 @@ impl Decoder<'_, '_> {
         self.vectors.insert(
             id,
             Vector {
-                shape: Shape { n: shape.n, w: 1 },
+                shape: Shape {
+                    n: shape.n,
+                    w: 1,
+                    float: false,
+                },
                 lanes,
             },
         );
@@ -457,7 +482,7 @@ impl Decoder<'_, '_> {
         dst: Option<usize>,
     ) -> Parsed<Inst> {
         let mut shape = c.shape()?;
-        let Shape { n, w } = shape;
+        let Shape { n, w, .. } = shape;
         let mut lanes = Vec::with_capacity(n);
         match op {
             "phi" => lanes = self.phi_lanes(&mut c, shape)?,
@@ -514,7 +539,12 @@ impl Decoder<'_, '_> {
                 let source = self.vector_operand(&mut c, shape)?;
                 c.expect("to")?;
                 let target = c.shape()?;
-                if target.n != n || w == target.w || (op == "trunc") != (w > target.w) {
+                if shape.float
+                    || target.float
+                    || target.n != n
+                    || w == target.w
+                    || (op == "trunc") != (w > target.w)
+                {
                     return Err("invalid vector cast shape".into());
                 }
                 for lane in source {
@@ -534,7 +564,7 @@ impl Decoder<'_, '_> {
                 lanes = self.vector_operand(&mut c, shape)?;
                 c.expect(",")?;
                 let (ty, x) = self.typed(&mut c)?;
-                if ty != Ty::Int(w) {
+                if ty != shape.ty() {
                     return Err("inserted lane type mismatch".into());
                 }
                 let index = self.lane_index(&mut c, n)?;
@@ -567,7 +597,7 @@ impl Decoder<'_, '_> {
                 let index = self.lane_index(&mut c, n)?;
                 c.end()?;
                 let Val::Imm(i) = index else {
-                    let out = self.define(dst, Ty::Int(w))?;
+                    let out = self.define(dst, shape.ty())?;
                     let mut value = Val::Poison;
                     for (i, lane) in values.into_iter().enumerate() {
                         let selected = self.lane_test("eq", index, i)?;
@@ -587,7 +617,7 @@ impl Decoder<'_, '_> {
                 };
                 let x = concrete(values[i as usize])?;
                 return Ok(Inst::Cast(
-                    self.define(dst, Ty::Int(w))?,
+                    self.define(dst, shape.ty())?,
                     "bitcast".into(),
                     w,
                     x,
@@ -603,7 +633,7 @@ impl Decoder<'_, '_> {
                 sources.extend(self.vector_operand(&mut c, shape)?);
                 c.expect(",")?;
                 let mask = c.shape()?;
-                if mask.w != 32 {
+                if mask.float || mask.w != 32 {
                     return Err("expected i32 shuffle mask".into());
                 }
                 for idx in c.constants(mask)? {
@@ -616,8 +646,62 @@ impl Decoder<'_, '_> {
                 }
                 shape.n = mask.n;
             }
-            "add" | "sub" | "mul" | "and" | "or" | "xor" | "shl" | "ashr" | "lshr" | "udiv"
-            | "sdiv" | "urem" | "srem" | "call" => {
+            "call" if shape.float => {
+                let name = c.name('@')?;
+                let (kind, suffix) = name
+                    .strip_prefix("llvm.")
+                    .and_then(|x| x.split_once(".v"))
+                    .ok_or("expected floating vector intrinsic")?;
+                if self.signatures.contains_key(name) || suffix != format!("{n}f{w}") {
+                    return Err("invalid floating vector intrinsic signature".into());
+                }
+                let arity = match kind {
+                    "fma" | "fmuladd" => 3,
+                    "fabs" | "sqrt" | "floor" | "ceil" | "round" | "roundeven" | "trunc" => 1,
+                    _ => return Err("unsupported floating vector intrinsic".into()),
+                };
+                c.expect("(")?;
+                let mut inputs = Vec::with_capacity(arity);
+                for i in 0..arity {
+                    if i > 0 {
+                        c.expect(",")?;
+                    }
+                    if c.shape()? != shape {
+                        return Err("floating vector argument type mismatch".into());
+                    }
+                    inputs.push(self.vector_operand(&mut c, shape)?);
+                }
+                c.expect(")")?;
+                if c.0.trim_start().starts_with('#') {
+                    c.next()?;
+                }
+                for i in 0..n {
+                    let d = self.temp_reg()?;
+                    let x = concrete(inputs[0][i])?;
+                    let inst = match kind {
+                        "fma" | "fmuladd" => {
+                            Inst::Fma(d, w, x, concrete(inputs[1][i])?, concrete(inputs[2][i])?)
+                        }
+                        "fabs" => Inst::Bin(d, "and".into(), w, x, Val::Imm((1u64 << (w - 1)) - 1)),
+                        _ => Inst::Unary(d, kind.into(), w, x),
+                    };
+                    self.lowered_prefix.push(inst);
+                    lanes.push(Some(Val::Reg(d)));
+                }
+            }
+            "fneg" if shape.float => {
+                for x in self.vector_operand(&mut c, shape)? {
+                    let tmp = self.temp_reg()?;
+                    self.lowered_prefix
+                        .push(Inst::Unary(tmp, op.into(), w, concrete(x)?));
+                    lanes.push(Some(Val::Reg(tmp)));
+                }
+            }
+            "fadd" | "fsub" | "fmul" | "fdiv" | "frem" | "add" | "sub" | "mul" | "and" | "or"
+            | "xor" | "shl" | "ashr" | "lshr" | "udiv" | "sdiv" | "urem" | "srem" | "call" => {
+                if shape.float != op.starts_with('f') {
+                    return Err("vector arithmetic type mismatch".into());
+                }
                 let mut kind = op;
                 if op == "call" {
                     let name = c.name('@')?;

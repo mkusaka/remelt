@@ -273,6 +273,12 @@ large:
         r#"
  fn main(){
    assert_eq!(run_with_buffer("choose", &mut [0; 2], &[], 10), Ok(1));
+   for n in [15,16,127,128,65535] {
+     let args = vec![1;n];
+     assert_eq!(run_with_buffer("choose", &mut [0;2], &args, 10),Err("argument count".into()));
+     assert_eq!(run_with_buffer("absent", &mut [0;2], &args, 10),Err("unknown function".into()));
+     assert_eq!(run_with_buffer("absent", &mut [0;2], &args, 1),Err("out of fuel".into()));
+   }
    assert_eq!(run_with_buffer("choose", &mut [0; 2], &[], 9), Err("out of fuel".into()));
    for x in 0..=255 {
      assert_eq!(run("choose",&[x],6),Ok(if x<10{x+1}else{x-1}));

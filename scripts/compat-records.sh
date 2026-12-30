@@ -40,6 +40,8 @@ fetch() {
 }
 musl=0784374d561435f7c787a555aeab8ede699ed298
 emscripten=ab283022f41d6c179f21bd97e3e520fbc09004e1
+fetch "${MUSL_ROOT:-}" ifduyue/musl "$musl" src/stdlib/div.c \
+    7ff1bca64c5a9a625819e138ad0de98d3888cf853d5a24d2ea5c2e9c7a0aa987
 fetch "${MUSL_ROOT:-}" ifduyue/musl "$musl" src/stdlib/ldiv.c \
     9dfb239a258ea96be56a7f264898cb91d480b4290848c8f97477a162952b5df0
 fetch "${MUSL_ROOT:-}" ifduyue/musl "$musl" src/stdlib/lldiv.c \
@@ -126,6 +128,19 @@ cat > client.c <<'C'
 _Static_assert(sizeof(long) == 8 && sizeof(ldiv_t) == 16 && sizeof(lldiv_t) == 16,
                "LP64 required");
 int main(void) {
+    static const int small[] = {
+        INT_MIN, INT_MIN+1, -65537, -4097, -17, -1, 0, 1, 17, 4097,
+        65537, INT_MAX-1, INT_MAX
+    };
+    for (size_t i=0; i<sizeof small / sizeof *small; ++i) {
+        for (size_t j=0; j<sizeof small / sizeof *small; ++j) {
+            int a=small[i], b=small[j];
+            if (!b || (a == INT_MIN && b == -1)) continue;
+            div_t x = div(a,b);
+            assert(x.quot == a/b && x.rem == a%b);
+            printf("%d %d\n", x.quot, x.rem);
+        }
+    }
     static const long values[] = {
         LONG_MIN, LONG_MIN+1, -4294967297L, -4097, -17, -1, 0, 1, 17, 4097,
         4294967297L, LONG_MAX-1, LONG_MAX
@@ -158,15 +173,15 @@ int main(void) {
 }
 C
 cat > profile.json <<'JSON'
-{"ldiv": {}, "lldiv": {}, "ordered": {"fuel": 500000}, "observe": {"fuel": 500000}}
+{"div": {}, "ldiv": {}, "lldiv": {}, "ordered": {"fuel": 500000}, "observe": {"fuel": 500000}}
 JSON
 # Compile this downstream client once and relink its unchanged object file.
 clang -std=c11 -O1 -fno-builtin -Wall -Wextra -Werror -c client.c -o client.o
 nm -u client.o > imports
-for symbol in ldiv lldiv ordered; do grep -Eq " U $symbol$" imports; done
+for symbol in div ldiv lldiv ordered; do grep -Eq " U $symbol$" imports; done
 for level in "$@"; do
     opt="-O${level#-O}"
-    for unit in ldiv lldiv bsearch test_bsearch order observe; do
+    for unit in div ldiv lldiv bsearch test_bsearch order observe; do
         clang -std=c11 "$opt" -fno-builtin -fno-inline -fno-vectorize -fno-slp-vectorize \
             -emit-llvm -c "$unit.c" -o "$unit.bc"
     done
@@ -178,9 +193,9 @@ for level in "$@"; do
     clang -fuse-ld=mold test_bsearch.bc bsearch.bc -o upstream
     ./upstream > native-search
     cmp expected native-search
-    clang -fuse-ld=mold client.o ldiv.bc lldiv.bc bsearch.bc order.bc -o native
+    clang -fuse-ld=mold client.o div.bc ldiv.bc lldiv.bc bsearch.bc order.bc -o native
     ./native > reference
-    test "$(wc -l < reference)" = 227
+    test "$(wc -l < reference)" = 382
 
     llvm-link -S test_bsearch.bc observe.bc -o model.ll
     grep -Eq '^declare .*@bsearch\(' model.ll
@@ -198,7 +213,7 @@ for index, word in enumerate(expected):
     if bits != value:
         sys.exit(f"guest bsearch mismatch at index {index}")
 PY
-    llvm-link -S model.ll bsearch.bc ldiv.bc lldiv.bc order.bc -o full.ll
+    llvm-link -S model.ll bsearch.bc div.bc ldiv.bc lldiv.bc order.bc -o full.ll
     grep -Eq '^define .*@bsearch\(' full.ll
     grep -Eq '^declare .*@qsort\(' full.ll
     "$compiler" emit full.ll --emit c-abi --opt -o package
@@ -216,6 +231,6 @@ PY
             cmp native-search search
         fi
     done
-    printf '%s matched 155 division pairs, 72 sorted arrays and 10 upstream search results\n' "$opt"
+    printf '%s matched 155 division pairs per integer width, 72 sorted arrays and 10 upstream search results\n' "$opt"
     rm -rf package
 done

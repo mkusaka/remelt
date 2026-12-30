@@ -1,5 +1,5 @@
-// Tags 1 through 14 identify complete LP64 scalar types. Zero selects
-// cleanup, and 15 selects the trailing catch-all clause.
+// Tags 1 through 15 identify types within a linked module. Zero selects
+// cleanup, and 16 selects the trailing catch-all clause.
 type ExceptionTypes<'a> = BTreeMap<&'a str, (u8, u8)>;
 fn exception_types(input: &str) -> Parsed<ExceptionTypes<'_>> {
     let mut types = BTreeMap::new();
@@ -25,6 +25,7 @@ fn exception_types(input: &str) -> Parsed<ExceptionTypes<'_>> {
             "y" => (12, 8),
             "f" => (13, 4),
             "d" => (14, 8),
+            "PKc" => (15, 8),
             _ => return Err("unsupported exception payload descriptor".into()),
         };
         if types.insert(name, (tag, bytes)).is_some() {
@@ -41,6 +42,13 @@ fn exception_edges(input: &str) -> Parsed<String> {
     use std::fmt::Write;
     let fail = || "unsupported C++ exception layout".to_string();
     let types = exception_types(input)?;
+    let linux_x64 = input.lines().any(|line| {
+        matches!(
+            strip_comment(line).trim(),
+            r#"target triple = "x86_64-pc-linux-gnu""#
+                | r#"target triple = "x86_64-unknown-linux-gnu""#
+        )
+    });
     let mut out = String::with_capacity(input.len());
     let mut lines = input
         .lines()
@@ -245,11 +253,11 @@ fn exception_edges(input: &str) -> Parsed<String> {
                     break;
                 };
                 let name = current.strip_prefix("catch ptr ").ok_or_else(fail)?;
-                if rethrowing.is_some() || active.is_some() || fallback == 15 {
+                if rethrowing.is_some() || active.is_some() || fallback == 16 {
                     return Err(fail());
                 }
                 if name == "null" {
-                    fallback = 15;
+                    fallback = 16;
                 } else {
                     let &(tag, _) = types.get(name).ok_or_else(fail)?;
                     let bit = 1u16 << tag;
@@ -292,7 +300,7 @@ fn exception_edges(input: &str) -> Parsed<String> {
             arg.attributes()?;
             let name = arg.next()?;
             let tag = if name == "null" {
-                15
+                16
             } else {
                 types.get(name).ok_or_else(fail)?.0
             };
@@ -309,7 +317,29 @@ fn exception_edges(input: &str) -> Parsed<String> {
             {
                 return Err(fail());
             }
-            writeln!(out, "{lhs} = getelementptr i8, ptr %{object}, i64 0").unwrap();
+            if types.contains_key("@_ZTIPKc") {
+                // A by-value const char* catch receives the stored guest
+                // pointer. Rethrow and end_catch still use the enclosing
+                // exception object, including when its payload is null.
+                writeln!(out, "{lhs} = \x01exception.value ptr %{object}").unwrap();
+                // Clang on Linux x64 binds a pointer reference through
+                // the original unwind header, not the adjusted result.
+                // The guest object already names the first payload byte.
+                if let Some((dest, source)) = lines.peek().and_then(|s| s.split_once(" = "))
+                    && let Some((base, offset)) = source
+                        .strip_prefix("getelementptr i8, ptr %")
+                        .and_then(|s| s.split_once(", "))
+                    && base == object
+                {
+                    if !linux_x64 || !matches!(offset, "i32 32" | "i64 32") {
+                        return Err(fail());
+                    }
+                    writeln!(out, "{dest} = getelementptr i8, ptr %{object}, i64 0").unwrap();
+                    lines.next();
+                }
+            } else {
+                writeln!(out, "{lhs} = getelementptr i8, ptr %{object}, i64 0").unwrap();
+            }
         } else if call.starts_with("call void @__cxa_end_catch(") {
             if !exception_args(call)?.is_empty() || !lhs.is_empty() {
                 return Err(fail());

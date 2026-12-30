@@ -2,7 +2,7 @@
 
 Only accept closed integer graphs with checked termination. Use LLVM to verify and print
 the input, then independently read the optimized rustc output for a public
-fixed entry. No Python eval and no user-provided names in generated code.
+entry. Dispatch names use byte escapes inside Rust string literals.
 """
 
 import argparse
@@ -165,6 +165,7 @@ class Block:
         w = int(width)
         require(1 <= w <= 128, "unsupported operand width")
         if value.startswith("%"):
+            require(value in self.env, "undefined register or unsupported pointer use")
             arg = self.env[value]
             require(arg.width == w, "operand width mismatch")
             return arg
@@ -373,7 +374,47 @@ def returned(block, end, ret, ranges):
     return extend(word.bits, 128-ret), conjunction(*validity)
 
 
-def graph(formula, fn):
+class PrivateSlots:
+    """Straight-line, nonescaping stack objects accessed at their base only."""
+
+    def __init__(self):
+        self.layout = {}
+        self.contents = {}
+
+    def access(self, pointer, width, alignment):
+        require(int(alignment) > 0, "invalid stack alignment")
+        require(pointer in self.layout, "access outside a private stack object")
+        stored_width, guarantee = self.layout[pointer]
+        require(stored_width == width, "partial or differently typed stack access")
+        require(guarantee % int(alignment) == 0, "overaligned stack access")
+
+    def step(self, block, line):
+        if " = alloca " in line:
+            reg, width, alignment = match(
+                rf"(%{NAME}) = alloca {TYPE}, align (\d+)", line)
+            require(width in ("8", "16", "32", "64"), "unsupported private slot width")
+            require(int(alignment) > 0, "invalid slot alignment")
+            require(reg not in self.layout and reg not in block.env, "duplicate register")
+            self.layout[reg] = (width, int(alignment))
+        elif line.startswith("store "):
+            width, value, pointer, alignment = match(
+                rf"store {TYPE} ({VALUE}), ptr (%{NAME}), align (\d+)", line)
+            self.access(pointer, width, alignment)
+            self.contents[pointer] = block.get(width, value)
+        elif " = load " in line:
+            reg, width, pointer, alignment = match(
+                rf"(%{NAME}) = load {TYPE}, ptr (%{NAME}), align (\d+)", line)
+            self.access(pointer, width, alignment)
+            require(pointer in self.contents, "uninitialized private slot")
+            require(reg not in self.layout and reg not in block.env, "duplicate register")
+            # Preserve both the stored bit pattern and its poison condition.
+            block.env[reg] = self.contents[pointer]
+        else:
+            return False
+        return True
+
+
+def graph(formula, fn, source=False):
     _, params, ret, blocks, ranges = fn
     env = {reg: Word(w, low(f"x{i}", w)) for i, (w, reg) in enumerate(params)}
     outgoing = {b: transfer(body[-1]) for b, body in blocks.items()}
@@ -390,7 +431,10 @@ def graph(formula, fn):
         require((b == entry) == (not edges), "unreachable block")
         active = formula.bind("(or " + " ".join(edges.values()) + ")") if edges else "true"
         block = Block(formula, env, edges, active)
+        slots = PrivateSlots() if source and len(blocks) == 1 else None
         for line in blocks[b][:-1]:
+            if slots is not None and slots.step(block, line):
+                continue
             reg, expr = match(rf"(%{NAME}) = (.*)", line)
             require(reg not in env, "duplicate register")
             env[reg] = block.instruction(expr)
@@ -406,7 +450,7 @@ def graph(formula, fn):
     return formula.bind("(or " + " ".join(defined) + ")"), result
 
 
-def execution(f, fn, limit):
+def execution(f, fn, limit, source=False):
     """Explore finite control flow without guessing a loop invariant.
 
     Keep separate environments for paths. Every PHI must read its incoming
@@ -428,7 +472,10 @@ def execution(f, fn, limit):
         env = prior.copy()
         block = Block(f, env, {}, active)
         phi = True
+        slots = PrivateSlots() if source and len(blocks) == 1 else None
         for line in blocks[b][:-1]:
+            if slots is not None and slots.step(block, line):
+                continue
             reg, expr = match(rf"(%{NAME}) = (.*)", line)
             if expr.startswith("phi "):
                 require(phi, "PHI after ordinary instructions")
@@ -460,12 +507,12 @@ def prove(solver, source, target, negative=False, limit=0, incomplete=False):
     for i in range(len(source[1])):
         f.lines.append(f"(declare-const x{i} (_ BitVec 64))")
     if limit:
-        valid, native, unfinished = execution(f, source, limit)
+        valid, native, unfinished = execution(f, source, limit, source=True)
         complete, generated, late = execution(f, target, limit)
         f.lines.extend(["(push)", f"(assert (or {unfinished} (and {valid} {late})))",
                         "(check-sat)", "(pop)"])
     else:
-        valid, native = graph(f, source)
+        valid, native = graph(f, source, source=True)
         complete, generated = graph(f, target)
     # SAT first rules out vacuous proofs. Only an UNSAT counterexample query
     # is accepted. Preserve the original precondition across the two queries.
@@ -495,13 +542,21 @@ def definitions(ir):
 def compile_entry(work, code, index, fn):
     name, params = fn[:2]
     binding = f'pub const NAME_{index}: &str = "{name}";'
-    require(code.count(binding) == 1, "missing named fixed entry")
     signature = ", ".join(f"x{i}:u64" for i in range(len(params)))
     words = ", ".join(f"x{i}" for i in range(len(params)))
+    if f"pub fn entry_{index}(" in code:
+        require(code.count(binding) == 1, "missing named fixed entry")
+        entry = f"entry_{index}(&[{words}], u64::MAX)"
+    else:
+        # The inline stack backend exposes only run(). Give rustc a constant
+        # entry name and keep the full dispatcher in the compiled consumer.
+        require(f'"{name}" =>' in code, "missing dispatch name")
+        escaped = "".join(f"\\x{b:02x}" for b in name.encode("ascii"))
+        entry = f'run("{escaped}", &[{words}], u64::MAX)'
     bridge = f"""
 #[inline(never)]
 pub fn remelt_output({signature}) -> u128 {{
-    match entry_{index}(&[{words}], u64::MAX) {{
+    match {entry} {{
         Ok(v) => u128::from(v),
         Err(_) => 1u128 << 64,
     }}
@@ -627,6 +682,48 @@ join:
 """
 
 
+PRIVATE = """define i64 @overwrite(i64 %x, i64 %y) {
+  %left = alloca i64, align 8
+  %right = alloca i64, align 8
+  store i64 %x, ptr %left, align 8
+  %a = load i64, ptr %left, align 8
+  store i64 %a, ptr %right, align 8
+  store i64 %y, ptr %left, align 8
+  %b = load i64, ptr %right, align 8
+  %c = load i64, ptr %left, align 8
+  %r = sub i64 %b, %c
+  ret i64 %r
+}
+"""
+
+
+def private_controls(solver):
+    header, *body, _ = PRIVATE.splitlines()
+    source = function(header, body)
+    correct = function(header, ["%r = sub i64 %x, %y", "ret i64 %r"])
+    stale = function(header, ["ret i64 0"])
+    for limit in (0, 1):
+        prove(solver, source, correct, limit=limit)
+        prove(solver, source, stale, negative=True, limit=limit)
+    # Neither an uninitialized read nor an unsupported access or pointer
+    # escape should be treated as a successful proof.
+    for before, after in [
+        ("store i64 %x, ptr %left, align 8", ""),
+        ("load i64, ptr %left", "load volatile i64, ptr %left"),
+        ("alloca i64, align 8", "alloca i64, align 4"),
+        ("ret i64 %r", "%raw = ptrtoint ptr %right to i64\n  ret i64 %raw"),
+    ]:
+        changed = PRIVATE.replace(before, after)
+        require(changed != PRIVATE, "missing private memory control")
+        header, *body, _ = changed.splitlines()
+        try:
+            graph(Formula(), function(header, body), source=True)
+        except ValueError:
+            continue
+        raise ValueError("accepted an unsupported stack access")
+    print("Private slot overwrite, separation and rejection controls passed")
+
+
 def switch_controls(solver):
     header, *body, _ = SWITCH.splitlines()
     source = function(header, body)
@@ -703,11 +800,15 @@ def main():
             require(not args.function, "pass input.ll with --function")
             controls(args.z3)
             switch_controls(args.z3)
+            private_controls(args.z3)
             # Straight-line and DAG entries can use different lowering paths.
             for i, body in enumerate(SMOKE.split("define ")[1:]):
                 fixture = work / "fixture.ll"
                 fixture.write_text("define " + body)
                 validate(args.remelt, args.z3, work, fixture, mutate=i == 0)
+            fixture = work / "private.ll"
+            fixture.write_text(PRIVATE)
+            validate(args.remelt, args.z3, work, fixture)
             fixture = work / "switch.ll"
             fixture.write_text(SWITCH)
             validate(args.remelt, args.z3, work, fixture)

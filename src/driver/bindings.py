@@ -246,24 +246,32 @@ static inline void remelt_bind_commit(const struct remelt_span *arg,
 
 def wrapper(name, types, ir, spec, external):
     (ret, kind, readonly), *args = types
-    returned = kind.startswith("r:")
+    # Clang can combine two equal-width integers into one wider register.
+    # The independent ABI probe and layout assertions must agree first.
+    combined = {"r:i8,i8": "i16", "r:i16,i16": "i32", "r:i32,i32": "i64"}
+    combined_result = kind in combined and ir[:1] == [combined[kind]]
+    combined_args = {}
+    returned = kind.startswith("r:") and not combined_result
     pair_result = returned and len(ir) > 1 and ir[1].startswith("t:")
     tag = "t:" if pair_result else "s:"
-    expected = ["v", tag + kind[2:]] if returned else [kind]
+    expected = ["v", tag + kind[2:]] if returned else [combined.get(kind, kind)]
     split = set()
     for i, (_, ty, _) in enumerate(args):
         if not ty.startswith("r:"):
             expected.append(ty)
             continue
         fields = ty[2:].split(",")
-        if len(fields) == 2 and ir[len(expected):len(expected)+2] == fields:
+        if ty in combined and ir[len(expected):len(expected)+1] == [combined[ty]]:
+            combined_args[i] = combined[ty][1:]
+            expected.append(combined[ty])
+        elif len(fields) == 2 and ir[len(expected):len(expected)+2] == fields:
             expected.extend(fields)
             split.add(i)
         else:
             expected.append("b:" + ty[2:])
     require(expected == ir, f"C and LLVM signatures differ for {name}")
     records = returned or any(word.startswith("b:") for word in expected)
-    require(isinstance(spec, dict) and not spec.keys() - {"bytes", "fuel", "result"},
+    require(isinstance(spec, dict) and not spec.keys() - {"bytes", "fuel", "result", "padding"},
             f"unknown option for {name}")
     fuel = spec.get("fuel", 1000000)
     require(type(fuel) is int and 0 <= fuel < 2**64, "fuel must fit in uint64_t")
@@ -281,6 +289,7 @@ def wrapper(name, types, ir, spec, external):
         lines[-1] = f"{ret} {name}({params}) {{"
     span_ids = {}
     values = [f"UINT64_C({fuel})"]
+    padded = set()
     for pos, (text, word, fields) in enumerate(types):
         if word.startswith("r:"):
             sizes = [int(w[1:]) // 8 for w in word[2:].split(",")]
@@ -290,13 +299,21 @@ def wrapper(name, types, ir, spec, external):
                 lines.append(f'    _Static_assert(offsetof({text}, {field}) == {offset}, "field offset drift");')
                 end = offset + size
             size = (end + max(sizes) - 1) // max(sizes) * max(sizes)
-            require(size == sum(sizes) or (pos == 0 and pair_result) or pos - 1 in split,
-                    "padded memory records are unsupported")
+            if size != sum(sizes) and not (pos == 0 and pair_result) and pos - 1 not in split:
+                padded.add(pos)
             lines.append(f'    _Static_assert(sizeof({text}) == {size} && _Alignof({text}) == {max(sizes)}, "record layout drift");')
+    if padded:
+        require(spec.get("padding") == "zero", f"{name} requires explicit zero padding")
+    else:
+        require("padding" not in spec, f"{name} has no padded memory records")
     if returned:
         lines.append(f"    {ret} answer;")
         lines.append("    memset(&answer, 0, sizeof answer);")
-        values.append("remelt_inout(&answer, sizeof answer, 0)")
+        if 0 in padded:
+            lines.append("    uint8_t output_bytes[sizeof answer] = {0};")
+            values.append("remelt_inout(output_bytes, sizeof output_bytes, 0)")
+        else:
+            values.append("remelt_inout(&answer, sizeof answer, 0)")
     for i, (_, ty, const) in enumerate(args):
         if ty == "p":
             n = extent(lengths[str(i)], args)
@@ -304,8 +321,17 @@ def wrapper(name, types, ir, spec, external):
             lines.append(f"    struct remelt_span s{i} = a{i} ? {build}(a{i}, {n}, 0) : remelt_null();")
             span_ids[i] = len(span_ids)
             values.append(f"view[{span_ids[i]}]" if len(positions) > 1 else f"s{i}")
+        elif i in combined_args:
+            lines.append(f"    uint{combined_args[i]}_t word{i};")
+            lines.append(f"    memcpy(&word{i}, &a{i}, sizeof word{i});")
+            values.append(f"word{i}")
         elif i in split:
             values.extend(f"a{i}.{field}" for field in const)
+        elif i + 1 in padded:
+            lines.append(f"    uint8_t input_bytes_{i}[sizeof a{i}] = {{0}};")
+            for field in const:
+                lines.append(f"    memcpy(input_bytes_{i} + offsetof({args[i][0]}, {field}), &a{i}.{field}, sizeof a{i}.{field});")
+            values.append(f"remelt_input(input_bytes_{i}, sizeof a{i}, 0)")
         elif ty.startswith("r:"):
             values.append(f"remelt_input(&a{i}, sizeof a{i}, 0)")
         elif ty.startswith("i"):
@@ -342,7 +368,14 @@ def wrapper(name, types, ir, spec, external):
         require("result" not in spec, f"{name} does not return a pointer")
     if count > 1:
         lines.append(f"    remelt_bind_commit(inputs, view, scratch, {count});")
-    if kind == "p" or returned:
+    if 0 in padded:
+        for field in readonly:
+            lines.append(f"    memcpy(&answer.{field}, output_bytes + offsetof({ret}, {field}), sizeof answer.{field});")
+    if combined_result:
+        lines += [f"    uint{combined[kind][1:]}_t result_word = r.value;",
+                  f"    {ret} answer;",
+                  "    memcpy(&answer, &result_word, sizeof answer);"]
+    if kind == "p" or returned or combined_result:
         lines.append("    return answer;")
     elif kind != "v":
         lines.append(f"    return ({ret})r.value;")

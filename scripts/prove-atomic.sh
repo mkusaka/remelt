@@ -9,4 +9,4 @@ rustc --edition=2024 -Dwarnings -C link-arg=-fuse-ld=mold proofs/atomic.rs \
 "$work/lower" > "$work/cases.smt2"
 "${Z3:-z3}" -T:60 "$work/cases.smt2" > "$work/answers"
 diff -u <(printf 'unsat\n%.0s' {1..4}) "$work/answers"
-echo "680 atomic lowerings verified"
+echo "1054 atomic lowerings verified"

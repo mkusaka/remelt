@@ -28,15 +28,11 @@ impl Drop for Temp {
     }
 }
 
-#[test]
-fn scalar_payloads_match_the_native_itanium_runtime() {
-    let path = env::temp_dir().join(format!("remelt-payloads-{}", std::process::id()));
-    fs::create_dir(&path).unwrap();
-    let dir = Temp(path);
-    let run = |name: &str, args: &[&str]| {
+impl Temp {
+    fn run(&self, name: &str, args: &[&str]) -> Vec<u8> {
         let out = Command::new(name)
             .args(args)
-            .current_dir(&dir.0)
+            .current_dir(&self.0)
             .output()
             .unwrap();
         assert!(
@@ -45,7 +41,15 @@ fn scalar_payloads_match_the_native_itanium_runtime() {
             String::from_utf8_lossy(&out.stderr)
         );
         out.stdout
-    };
+    }
+}
+
+#[test]
+fn scalar_payloads_match_the_native_itanium_runtime() {
+    let path = env::temp_dir().join(format!("remelt-payloads-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let dir = Temp(path);
+    let run = |name: &str, args: &[&str]| dir.run(name, args);
     let mut driver = String::from("#include <stdio.h>\n");
     let mut native = String::from("int main(){\n");
     let mut modules = String::new();
@@ -136,19 +140,7 @@ fn mixed_handlers_skip_misses_and_preserve_dynamic_type() {
     let path = env::temp_dir().join(format!("remelt-mixed-{}", std::process::id()));
     fs::create_dir(&path).unwrap();
     let dir = Temp(path);
-    let run = |name: &str, args: &[&str]| {
-        let out = Command::new(name)
-            .args(args)
-            .current_dir(&dir.0)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{name}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        out.stdout
-    };
+    let run = |name: &str, args: &[&str]| dir.run(name, args);
     let mut source = String::from(
         r#"
 extern "C" __attribute__((noinline)) int produce(int x) {
@@ -207,10 +199,12 @@ extern "C" int replacement(int x) {
         writeln!(source, "if (x == {i}) throw static_cast<{ty}>(1);").unwrap();
     }
     source.push_str(
-        r#"return -1;
+        r#"if (x == 14) throw static_cast<const char*>(nullptr);
+return -1;
 }
 extern "C" int every(int x) {
     try { return dispatch(x); }
+    catch (const char* p) { return p == nullptr ? 225 : 226; }
 "#,
     );
     for (i, (ty, _)) in TYPES.iter().enumerate().rev() {
@@ -246,6 +240,7 @@ int main() {
         );
         let native = run("./native", &[]);
         let ir = fs::read_to_string(dir.0.join("mixed.ll")).unwrap();
+        assert!(ir.contains("catch ptr @_ZTIPKc"));
         for (_, id) in TYPES {
             assert!(ir.contains(&format!("catch ptr @_ZTI{id}")));
         }
@@ -315,6 +310,123 @@ fn main() {
                 ],
             );
             assert_eq!(run("./translated", &[]), native);
+        }
+    }
+}
+
+#[test]
+fn string_literal_exceptions_keep_the_pointer_and_release_the_box() {
+    let path = env::temp_dir().join(format!("remelt-strings-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let dir = Temp(path);
+    fs::write(
+        dir.0.join("message.cc"),
+        r#"
+extern "C" __attribute__((noinline)) int leaf_PKc(int x) {
+    if (x < -16) throw "negative";
+    if (x < 0) throw static_cast<const char*>(nullptr);
+    if (x < 8) throw (long long)x;
+    if (x < 16) throw (double)x + 0.5;
+    if (x < 24) throw x;
+    return x + 8;
+}
+extern "C" __attribute__((noinline)) int relay_PKc(int x) {
+    try { return leaf_PKc(x); }
+    catch (const char *&msg) {
+        if (x < -32) { ++msg; throw; }
+        return msg ? (unsigned char)msg[0] : 0;
+    }
+    catch (long long v) { return (int)v + 70; }
+}
+extern "C" int entry_PKc(int x) {
+    try {
+        if (x > 32) throw "high";
+        return relay_PKc(x);
+    } catch (const char *msg) {
+        return (unsigned char)msg[1] + 2;
+    }
+    catch (double v) { return (int)(v*4); }
+    catch (...) { return 91; }
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("driver.cc"),
+        r#"
+#include <stdio.h>
+extern "C" int entry_PKc(int);
+int main() {
+    for (int x=-64;x<64;x++) printf("%d\n",entry_PKc(x));
+}
+"#,
+    )
+    .unwrap();
+    for level in ["-O0", "-O2"] {
+        dir.run(
+            "clang++",
+            &[level, "-S", "-emit-llvm", "message.cc", "-o", "message.ll"],
+        );
+        dir.run(
+            "clang++",
+            &["message.ll", "driver.cc", "-fuse-ld=mold", "-o", "native"],
+        );
+        let native = dir.run("./native", &[]);
+        let ir = fs::read_to_string(dir.0.join("message.ll")).unwrap();
+        let projection = ir
+            .lines()
+            .find(|s| s.contains(" = getelementptr i8, ptr %") && s.ends_with(" 32"))
+            .expect("pointer catch reference");
+        let wrong_offset = ir.replace(projection, &projection.replace(" 32", " 24"));
+        assert!(parser::parse(&wrong_offset).is_err());
+        let wrong_target = ir.replace("x86_64-", "aarch64-");
+        assert!(parser::parse(&wrong_target).is_err());
+        for id in ["PKc", "x", "d", "i"] {
+            assert!(ir.contains(&format!("@_ZTI{id} = external constant ptr")));
+        }
+        let duplicate = ir.replace("@_ZTIPKc", "@_ZTIx");
+        assert!(parser::parse(&duplicate).is_err());
+        assert!(parser::parse(&ir.replace("@_ZTIPKc", "@_ZTIPc")).is_err());
+        let mut module = parser::parse(&ir).unwrap();
+        for pass in 0..2 {
+            if pass == 1 {
+                opt::promote(&mut module);
+                opt::narrow_unsigned(&mut module);
+                opt::fold(&mut module);
+            }
+            let mut expected = String::new();
+            for x in -64i32..64 {
+                let value = interpreter::run(&module, "entry_PKc", &[x as u64], 500).unwrap();
+                writeln!(expected, "{value}").unwrap();
+            }
+            assert_eq!(native, expected.as_bytes());
+            let mut code = codegen::generate(&module).unwrap();
+            code.push_str(
+                r#"
+fn main() {
+    let mut m=Instance::new();
+    for x in -64i32..64 {
+        println!("{}",m.run("entry_PKc",&[x as u64],500).unwrap());
+        let Instance(Session(Some(machine)))=&m else { panic!("closed") };
+        assert!(machine.heap.is_empty() && machine.exception.is_none());
+    }
+}
+"#,
+            );
+            fs::write(dir.0.join("message.rs"), code).unwrap();
+            dir.run(
+                "rustc",
+                &[
+                    "--edition=2024",
+                    "-Dwarnings",
+                    "-C",
+                    "link-arg=-fuse-ld=mold",
+                    "message.rs",
+                    "-o",
+                    "translated",
+                ],
+            );
+            assert_eq!(dir.run("./translated", &[]), native);
         }
     }
 }

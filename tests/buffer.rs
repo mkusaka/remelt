@@ -76,6 +76,14 @@ define i32 @uninit(ptr %p) {
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 "#,
     );
+    for n in [15, 16, 128] {
+        let parameters = (1..=n).map(|i| format!(", i64 %x{i}")).collect::<String>();
+        writeln!(
+            ir,
+            "define i64 @wide{n}(ptr %p{parameters}) {{\n store i8 9, ptr %p\n ret i64 %x{n}\n}}"
+        )
+        .unwrap();
+    }
     let module = parser::parse(&ir).unwrap();
     let mut rust = codegen::generate(&module).unwrap();
     rust.push_str("\nfn main(){\n");
@@ -100,6 +108,10 @@ declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
         )
         .unwrap();
     };
+    for n in [15, 16, 128] {
+        let args = (1..=n).collect::<Vec<u64>>();
+        exercise(&format!("wide{n}"), &[0], &args, 100, Ok(n), &[9]);
+    }
     for n in [0, 1, 3, 255] {
         let input = (0..n).map(|x| x as u8).collect::<Vec<_>>();
         let expected = input.iter().map(|x| x ^ 0xa5).collect::<Vec<_>>();

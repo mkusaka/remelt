@@ -83,7 +83,7 @@ execution model needs. It is not a general replacement for the LLVM verifier.
   and arbitrary pointer representations are outside this contract.
 - Explicit undef values outside the [documented scalar forms](#explicit-phi-poison), volatile accesses and [unsupported atomic forms](atomics.md), inline
   assembly outside the [branch templates](#asm-goto), external mutable storage, native callbacks, unreachable blocks and
-  vector operations outside the [fixed integer subset](vectors.md) are among the unsupported inputs. Rejecting a module before
+  vector operations outside the [fixed numeric subset](vectors.md) are among the unsupported inputs. Rejecting a module before
   emission keeps unsupported operations visible.
 
 ## Allocation calls

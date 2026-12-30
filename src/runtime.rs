@@ -122,7 +122,7 @@ impl Machine {
     pub(crate) fn tag_exception(&mut self, ptr: u64, tag: u8, bytes: u8) -> Trap<()> {
         let index = self.heap_index(ptr)?;
         let object = &mut self.storage[index];
-        if !(1..=14).contains(&tag)
+        if !(1..=15).contains(&tag)
             || object.exception_tag != 0
             || object.bytes.len() != usize::from(bytes)
         {
@@ -162,6 +162,17 @@ impl Machine {
             .get(&((ptr >> 32) as u32))
             .copied()
             .ok_or("invalid heap pointer")
+    }
+
+    // The exception object stays allocated until end_catch. Only
+    // the pointer type needs adjustment for a by-value handler.
+    pub(crate) fn catch_value(&mut self, ptr: u64) -> Trap<u64> {
+        let index = self.heap_index(ptr)?;
+        match self.storage[index].exception_tag {
+            1..=14 => Ok(ptr),
+            15 => self.load(ptr, 64),
+            _ => Err("invalid catch object"),
+        }
     }
 
     // The caller removes the old ID from its index first. If the last slot
@@ -745,7 +756,7 @@ fn exception_payload_must_be_a_fresh_exact_heap_object() {
     assert_eq!(m.enter_pad(!0, Some(0)), Err("untagged exception payload"));
     assert!(m.tag_exception(s, 1, 4).is_err());
     assert!(m.tag_exception(p + 1, 1, 4).is_err());
-    for (tag, size) in [(0, 4), (15, 4), (255, 4), (1, 3), (1, 5)] {
+    for (tag, size) in [(0, 4), (16, 4), (255, 4), (1, 3), (1, 5)] {
         assert_eq!(
             m.tag_exception(p, tag, size),
             Err("invalid exception payload")
@@ -786,7 +797,7 @@ fn resize_preserves_bytes_but_retires_the_exception_tag() {
 #[cfg(test)]
 #[test]
 fn exception_dispatch_preserves_unmatched_payload_through_compaction() {
-    for tag in 1..=14 {
+    for tag in 1..=15 {
         let mut m = Machine::new(32);
         let discard = m.heap_alloc(4, false).unwrap();
         let p = m.heap_alloc(4, false).unwrap();
@@ -794,7 +805,7 @@ fn exception_dispatch_preserves_unmatched_payload_through_compaction() {
         m.heap_free(discard).unwrap();
         let matching = 1u16 << tag;
         for mask in [0, matching, !matching, 0xffff, 0x5aaa, 0x3555] {
-            for fallback in [None, Some(0), Some(15)] {
+            for fallback in [None, Some(0), Some(16)] {
                 m.exception = Some(p);
                 let selected = if mask & matching != 0 {
                     Some(tag)
@@ -810,4 +821,22 @@ fn exception_dispatch_preserves_unmatched_payload_through_compaction() {
         }
         assert_eq!((m.live, m.fuel), (4, 24));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn catch_adjustment_uses_the_dynamic_type_even_for_equal_widths() {
+    let mut m = Machine::new(128);
+    for tag in 1..=15 {
+        let p = m.heap_alloc(8, false).unwrap();
+        assert_eq!(m.catch_value(p), Err("invalid catch object"));
+        m.tag_exception(p, tag, 8).unwrap();
+        for payload in [0, 42, u64::MAX] {
+            m.store(p, 64, payload).unwrap();
+            assert_eq!(m.catch_value(p), Ok(if tag == 15 { payload } else { p }));
+        }
+        m.heap_free(p).unwrap();
+        assert_eq!(m.catch_value(p), Err("invalid heap pointer"));
+    }
+    assert_eq!(m.live, 0);
 }

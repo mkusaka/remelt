@@ -47,6 +47,14 @@ fn simulate(text: &str, w: u32, optimized: bool) -> (String, String) {
                 1,
                 format!("(ite (= {} {}) #b1 #b0)", value(a, w), value(b, w)),
             ),
+            Cmp(d, ref op, n, a, b) if matches!(op.as_str(), "uge" | "ugt") && n == w => (
+                d,
+                1,
+                format!("(ite (bv{op} {} {}) #b1 #b0)", value(a, w), value(b, w)),
+            ),
+            Bin(d, ref op, 1, a, b) if op == "or" => {
+                (d, 1, format!("(bvor {} {})", value(a, 1), value(b, 1)))
+            }
             Select(d, c, a, b) => (
                 d,
                 w,
@@ -95,22 +103,57 @@ fn main() {
             let text = format!(
                 "define i{ret} @probe(ptr %p, i{w} %x, i{w} %y) {{\n{body}\nret i{ret} %r\n}}"
             );
-            for mode in [false, true] {
-                let (value, store) = simulate(&text, w, mode);
-                writeln!(
-                    cases,
-                    " (distinct {value} {expected}) (distinct {store} {next})"
-                )
-                .unwrap();
-                count += 1;
+            let mut cases_by_type = vec![text.clone()];
+            let exchange = body.contains("atomicrmw xchg ");
+            let memory =
+                exchange || body.contains("load atomic ") || body.contains("store atomic ");
+            if w == 64 && (memory || body.contains("cmpxchg ")) {
+                cases_by_type.push(text.replace("i64", "ptr"));
+            }
+            if memory && matches!(w, 32 | 64) {
+                cases_by_type
+                    .push(text.replace(&format!("i{w}"), if w == 32 { "float" } else { "double" }));
+            }
+            for text in cases_by_type {
+                for mode in [false, true] {
+                    let (value, store) = simulate(&text, w, mode);
+                    writeln!(
+                        cases,
+                        " (distinct {value} {expected}) (distinct {store} {next})"
+                    )
+                    .unwrap();
+                    count += 1;
+                }
             }
         };
         for order in ["monotonic", "acquire", "release", "acq_rel", "seq_cst"] {
             for op in [
-                "xchg", "add", "sub", "and", "or", "xor", "nand", "min", "max", "umin", "umax",
+                "xchg",
+                "add",
+                "sub",
+                "and",
+                "or",
+                "xor",
+                "nand",
+                "min",
+                "max",
+                "umin",
+                "umax",
+                "uinc_wrap",
+                "udec_wrap",
             ] {
                 let expected = match op {
                     "xchg" => "x".to_string(),
+                    "uinc_wrap" => format!(
+                        "(ite (bvult old x) (bvadd old {}) {})",
+                        constant(1, w),
+                        constant(0, w)
+                    ),
+                    "udec_wrap" => format!(
+                        "(ite (and (bvule old x) (distinct old {})) (bvsub old {}) x)",
+                        constant(0, w),
+                        constant(1, w)
+                    ),
                     "nand" => "(bvnot (bvand x old))".to_string(),
                     "sub" => "(bvadd old (bvneg x))".to_string(),
                     "add" | "and" | "or" | "xor" => format!("(bv{op} x old)"),
@@ -143,7 +186,9 @@ fn main() {
                     let body = format!(
                         "%pair = cmpxchg ptr %p, i{w} %x, i{w} %y {order} {failure}\n%r = extractvalue {{ i{w}, i1 }} %pair, {field}"
                     );
+                    let weak = body.replace("cmpxchg ptr", "cmpxchg weak ptr");
                     check(body, ret, expected, "(ite (distinct x old) old y)");
+                    check(weak, ret, expected, "(ite (distinct x old) old y)");
                 }
             }
         }
@@ -176,5 +221,5 @@ fn main() {
         }
         println!("(assert (or {cases}))\n(check-sat)\n(pop)");
     }
-    assert_eq!(count, 680);
+    assert_eq!(count, 1054);
 }

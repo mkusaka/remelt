@@ -194,3 +194,103 @@ fn unchanged_rounding_builtins_match_clang() {
     }
     fs::remove_dir_all(tmp).unwrap();
 }
+
+#[cfg(target_endian = "little")]
+#[test]
+fn unchanged_clang_float_vectors_match_native_bytes() {
+    let dir = env::temp_dir().join(format!("remelt-lanes-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let run = |cmd: &mut Command| {
+        let result = cmd.current_dir(&dir).output().unwrap();
+        assert!(
+            result.status.success(),
+            "{cmd:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        result.stdout
+    };
+    fs::write(dir.join("lanes.c"), include_str!("lanes.c")).unwrap();
+    fs::write(
+        dir.join("driver.c"),
+        r#"
+#include <stdio.h>
+typedef float Four __attribute__((vector_size(16)));
+typedef double Two __attribute__((vector_size(16)));
+void transform(Four *);
+void fused(Four *);
+void ratios(Two *);
+int main(void) {
+    for(int k=-256;k<256;k++) {
+        Four f[2]={{k/8.f, -k, -0.f, k*3.f},{-3.5f, k/16.f, k, 1.f}};
+        Two d[2]={{k/8., -k}, {3., k-0.5}};
+        fwrite(f,1,32,stdout);
+        transform(f);
+        fwrite(f,1,32,stdout);
+        fwrite(f,1,32,stdout);
+        fused(f);
+        fwrite(f,1,32,stdout);
+        fwrite(d,1,32,stdout);
+        ratios(d);
+        fwrite(d,1,32,stdout);
+    }
+}
+"#,
+    )
+    .unwrap();
+    let clang = env::var_os("CLANG").unwrap_or_else(|| "clang".into());
+    for level in ["-O0", "-O2"] {
+        run(Command::new(&clang).args([
+            level,
+            "-ffp-contract=off",
+            "-S",
+            "-emit-llvm",
+            "lanes.c",
+            "-o",
+            "lanes.ll",
+        ]));
+        let mut cc = Command::new(&clang);
+        if cfg!(target_os = "linux") {
+            cc.arg("-fuse-ld=mold");
+        }
+        let oracle = run(cc.args(["driver.c", "lanes.ll", "-lm", "-o", "reference"]));
+        assert!(oracle.is_empty());
+        let records = run(&mut Command::new(dir.join("reference")));
+        assert_eq!(records.len(), 1536 * 64);
+        fs::write(dir.join("records"), &records).unwrap();
+        let mut m = parser::parse(&fs::read_to_string(dir.join("lanes.ll")).unwrap()).unwrap();
+        for optimized in [false, true] {
+            if optimized {
+                opt::promote(&mut m);
+                opt::fold(&mut m);
+                opt::narrow_unsigned(&mut m);
+            }
+            for (i, row) in records.as_chunks::<64>().0.iter().enumerate() {
+                let name = ["transform", "fused", "ratios"][i % 3];
+                let mut bytes = row[..32].to_vec();
+                interpreter::run_with_buffer(&m, name, &mut bytes, &[], 1000).unwrap();
+                assert_eq!(bytes, &row[32..], "{level} {name} record {i}");
+            }
+            let mut rust = codegen::generate(&m).unwrap();
+            rust.push_str(
+                r#"
+fn main() {
+    for (i,row) in include_bytes!("records").chunks_exact(64).enumerate() {
+        let name=["transform","fused","ratios"][i%3];
+        let mut data=row[..32].to_vec();
+        run_with_buffer(name,&mut data,&[],1000).unwrap();
+        assert_eq!(data,&row[32..],"record {i}");
+    }
+}
+"#,
+            );
+            fs::write(dir.join("lanes.rs"), rust).unwrap();
+            let mut rc = Command::new("rustc");
+            if cfg!(target_os = "linux") {
+                rc.args(["-C", "link-arg=-fuse-ld=mold"]);
+            }
+            run(rc.args(["--edition=2024", "-Funsafe-code", "-Dwarnings", "lanes.rs"]));
+            run(&mut Command::new(dir.join("lanes")));
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

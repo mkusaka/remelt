@@ -247,6 +247,7 @@ pub(crate) fn lower(blocks: &mut [Vec<Inst>], mut regs: usize) -> Result<usize, 
                 StackArray(_, _, a)
                 | StackRestore(a)
                 | Malloc(_, a)
+                | CatchValue(_, a)
                 | ExceptionTag(a, _, _)
                 | Raise(a)
                 | RaiseTo(a, _, _)

@@ -140,13 +140,13 @@ def selectors(solver):
     # A direct per-clause test is independent of the dynamic shift.
     # 255 is a model-only encoding of None, distinct from cleanup (0).
     cases = " ".join(f"(and (= tag (_ bv{i} 16)) (= ((_ extract {i} {i}) mask) #b1))"
-                     for i in range(1, 15))
+                     for i in range(1, 16))
     query = f"""(set-logic QF_BV)
 (declare-const tag (_ BitVec 16))
 (declare-const mask (_ BitVec 16))
 (declare-const fallback (_ BitVec 16))
-(assert (and (bvuge tag #x0001) (bvule tag #x000e)))
-(assert (or (= fallback #x0000) (= fallback #x000f) (= fallback #x00ff)))
+(assert (and (bvuge tag #x0001) (bvule tag #x000f)))
+(assert (or (= fallback #x0000) (= fallback #x0010) (= fallback #x00ff)))
 (define-fun matches () Bool (distinct (bvand mask (bvshl #x0001 tag)) #x0000))
 (define-fun result () (_ BitVec 16) (ite matches tag fallback))
 (assert (distinct result (ite (or {cases}) tag fallback)))

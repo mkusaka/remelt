@@ -3,7 +3,8 @@ use super::*;
 
 fn width(ty: Ty) -> Parsed<u32> {
     match ty {
-        Ty::Int(w @ (8 | 16 | 32 | 64)) => Ok(w),
+        Ty::Int(w @ (8 | 16 | 32 | 64)) | Ty::Float(w @ (32 | 64)) => Ok(w),
+        Ty::Ptr => Ok(64),
         _ => Err("unsupported atomic width or type".into()),
     }
 }
@@ -83,9 +84,15 @@ impl Decoder<'_, '_> {
                 Ok(Inst::Store(w, v, p))
             }
             "cmpxchg" => {
+                // A weak operation may fail spuriously. Pick the permitted
+                // no-spurious-failure execution in our private memory model.
+                c.take("weak");
                 let p = self.pointer(&mut c)?;
                 c.expect(",")?;
                 let (ty, expected) = self.typed(&mut c)?;
+                if matches!(ty, Ty::Float(_)) {
+                    return Err("floating compare-exchange requires integer bitcasts".into());
+                }
                 let w = width(ty)?;
                 c.expect(",")?;
                 let (rhs, desired) = self.typed(&mut c)?;
@@ -124,6 +131,46 @@ impl Decoder<'_, '_> {
                 self.lowered_prefix.push(Inst::Load(id, w, p));
                 if kind == "xchg" {
                     return Ok(Inst::Store(w, x, p));
+                }
+                if !matches!(ty, Ty::Int(_)) {
+                    return Err("expected integer atomic update".into());
+                }
+                if matches!(kind, "uinc_wrap" | "udec_wrap") {
+                    let increment = kind == "uinc_wrap";
+                    let edge = self.temp_reg()?;
+                    let stepped = self.temp_reg()?;
+                    let result = self.temp_reg()?;
+                    let old = Val::Reg(id);
+                    let zero = Val::Imm(0);
+                    let one = Val::Imm(1);
+                    let (test, step, reset) = if increment {
+                        ("uge", "add", zero)
+                    } else {
+                        ("ugt", "sub", x)
+                    };
+                    self.lowered_prefix
+                        .push(Inst::Cmp(edge, test.into(), w, old, x));
+                    self.lowered_prefix
+                        .push(Inst::Bin(stepped, step.into(), w, old, one));
+                    let wrap = if increment {
+                        Val::Reg(edge)
+                    } else {
+                        let empty = self.temp_reg()?;
+                        let either = self.temp_reg()?;
+                        self.lowered_prefix
+                            .push(Inst::Cmp(empty, "eq".into(), w, old, zero));
+                        self.lowered_prefix.push(Inst::Bin(
+                            either,
+                            "or".into(),
+                            1,
+                            Val::Reg(edge),
+                            Val::Reg(empty),
+                        ));
+                        Val::Reg(either)
+                    };
+                    self.lowered_prefix
+                        .push(Inst::Select(result, wrap, reset, Val::Reg(stepped)));
+                    return Ok(Inst::Store(w, Val::Reg(result), p));
                 }
                 let bin = match kind {
                     "add" | "sub" | "and" | "or" | "xor" | "umax" | "umin" => kind,

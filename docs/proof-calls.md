@@ -208,8 +208,11 @@ matching, destructors or equivalence of the full interpreter and emitter.
 A second harness extracts the same tagging and landing-pad code. It checks
 all incoming byte sizes and tag values for a live four-byte allocation,
 including attempted retagging. For valid tags it compares all 16-bit
-masks and the three clause fallbacks against a table of 14 single-bit
+masks and the three clause fallbacks against a table of 15 single-bit
 constants. A miss without cleanup must retain the pending object.
 A match, cleanup or catch-all must clear it and preserve the stored tag.
 Missing and untagged objects must return an error. This projection assumes
 the pointer names the live slot and leaves heap lookup to separate tests.
+A separate eight-byte slot checks the extracted catch adjustment for
+every tag and guest word. Only tag 15 may return the stored pointer.
+The arithmetic cases must return the address of the slot.

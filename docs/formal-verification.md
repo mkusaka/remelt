@@ -45,7 +45,7 @@ A matching digest alone proves no property.
 The [result checker](../scripts/check-proof-results.py) also compares
 the per-unit Verus counts and the names and totals from Kani logs to
 the inventory. This revision expects 243 obligations in 31 units and
-56 Kani harnesses in 62 executions. Three lane proofs run in both
+57 Kani harnesses in 63 executions. Three lane proofs run in both
 emission modes and the [parity proof](compat-compiler-rt.md) runs four times. CI requires successful exits and matching logs.
 The parser depends on the pinned tool versions. Review changes to
 summary formats before accepting new evidence.
@@ -144,11 +144,15 @@ Some have narrower runtime or model checks below.
 - [LLVM identity checks](../proofs/roundtrip.py) compile the actual generated
   Rust through rustc for each emission mode. The wrapper passes exact fuel
   and enables aggressive inlining to expose the operation. Its entire
-  optimized body must be one expected instruction and its return. The 84 exact
+  optimized body must be one expected instruction and its return. The 84 exact scalar
   checks cover fadd, fsub, fmul, fdiv, frem, fneg, llvm.fma, sqrt, floor, ceil, trunc, round, precision changes
   and signed/unsigned 8, 16, 32 and 64-bit integer conversions to each
   precision. The check rejects reordered operands, extra instructions and
-  fast-math flags. FMA must still be one fused operation. Four additional checks require
+  fast-math flags. FMA must still be one fused operation. Another 96 exact checks use two-lane vectors.
+  Each places independent symbolic operands in one lane and the constant
+  one in the other lane, then extracts the selected scalar result. Both
+  lanes, precisions and emission modes are checked. Twelve additional
+  scalar and vector checks require
   nearest-even rounding. They allow either llvm.roundeven or llvm.rint
   under the default rounding mode with unobservable exception flags.
   Each check rejects a substitution of llvm.round, which breaks even ties. It trusts LLVM, the Rust compiler
@@ -193,11 +197,13 @@ Kani checks signed index interpretation separately.
 ### Private atomic operations
 
 [The symbolic executor](../proofs/atomic.rs) runs the actual decoder and
-optimizer on 680 cases and rejects any unexpected instruction. For each
+optimizer on 1,054 cases and rejects any unexpected instruction. For each
 of four widths, Z3 checks the old value, final memory and both projections
 of compare-exchange as applicable. All supported default-scope orders
-are covered for the eleven RMW kinds, strong compare-exchange, load,
-store and fence. The state is a single initialized writable cell at a
+are covered for the thirteen integer RMW kinds, strong and non-spurious weak compare-exchange, load,
+store and fence. Pointer operations are checked on the guest
+  representation. Float and double transfers check bit preservation.
+  The state is a single initialized writable cell at a
 valid address. The proofs assume no guest sharing, enough fuel and the
 [documented memory contract](atomics.md). They provide no synchronization
 guarantee for multiple guests.

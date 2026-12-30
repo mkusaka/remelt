@@ -89,7 +89,7 @@ fragments without a valid scope or personality.
   width. Signed and unsigned predicates use distinct comparisons. Integer
   extension and truncation require a change of width in the right direction.
   [Flat records and integer overflow pairs](aggregates.md) support constant field indices.
-  Selected [fixed integer vector forms](vectors.md) lower to scalar operations.
+  Selected [fixed numeric vector forms](vectors.md) lower to scalar operations.
 - Scalar float and double operate on raw 32-bit and 64-bit register bits.
   Floating comparisons cover all 16 standard predicates. Bitcast supports
   equal-width integer and floating pairs. Fast-math flags, constrained

@@ -7,6 +7,7 @@ if [[ -z ${REMELT:-} ]]; then
     REMELT="${CARGO_TARGET_DIR:-target}/debug/remelt"
 fi
 compiler=$(realpath "$REMELT")
+records=$(realpath proofs/integer_records.py)
 home="${KANI_HOME:-$HOME/.kani}"
 if [[ -z ${CBMC:-} ]]; then
     for path in "$home/kani-0.69.0/bin/cbmc" "$home/bin/cbmc"; do
@@ -122,3 +123,4 @@ header.write_text(source.replace(needle, "(uint64_t)(src[i] ^ 1u)"))
 check({"main.assertion.3", "main.assertion.4"})
 print("Negative control failed exactly the staging and round-trip assertions")
 PY
+python3 -B "$records" "$compiler" "$verifier"

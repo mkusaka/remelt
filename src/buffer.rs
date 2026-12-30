@@ -20,10 +20,7 @@ fn with_buffer(
     {
         *slot = Some(b);
     }
-    let mut all = Vec::with_capacity(args.len() + 1);
-    all.push(ptr);
-    all.extend_from_slice(args);
-    let result = execute(&mut machine, &mut all)?;
+    let result = buffer_arguments::<16>(ptr, args, |all| execute(&mut machine, all))?;
     machine.charge(size)?;
     let output = machine.access(ptr, bytes.len())?;
     if output.iter().any(Option::is_none) {
