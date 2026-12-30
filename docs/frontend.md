@@ -422,10 +422,14 @@ targets, incompatible equal-width types and exhaustion on return.
 
 Clang C code using the cleanup attribute and `-fexceptions` may emit
 `invoke` before it sees a later definition of the callee. Remelt can
-normalize that two-line instruction to a direct call and normal branch
+normalize that instruction to a direct call and normal branch
 when the function uses the GCC C personality, the callee is defined in
 the same module and exceptional cleanup blocks form a suffix. The
-destination must begin with a cleanup landing pad. Normal targets,
+destination must begin with a cleanup landing pad. Both the normal
+and unwind targets may follow the call on one line or share the next
+line. The cleanup clause may appear on the landing pad line or on
+the following line. Compact invokes expand by one line and subsequent
+diagnostics use normalized line numbers. Normal targets,
 registers and predecessors still pass ordinary SSA validation. Any
 reference from retained code to removed blocks must resolve or fail.
 
@@ -438,3 +442,9 @@ foreign exceptions, long jumps, handler selection or stack unwinding.
 The [Clang tests](../tests/computed_goto.rs) observe the normal cleanup's
 effect across six optimization levels and reject a missing callee or
 incompatible handler.
+
+The [shared cleanup fixture](../tests/cleanup.ll) sends two invokes to
+the same cleanup block. A PHI on the normal edge selects the returned
+value. [Regression tests](../tests/cleanup.rs) compare the compact and
+expanded forms, check fuel exhaustion and a division trap, and reject
+invalid PHI predecessors, operands and unsupported exception clauses.

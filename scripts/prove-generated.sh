@@ -356,10 +356,10 @@ for mode in default optimized; do
     flags=()
     if [[ $mode == optimized ]]; then flags+=(--opt); fi
     for module in invoke calls changed; do
-        "$compiler" emit "$module.ll" "${flags[@]}" -o "$module.rs"
+        "$compiler" emit "$module.ll" "${flags[@]}" -o "$module-$mode.rs"
     done
-    cmp invoke.rs calls.rs
-    if cmp -s invoke.rs changed.rs; then
+    cmp "invoke-$mode.rs" "calls-$mode.rs"
+    if cmp -s "invoke-$mode.rs" "changed-$mode.rs"; then
         echo "Changed right edge was not detected" >&2
         exit 1
     fi

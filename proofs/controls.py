@@ -19,7 +19,7 @@ def rejects(f, *args):
 
 
 def main(z3):
-    rule = next(scalar.rules(8))
+    rule = next(r for r in scalar.rules(8) if r.name == "add_8")
     scalar.prove(z3, [[rule]])
     broken = replace(rule, rust=rule.rust.replace("bvadd","bvsub"))
     # Require an actual counterexample rather than treating timeout as success.
@@ -37,7 +37,12 @@ def main(z3):
     rejects(scalar.validate_output, [rule], source.replace("wrapping_add", "wrapping_sub"))
     rejects(scalar.validate_output, [rule], source.replace("=> entry_0", "=> entry_1"))
 
-    predicates = floats.table(Path("src/runtime.rs").read_text())
+    runtime = Path("src/runtime.rs").read_text()
+    scalar.check_saturation_helper(runtime)
+    for op, wrong in (("a.saturating_add(b).min(m)", "a.saturating_add(b)"),
+                      ("a.saturating_sub(b)", "b.saturating_sub(a)")):
+        rejects(scalar.check_saturation_helper, runtime.replace(op, wrong))
+    predicates = floats.table(runtime)
     fp = floats.obligation(32, predicates)
     wrong_fp = floats.obligation(32, {**predicates, "oeq": "a != b"})
     bounds = conversions.query(64)

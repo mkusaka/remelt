@@ -75,19 +75,28 @@ fn cleanup_body(
             if !locals.contains(name) {
                 return Err(fail());
             }
-            let next = lines
-                .get(i + 1)
-                .and_then(|l| l.strip_prefix("to label %"))
-                .ok_or_else(fail)?;
+            let (call, next) = if let Some(pair) = call.split_once(" to label %") {
+                pair
+            } else {
+                i += 1;
+                let next = lines
+                    .get(i)
+                    .and_then(|l| l.strip_prefix("to label %"))
+                    .ok_or_else(fail)?;
+                (call, next)
+            };
             let (normal, unwind) = next.split_once(" unwind label %").ok_or_else(fail)?;
             let unwind = unwind.split(", !").next().unwrap_or_default();
             let &dest = labels.get(unwind).ok_or_else(fail)?;
-            if dest <= i + 1
-                || !lines
-                    .get(dest + 1)
-                    .is_some_and(|l| l.contains(" = landingpad { ptr, i32 }"))
-                || lines.get(dest + 2) != Some(&"cleanup")
-            {
+            let pad = lines
+                .get(dest + 1)
+                .and_then(|line| line.split_once(" = landingpad { ptr, i32 }"))
+                .ok_or_else(fail)?;
+            let cleanup = match pad.1.trim() {
+                "" => lines.get(dest + 2) == Some(&"cleanup"),
+                clause => clause == "cleanup",
+            };
+            if dest <= i || !cleanup {
                 return Err(fail());
             }
             cutoff = cutoff.min(dest);
@@ -99,15 +108,14 @@ fn cleanup_body(
             output.push_str(call);
             output.push_str("\nbr label %");
             output.push_str(normal);
-            i += 1;
         } else {
             output.push_str(s);
         }
         output.push('\n');
         i += 1;
     }
-    // Preserve module diagnostic line positions. Every normal reference
-    // to the omitted suffix must fail ordinary label/SSA resolution.
+    // Retain blank lines for the erased suffix. Compact invokes expand by
+    // one line each, so diagnostics refer to the normalized representation.
     for _ in cutoff..lines.len() {
         output.push('\n');
     }

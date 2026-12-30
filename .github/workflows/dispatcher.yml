@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - src/**
+      - docs/proofs.json
       - scripts/release-evidence.py
       - scripts/prove-c-pair.sh
       - scripts/experiment-pair.sh
