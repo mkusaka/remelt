@@ -178,6 +178,23 @@ extern "C" int repeat(int x) {
     catch (double f) { return (int)(f*8); }
     catch (int n) { return n+23; }
 }
+extern "C" __attribute__((noinline)) int transform(int x) {
+    try { return produce(x); }
+    catch (int n) { return produce(n); }
+}
+extern "C" int nested(int x) {
+    try { return transform(x); }
+    catch (double f) { return (int)(f*8); }
+    catch (int n) { return n+23; }
+}
+extern "C" __attribute__((noinline)) int exchange(int x) {
+    try { return produce(x); }
+    catch (int n) { throw (double)n + 0.25; }
+}
+extern "C" int replacement(int x) {
+    try { return exchange(x); }
+    catch (double f) { return (int)(f*8); }
+}
 "#,
     );
     // Distinguish equal-width scalar types using the selected handler,
@@ -210,8 +227,10 @@ extern "C" int both(int);
 extern "C" int wild(int);
 extern "C" int repeat(int);
 extern "C" int every(int);
+extern "C" int nested(int);
+extern "C" int replacement(int);
 int main() {
-    for (int x=-128;x<128;x++) printf("%d %d %d %d %d\n",chain(x),both(x),wild(x),repeat(x),every(x));
+    for (int x=-128;x<128;x++) printf("%d %d %d %d %d %d %d\n",chain(x),both(x),wild(x),repeat(x),every(x),nested(x),replacement(x));
 }
 "#,
     )
@@ -246,12 +265,14 @@ int main() {
                 let call = |name| interpreter::run(&module, name, &[x as u64], 500).unwrap() as i32;
                 writeln!(
                     expected,
-                    "{} {} {} {} {}",
+                    "{} {} {} {} {} {} {}",
                     call("chain"),
                     call("both"),
                     call("wild"),
                     call("repeat"),
-                    call("every")
+                    call("every"),
+                    call("nested"),
+                    call("replacement")
                 )
                 .unwrap();
             }
@@ -262,10 +283,21 @@ int main() {
 fn main() {
     let mut m=Instance::new();
     for x in -128i32..128 {
-        let mut call=|name| m.run(name,&[x as u64],500).unwrap() as i32;
-        println!("{} {} {} {} {}",call("chain"),call("both"),call("wild"),call("repeat"),call("every"));
+        let mut call=|name| {
+            let value=m.run(name,&[x as u64],500).unwrap() as i32;
+            // These functions have no surviving globals or heap allocations.
+            // Check every return before reusing the instance for another call.
+            let Instance(Session(Some(machine)))=&m else { panic!("closed after {name}") };
+            assert_eq!(machine.live,0,"{name}({x})");
+            assert!(machine.heap.is_empty() && machine.stack.is_empty());
+            assert!(machine.storage.is_empty() && machine.exception.is_none());
+            value
+        };
+        println!("{} {} {} {} {} {} {}",call("chain"),call("both"),call("wild"),
+                 call("repeat"),call("every"),call("nested"),call("replacement"));
     }
     assert_eq!(m.run("integers",&[11],500),Err("uncaught exception".into()));
+    assert_eq!(m.run("chain",&[0],500),Err("instance closed".into()));
 }
 "#,
             );

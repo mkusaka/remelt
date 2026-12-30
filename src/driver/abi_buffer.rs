@@ -1,6 +1,11 @@
+enum StagedBytes {
+    Inline { data: [u8; 16], len: usize },
+    Heap(Vec<u8>),
+}
+
 struct Staging {
     id: u64,
-    bytes: Vec<u8>,
+    bytes: StagedBytes,
 }
 struct BufferSlot(Option<Staging>);
 
@@ -10,16 +15,25 @@ impl BufferSlot {
             return None;
         }
         let id = remelt_issue()?;
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(size as usize).ok()?;
-        bytes.resize(size as usize, 0);
+        let len = size as usize;
+        let bytes = if len <= 16 {
+            StagedBytes::Inline { data: [0; 16], len }
+        } else {
+            let mut bytes = Vec::new();
+            bytes.try_reserve_exact(len).ok()?;
+            bytes.resize(len, 0);
+            StagedBytes::Heap(bytes)
+        };
         self.0 = Some(Staging { id, bytes });
         Some(id)
     }
 
     fn bytes(&mut self, id: u64) -> Option<&mut [u8]> {
         let buffer = self.0.as_mut().filter(|b| b.id == id)?;
-        Some(&mut buffer.bytes)
+        match &mut buffer.bytes {
+            StagedBytes::Inline { data, len } => data.get_mut(..*len),
+            StagedBytes::Heap(bytes) => Some(bytes),
+        }
     }
 
     fn write(&mut self, id: u64, offset: u64, value: u8) -> Option<u32> {

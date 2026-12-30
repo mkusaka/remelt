@@ -291,3 +291,22 @@ define i16 @g() {
         assert!(parser::parse(&bad).is_err());
     }
 }
+
+#[test]
+fn oversized_lane_is_poison_only_when_observed() {
+    for op in ["shl", "ashr", "lshr"] {
+        let mut m=parser::parse(&format!("define i8 @test(i8 %n, i32 %lane) {{\n %counts = insertelement <2 x i8> zeroinitializer, i8 %n, i32 1\n %r = {op} <2 x i8> <i8 37, i8 -128>, %counts\n %x = extractelement <2 x i8> %r, i32 %lane\n ret i8 %x\n}}")).unwrap();
+        for optimized in [false, true] {
+            if optimized {
+                opt::fold(&mut m);
+            }
+            for count in [8, 9, 255] {
+                assert_eq!(interpreter::run(&m, "test", &[count, 0], 100), Ok(37));
+                assert_eq!(
+                    interpreter::run(&m, "test", &[count, 1], 100),
+                    Err("poison consumed".into())
+                );
+            }
+        }
+    }
+}

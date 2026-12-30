@@ -292,6 +292,10 @@ int example(void) {
 ```
 
 Each thread can own one zero-filled staging area of up to 16 MiB.
+Requests of at most sixteen bytes use inline storage, with bounds based
+on the requested length. Larger requests use a heap buffer. Reacquiring
+a slot initializes the new area and invalidates the old handle. See
+[record results](compat-records.md) for measurements and scope.
 `remelt_buffer_new` returns zero on failure, including an occupied slot.
 Read returns a byte as an integer or -1 on error. Write and free return
 `REMELT_OK` or `REMELT_TRAP`. Handles are unique within a process and

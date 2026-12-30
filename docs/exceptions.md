@@ -22,7 +22,10 @@ a skipped handler, a multi-clause handler, a trailing catch-all and
 rethrow after updating the caught object by reference. The same test
 exercises all 14 descriptors on a single landing pad. Each handler adds
 a distinct offset so that dispatch errors between equal-width payloads
-remain observable.
+remain observable. The generated driver checks after every successful
+return that no pending exception, guest bytes, allocation slots or stack
+entries survive in this fixture. A final uncaught exception closes the
+instance, and a subsequent call must fail.
 
 A throwing callee can be reached through ordinary calls and
 local `invoke` instructions. A callback invoke checks the same bounded
@@ -50,7 +53,11 @@ may update guest memory before `resume` propagates the object to the next
 handler. A matching handler uses a begin/end catch pair to read and release the
 object. Forward branches can share the same end-catch block when each
 predecessor forwards the identical object, or split a shared begin-catch
-into separate end-catch blocks. A bare C++ `throw;`
+into separate end-catch blocks. An invoke inside a catch can raise a
+second exception. Both its normal successor and its cleanup must close
+the original catch. For a direct throw only the cleanup can execute.
+The replacement object remains live across the release of the first.
+A bare C++ `throw;`
 may instead call `__cxa_rethrow` by invoke, with a forward cleanup. Several
 rethrow paths can share an end-catch block if every predecessor belongs
 to those cleanups. The end-catch call leaves the guest

@@ -30,6 +30,11 @@ execution model needs. It is not a general replacement for the LLVM verifier.
   suffixes. They clear or replace only the sign bit, including on signed
   zeros and signaling NaNs. The lowering uses one or three integer bitwise
   instructions respectively, so fuel follows those operations.
+  Scalar `llvm.sqrt`, `llvm.floor`, `llvm.ceil`, `llvm.trunc`, `llvm.round`
+  and `llvm.roundeven` use the declared f32 or f64 precision. Round breaks
+  ties away from zero, while roundeven chooses the even integer. These
+  operations require the default FP environment, including nearest-even
+  rounding and unobservable exception flags. NaN payloads may differ.
   Scalar `llvm.fma` and `llvm.fmuladd` calls accept matching `f32` and `f64`
   suffixes. Both use a single rounding. A native compiler can choose separate
   rounding for `llvm.fmuladd` and produce a different low bit or a different
@@ -332,9 +337,11 @@ A scalar freeze of a poison value chooses zero. The one-bit shadow follows
 PHIs, scalar selects, modular arithmetic, bitwise operations, min/max,
 unsigned saturating operations, scalar non-pointer comparisons and selected
 casts. Total scalar bit intrinsics, floating negation, binary floating
-arithmetic, integer-to-float conversion and floating width changes also
+arithmetic, fused multiply-add, floating rounding and square root, integer-to-float conversion and floating width changes also
 carry the shadow. The unflagged scalar integer operations `add`, `sub`,
-`mul`, `and`, `or` and `xor` accept literal poison and undef operands.
+`mul`, `and`, `or`, `xor`, `shl`, `ashr` and `lshr` accept literal poison and undef
+operands. Scalar floating arithmetic, comparisons, sign operations,
+rounding, square root and multiply-add also accept these literals.
 Literal poison propagates and undef chooses zero independently at each
 use. A poisoned condition poisons the select result. The other arm has
 no effect. A variable shift with an oversized count sets the shadow and

@@ -120,6 +120,7 @@ fn exception_edges(input: &str) -> Parsed<String> {
             active = Some(object);
             expected = Some(count);
         } else if !rhs.starts_with("phi ")
+            && !rhs.starts_with("landingpad ")
             && let Some(count) = expected.take()
         {
             writeln!(out, "\x01catch.edges {count}").unwrap();
@@ -150,17 +151,21 @@ fn exception_edges(input: &str) -> Parsed<String> {
             *n += 1;
             writeln!(out, "\x01catch.edges {count}").unwrap();
         }
+        let mut forward = |target, object| -> Parsed<()> {
+            let (value, n) = forwarded.entry(target).or_insert((object, 0usize));
+            if !valid_name(target) || *value != object {
+                return Err(fail());
+            }
+            *n += 1;
+            Ok(())
+        };
         if s.starts_with("br ")
             && let Some(object) = active.take()
         {
             let mut count = 0;
             for suffix in s.split("label %").skip(1) {
                 let target = suffix.split(',').next().ok_or_else(fail)?.trim();
-                let (value, n) = forwarded.entry(target).or_insert((object, 0usize));
-                if !valid_name(target) || *value != object {
-                    return Err(fail());
-                }
-                *n += 1;
+                forward(target, object)?;
                 count += 1;
             }
             if !(1..=2).contains(&count) {
@@ -183,6 +188,18 @@ fn exception_edges(input: &str) -> Parsed<String> {
                         .ok_or_else(fail)?,
                 )
             };
+            // An invoke inside a catch may throw a second object.
+            // Both continuations still owe end_catch for the first one.
+            // A direct throw cannot take its normal edge.
+            if !invocation.starts_with("void @__cxa_rethrow(")
+                && let Some(object) = active.take()
+            {
+                let (normal, cleanup) = edges.split_once(" unwind label %").ok_or_else(fail)?;
+                if !invocation.starts_with("void @__cxa_throw(") {
+                    forward(normal, object)?;
+                }
+                forward(cleanup, object)?;
+            }
             if invocation.starts_with("void @__cxa_rethrow(") {
                 let object = active.take().ok_or_else(fail)?;
                 let (_, target) = edges.split_once(" unwind label %").ok_or_else(fail)?;
@@ -197,16 +214,13 @@ fn exception_edges(input: &str) -> Parsed<String> {
                 *n += 1;
                 writeln!(out, "\x01invoke \x01throw ptr %{object} to label %{edges}").unwrap();
             } else if invocation.starts_with("void @__cxa_throw(") {
-                if !lhs.is_empty() || active.is_some() {
+                if !lhs.is_empty() {
                     return Err(fail());
                 }
                 let (object, tag, bytes) = throw_object(invocation, &types)?;
                 writeln!(out, "\x01exception.tag {tag} {bytes} ptr %{object}").unwrap();
                 writeln!(out, "\x01invoke \x01throw ptr %{object} to label %{edges}").unwrap();
             } else {
-                if active.is_some() {
-                    return Err(fail());
-                }
                 out.push_str(&s[..s.len() - rhs.len()]);
                 writeln!(out, "\x01invoke {invocation} to label %{edges}").unwrap();
             }
@@ -231,7 +245,7 @@ fn exception_edges(input: &str) -> Parsed<String> {
                     break;
                 };
                 let name = current.strip_prefix("catch ptr ").ok_or_else(fail)?;
-                if rethrowing.is_some() || fallback == 15 {
+                if rethrowing.is_some() || active.is_some() || fallback == 15 {
                     return Err(fail());
                 }
                 if name == "null" {
@@ -245,7 +259,7 @@ fn exception_edges(input: &str) -> Parsed<String> {
                     mask |= bit;
                 }
             }
-            if rethrowing.is_some() && !cleanup {
+            if (rethrowing.is_some() || active.is_some()) && !cleanup {
                 return Err(fail());
             }
             writeln!(out, "{lhs} = \x01landing {mask} {fallback}").unwrap();

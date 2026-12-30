@@ -477,3 +477,75 @@ fn missed_catches_only_run_the_cleanup_path() {
         );
     }
 }
+
+#[test]
+fn invoke_inside_a_catch_closes_both_paths() {
+    let source = fixture().replace(
+        "  %ex = landingpad { ptr, i32 } cleanup",
+        r#"  %inner = landingpad { ptr, i32 } catch ptr null
+  %original = extractvalue { ptr, i32 } %inner, 0
+  %addr = call ptr @__cxa_begin_catch(ptr %original)
+  store i32 41, ptr %addr
+  invoke void @throw_int() to label %done unwind label %release
+done:
+  call void @__cxa_end_catch()
+  ret void
+release:
+  %ex = landingpad { ptr, i32 } cleanup
+  call void @__cxa_end_catch()"#,
+    );
+    let module = parser::parse(&source).unwrap();
+    // The new exception contains 37. Closing the first catch must
+    // release its updated object (41), leaving the second one live.
+    assert_eq!(interpreter::run(&module, "probe_resume", &[], 500), Ok(42));
+    for (from, to) in [
+        ("done:\n  call void @__cxa_end_catch()", "done:"),
+        ("cleanup\n  call void @__cxa_end_catch()", "cleanup"),
+        ("cleanup", "catch ptr null"),
+        ("ok:\n  ret void", "ok:\n  br label %done"),
+    ] {
+        let bad = source.replace(from, to);
+        assert_ne!(source, bad);
+        assert!(parser::parse(&bad).is_err(), "{to}");
+    }
+}
+
+#[test]
+fn shared_end_catch_releases_exactly_once_after_phis() {
+    let ir = fixture().replace(
+        "  call void @__cxa_end_catch()",
+        r#"  %first = icmp eq i32 %i, 37
+  br i1 %first, label %left, label %right
+left:
+  br label %release
+right:
+  br label %release
+release:
+  %flag = phi i8 [1, %left], [2, %right]
+  call void @__cxa_end_catch()
+  store i8 %flag, ptr @seen"#,
+    );
+    for (word, result) in [(37, 38), (38, 40)] {
+        let source = ir.replace("store i32 37,", &format!("store i32 {word},"));
+        // Negative guest-only probe. Reading through the former catch
+        // pointer must trap immediately after the shared release.
+        let stale = source.replace("%x = load i8, ptr @seen", "%x = load i8, ptr %ptr");
+        for (source, expected) in [
+            (source, Ok(result)),
+            (stale, Err("invalid allocation".into())),
+        ] {
+            let mut module = parser::parse(&source).unwrap();
+            for pass in 0..2 {
+                if pass == 1 {
+                    opt::promote(&mut module);
+                    opt::narrow_unsigned(&mut module);
+                    opt::fold(&mut module);
+                }
+                assert_eq!(
+                    interpreter::run(&module, "probe_resume", &[], 500),
+                    expected
+                );
+            }
+        }
+    }
+}

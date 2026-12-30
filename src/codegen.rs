@@ -408,6 +408,24 @@ impl Default for Instance { fn default()->Self { Self::new() } }
     if !module.globals.is_empty() || !module.writable.is_empty() {
         s.push_str("fn direct(_: &str,_: &[u64],_: &mut u64) -> Option<Trap<u64>> {None}\n");
     }
+    let mut pairs = String::new();
+    if allow_leaf {
+        for (id, f) in module.functions.iter().enumerate() {
+            if let Some((size, body)) = pair_span_entry(module, id) {
+                s.push_str(&body);
+                let arity = f.args.len() - 1;
+                writeln!(pairs, "    if POS == 0 && name == {:?} && REMELT_PAIR_FITS_{id} && bytes.len() == {size} && args.len() == {arity} {{", f.name).unwrap();
+                write!(pairs, "        return remelt_pair_{id}(bytes,[1u64 << 32").unwrap();
+                for i in 0..arity {
+                    write!(pairs, ",args[{i}]").unwrap();
+                }
+                pairs.push_str("],fuel).map_err(String::from)\n    }\n");
+                if s.len() + pairs.len() > SOURCE_LIMIT {
+                    return Err("generated source size limit".into());
+                }
+            }
+        }
+    }
     if let Some((_, regs)) = leaf {
         s.push_str(
             &PRELUDE
@@ -429,6 +447,7 @@ impl Default for Instance { fn default()->Self { Self::new() } }
     if matches!(backend, dag::Backend::WithViews) {
         s.push_str("    if let Some(value)=direct_positioned::<POS>(name,bytes,args,fuel){return value.map_err(String::from)}\n");
     }
+    s.push_str(&pairs);
     s.push_str(EXECUTE);
     if matches!(backend, dag::Backend::WithViews) {
         s.push_str("    if let Some(value)=direct_region::<POINTER>(name,bytes,args,fuel){return value.map_err(String::from)}\n");

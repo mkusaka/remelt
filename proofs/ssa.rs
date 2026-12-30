@@ -131,6 +131,14 @@ proof fn total_binary(a: Cell, b: Cell, op: spec_fn(u64, u64) -> u64)
         },
 {}
 
+proof fn total_ternary(a: Cell, b: Cell, c: Cell, op: spec_fn(u64,u64,u64) -> u64)
+    ensures abstract_value((op(a.0,b.0,c.0), (a.1 || b.1) || c.1)) ==
+        match (abstract_value(a),abstract_value(b),abstract_value(c)) {
+            (Some(x),Some(y),Some(z)) => Some(op(x,y,z)),
+            _ => None,
+        },
+{}
+
 spec fn frozen(v: Cell) -> Cell {
     (if v.1 { 0u64 } else { v.0 }, false)
 }

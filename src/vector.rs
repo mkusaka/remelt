@@ -616,7 +616,8 @@ impl Decoder<'_, '_> {
                 }
                 shape.n = mask.n;
             }
-            "add" | "sub" | "mul" | "and" | "or" | "xor" | "call" => {
+            "add" | "sub" | "mul" | "and" | "or" | "xor" | "shl" | "ashr" | "lshr" | "udiv"
+            | "sdiv" | "urem" | "srem" | "call" => {
                 let mut kind = op;
                 if op == "call" {
                     let name = c.name('@')?;

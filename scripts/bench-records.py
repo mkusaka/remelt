@@ -1,6 +1,7 @@
 """Run from compat-records.sh --bench with verified upstream sources."""
 from pathlib import Path
 import json
+import re
 import resource
 import statistics
 import subprocess
@@ -15,7 +16,7 @@ CLIENT = r"""
 #include <stdlib.h>
 #include <time.h>
 #ifdef COUNT
-static uint64_t allocations;
+static volatile uint64_t allocations;
 void *__real_malloc(size_t);
 void *__real_calloc(size_t, size_t);
 void *__real_realloc(void *, size_t);
@@ -34,13 +35,17 @@ int main(void) {
     uint64_t start = now();
 #ifdef COUNT
     allocations = 0;
+    void *probe = malloc(1);
+    assert(probe && allocations == 1);
+    free(probe);
+    allocations = 0;
 #endif
     for (int i=0; i<count; ++i) {
         ldiv_t r = ldiv((long)i * 1000000007 - 10000000031L, 97 + i % 19);
         hash = hash * 31 + (uint64_t)r.quot + (uint64_t)r.rem;
     }
 #ifdef COUNT
-    printf("%" PRIu64 " %.4f\n",hash,(double)allocations / count);
+    printf("%" PRIu64 " %" PRIu64 "\n",hash,allocations);
 #else
     printf("%" PRIu64 " %.4f\n",hash,(double)(now()-start) / count);
 #endif
@@ -60,9 +65,48 @@ def compile_step(stats, name, *args):
     stats[name + "_cpu_ms"] = round(1000 * (child_cpu() - cpu), 2)
 
 
+RUST_CLIENT = r"""
+#[repr(C)]
+pub struct Division { quotient: i64, remainder: i64 }
+
+pub extern "C" fn benchmark_record(n: i64, d: i64) -> Division {
+    let mut bytes = [0u8; 16];
+    run_with_buffer("ldiv", &mut bytes, &[n as u64, d as u64], 10000).unwrap();
+    Division {
+        quotient: i64::from_le_bytes(bytes[..8].try_into().unwrap()),
+        remainder: i64::from_le_bytes(bytes[8..].try_into().unwrap()),
+    }
+}
+"""
+
+
+def rust_client(stats, compiler, package):
+    # Measure the ordinary Rust API with the same C loop, clock and allocator
+    # probes. As in build.py, give the safe Rust wrapper a linker name.
+    package.mkdir()
+    source = package / "lib.rs"
+    compile_step(stats, "translation", compiler, "emit", "ordered.ll", "--opt", "-o", source)
+    stats["source_bytes"] = source.stat().st_size
+    with source.open("a") as output:
+        output.write(RUST_CLIENT)
+    raw, archive = package / "raw.a", package / "client.a"
+    compile_step(stats, "archive", "rustc", "--edition=2024", "--crate-type=staticlib",
+                 "-Funsafe-code", "-O", "-Ccodegen-units=1", "-Clink-dead-code=yes",
+                 "-Csymbol-mangling-version=v0", "-Clink-arg=-fuse-ld=mold", source, "-o", raw)
+    symbols = subprocess.check_output(["nm", "--defined-only", "--extern-only", raw], text=True)
+    matches = re.findall(r" T (_R\w+benchmark_record(?:B\w+)?)$", symbols, re.M)
+    if len(matches) != 1:
+        sys.exit("expected one Rust benchmark wrapper")
+    subprocess.run(["objcopy", "--redefine-sym", matches[0] + "=ldiv", raw, archive], check=True)
+    stats["archive_bytes"] = archive.stat().st_size
+    return [archive]
+
+
 def build(name, compiler):
     stats = {}
-    if compiler:
+    if name.endswith("_rust"):
+        objects = rust_client(stats, compiler, Path(name))
+    elif compiler:
         package = Path(name)
         compile_step(stats, "translation", compiler, "emit", "ordered.ll", "--emit", "c-abi",
                      "--opt", "-o", package)
@@ -85,7 +129,7 @@ def run(name, extension, expected):
     checksum, result = subprocess.check_output(["./" + name + extension], text=True).split()
     if checksum != expected:
         sys.exit("record benchmark checksum mismatch")
-    return float(result)
+    return int(result) if extension == ".count" else float(result)
 
 
 def main(compiler, baseline, level):
@@ -98,12 +142,15 @@ def main(compiler, baseline, level):
     if baseline:
         programs["baseline"] = baseline
     programs["candidate"] = compiler
+    programs.update({name + "_rust": path for name, path in programs.items() if path})
     results = {name: build(name, path) for name, path in programs.items()}
     expected = subprocess.check_output(["./native.bin"], text=True).split()[0]
     samples = {name: [] for name in programs}
     for name in programs:
         run(name, ".bin", expected)
-        results[name]["allocations_per_call"] = run(name, ".count", expected)
+        observed = run(name, ".count", expected)
+        results[name]["allocation_calls"] = observed
+        results[name]["allocations_per_call"] = observed / 150000
     for index in range(7):
         for name in reversed(programs) if index % 2 else programs:
             samples[name].append(run(name, ".bin", expected))

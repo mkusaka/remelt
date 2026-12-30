@@ -26,9 +26,17 @@ impl Scratch {
 fn kernel(op: &str, width: usize, name: &str) -> String {
     let v = format!("<4 x i{width}>");
     let step = 4 * width / 8;
+    let (decl, expr) = if matches!(op, "fshl" | "fshr") {
+        (
+            format!("declare {v} @llvm.{op}.v4i{width}({v}, {v}, {v})"),
+            format!("call {v} @llvm.{op}.v4i{width}({v} %x, {v} %b, {v} %k)"),
+        )
+    } else {
+        (String::new(), format!("{op} {v} %x, %k"))
+    };
     format!(
         r#"
-declare {v} @llvm.{op}.v4i{width}({v}, {v}, {v})
+{decl}
 define void @{name}(ptr %base) {{
   %rhs = getelementptr i8, ptr %base, i64 {step}
   %counts = getelementptr i8, ptr %rhs, i64 {step}
@@ -38,7 +46,7 @@ define void @{name}(ptr %base) {{
   %mix = shufflevector {v} %a, {v} poison, <4 x i32> <i32 3, i32 poison, i32 2, i32 0>
   %lane = extractelement {v} %a, i32 1
   %x = insertelement {v} %mix, i{width} %lane, i32 1
-  %out = call {v} @llvm.{op}.v4i{width}({v} %x, {v} %b, {v} %k)
+  %out = {expr}
   store {v} %out, ptr %base, align 1
   ret void
 }}
@@ -50,7 +58,7 @@ define void @{name}(ptr %base) {{
 // entire record, so a correct value stored at the wrong offset cannot pass.
 type Record = [u8; 96];
 
-fn sample(width: usize, left: bool, seed: u64) -> (Record, Record) {
+fn sample(width: usize, op: &str, seed: u64) -> (Record, Record) {
     let bytes = width / 8;
     let mut input = [0xa5; 96];
     let mut state = seed.wrapping_add(1);
@@ -63,6 +71,11 @@ fn sample(width: usize, left: bool, seed: u64) -> (Record, Record) {
         .chunks_exact_mut(bytes)
         .zip(counts)
     {
+        let count = match op {
+            "shl" | "ashr" | "lshr" => count % width as u64,
+            "udiv" | "sdiv" | "urem" | "srem" => 1 + count % 127,
+            _ => count,
+        };
         slot.copy_from_slice(&count.to_le_bytes()[..bytes]);
     }
     let read = |i: usize| {
@@ -74,15 +87,28 @@ fn sample(width: usize, left: bool, seed: u64) -> (Record, Record) {
     for (i, a) in [3, 1, 2, 0].into_iter().enumerate() {
         let pair = (u128::from(read(a)) << width) | u128::from(read(4 + i));
         let shift = (read(8 + i) % width as u64) as usize;
-        let start = if left { width - shift } else { shift };
-        expected[i * bytes..(i + 1) * bytes]
-            .copy_from_slice(&(pair >> start).to_le_bytes()[..bytes]);
+        let x = read(a);
+        let y = read(8 + i);
+        let signed = ((x << (64 - width)) as i64) >> (64 - width);
+        let result = match op {
+            "fshl" => (pair >> (width - shift)) as u64,
+            "fshr" => (pair >> shift) as u64,
+            "shl" => x << y,
+            "lshr" => x >> y,
+            "ashr" => (signed >> y) as u64,
+            "udiv" => x / y,
+            "urem" => x % y,
+            "sdiv" => (signed / (y as i64)) as u64,
+            "srem" => (signed % (y as i64)) as u64,
+            _ => unreachable!(),
+        };
+        expected[i * bytes..(i + 1) * bytes].copy_from_slice(&result.to_le_bytes()[..bytes]);
     }
     (input, expected)
 }
 
 #[test]
-fn repaired_funnel_lanes_match_native_and_concatenated_words() {
+fn vector_arithmetic_matches_native_and_independent_lane_results() {
     let scratch = Scratch(env::temp_dir().join(format!("remelt-funnel-{}", std::process::id())));
     fs::create_dir(&scratch.0).unwrap();
     let mut ir = String::new();
@@ -91,13 +117,15 @@ fn repaired_funnel_lanes_match_native_and_concatenated_words() {
     let mut input = Vec::new();
     let mut expected = Vec::new();
     for width in [8, 16, 32, 64] {
-        for op in ["fshl", "fshr"] {
+        for op in [
+            "fshl", "fshr", "shl", "ashr", "lshr", "udiv", "sdiv", "urem", "srem",
+        ] {
             let name = format!("{op}{width}");
             ir.push_str(&kernel(op, width, &name));
             writeln!(driver, "extern void {name}(unsigned char *);").unwrap();
             names.push(name);
             for seed in 0..256 {
-                let (src, dst) = sample(width, op == "fshl", seed);
+                let (src, dst) = sample(width, op, seed);
                 input.push(src);
                 expected.push(dst);
             }

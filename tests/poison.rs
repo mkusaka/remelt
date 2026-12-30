@@ -5,6 +5,25 @@ use remelt::{codegen, interpreter, opt, parser};
 use std::{env, fmt::Write, fs, path::PathBuf, process::Command};
 
 const IR: &str = r#"
+define i32 @multiply_add(i1 %bad, i1 %observe) {
+  %x = select i1 %bad, float poison, float 2.0
+  %p = call float @llvm.fma.f32(float 3.0, float 4.0, float %x)
+  %q = call float @llvm.floor.f32(float %p)
+  %bits = bitcast float %q to i32
+  %result = select i1 %observe, i32 %bits, i32 19
+  ret i32 %result
+}
+define i32 @literal_fp(i1 %observe) {
+  %p = call double @llvm.sqrt.f64(double poison)
+  %a = fmul double poison, undef
+  %x = call double @llvm.fma.f64(double %p, double %a, double poison)
+  %b = fcmp oeq double %x, poison
+  %c = select i1 %b, i32 1, i32 2
+  %d = shl i32 undef, poison
+  %e = add i32 %c, %d
+  %result = select i1 %observe, i32 %e, i32 34
+  ret i32 %result
+}
 define i8 @literal(i1 %take) {
   %bad = add i8 poison, 1
   %count = call i8 @llvm.ctpop.i8(i8 %bad)
@@ -223,6 +242,11 @@ fn interpreted_and_compiled_poison_guards() {
     let mut module = parser::parse(IR).unwrap();
     let trap = Err("poison consumed");
     let cases: &[(&str, &[u64], Result<u64, &str>)] = &[
+        ("multiply_add", &[0, 1], Ok(0x41600000)),
+        ("multiply_add", &[1, 0], Ok(19)),
+        ("multiply_add", &[1, 1], trap),
+        ("literal_fp", &[0], Ok(34)),
+        ("literal_fp", &[1], trap),
         ("literal", &[1], trap),
         ("literal", &[0], Ok(19)),
         ("float_chain", &[0, 1], Ok(0x40000000)),

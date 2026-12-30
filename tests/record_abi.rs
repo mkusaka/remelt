@@ -483,6 +483,19 @@ fn main() {
             }
         }
     }
+    for size in (0..=17).chain([4096, 16, 1]) {
+        let id = remelt_bridge_new_export(size);
+        assert_ne!(id, 0);
+        assert_eq!(remelt_bridge_size_export(id),size);
+        for offset in 0..size {
+            assert_eq!(remelt_bridge_read_export(id,offset),0);
+            assert_eq!(remelt_bridge_write_export(id,offset,0xef),0);
+        }
+        assert_eq!(remelt_bridge_read_export(id,size),-1);
+        assert_eq!(remelt_bridge_write_export(id,size,1),2);
+        assert_eq!(remelt_bridge_free_export(id),0);
+        assert_eq!(remelt_bridge_size_export(id),u64::MAX);
+    }
     for (size, token, extent) in [(16,base,16), (17,base+1,17), (16,base+1,16),
                                     (16,base,16|(1<<63)), (16,0,0), (16,base,15)] {
         let descriptor = RemeltWireSpan { token, extent };
@@ -507,4 +520,48 @@ fn main() {
         "client.rs",
     ]));
     w.run(&mut Command::new(w.0.join("client")));
+    w.run(Command::new(env!("CARGO_BIN_EXE_remelt")).args([
+        "emit",
+        "pairs.ll",
+        "-o",
+        "ordinary.rs",
+    ]));
+    let mut ordinary = fs::read_to_string(w.0.join("ordinary.rs")).unwrap();
+    assert!(ordinary.contains("return remelt_pair_0(bytes,"));
+    ordinary.push_str(
+        r#"
+fn check<const POS:usize>(entry:&str, scalar:&[u64], fuel:u64, size:usize) {
+    let mut original = vec![0xa5;size];
+    let mut optimized = original.clone();
+    let expected = with_buffer(&mut original,scalar,fuel,|m,all|{
+        if POS != 0 { position_buffer(all, POS)?; }
+        execute(entry,all,m)
+    }).map_err(String::from);
+    let got = run_with_buffer_at::<POS>(entry,&mut optimized,scalar,fuel);
+    assert_eq!((got,optimized),(expected,original));
+}
+fn main() {
+    for args in [[0,0],[31,7],[1<<63,u64::MAX],[u64::MAX,2]] {
+        for fuel in 0..60 {
+            for entry in ["split","mixed"] {
+                check::<0>(entry,&args,fuel,16);
+                check::<0>(entry,&args,fuel,15);
+                check::<0>(entry,&args,fuel,17);
+                check::<0>(entry,&args[..1],fuel,16);
+                check::<1>(entry,&args,fuel,16);
+            }
+        }
+    }
+}
+"#,
+    );
+    fs::write(w.0.join("ordinary.rs"), ordinary).unwrap();
+    w.run(Command::new("rustc").args([
+        "--edition=2024",
+        "-Funsafe-code",
+        "-C",
+        "link-arg=-fuse-ld=mold",
+        "ordinary.rs",
+    ]));
+    w.run(&mut Command::new(w.0.join("ordinary")));
 }

@@ -31,7 +31,7 @@ def unique(pairs):
     return result
 
 
-def classify(text, aliases, records=None):
+def classify(text, aliases, records=None, canonical=None):
     # Only emit Clang's validated type spellings. Reject unsupported declarators
     # rather than guessing the ABI of a callback, atomic or vector.
     text = " ".join(text.split())
@@ -39,7 +39,10 @@ def classify(text, aliases, records=None):
     if records and text in records:
         word, fields = records[text]
         return text, word, fields
-    expanded = text
+    # A qualifier on a pointer typedef applies to the pointer itself.
+    # Keep the public spelling but use Clang's canonical parameter type
+    # to distinguish const Handle from a pointer to const elements.
+    expanded = canonical or text
     seen = set()
     while True:
         parts = expanded.replace("*", " * ").split()
@@ -97,7 +100,10 @@ def load_header(tree, selected):
         result, sep, tail = item["type"]["qualType"].partition("(")
         require(sep and tail.endswith(")") and tail != ")", f"expected C prototype for {name}")
         params = [p for p in item.get("inner", []) if p["kind"] == "ParmVarDecl"]
-        signature = [classify(s, aliases, records) for s in [result, *(p["type"]["qualType"] for p in params)]]
+        signature = [classify(result, aliases, records)]
+        for param in params:
+            ty = param["type"]
+            signature.append(classify(ty["qualType"], aliases, records, ty.get("desugaredQualType")))
         require(name not in declarations or declarations[name] == signature,
                 f"ambiguous prototypes for {name}")
         declarations[name] = signature

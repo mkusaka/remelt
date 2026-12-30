@@ -570,5 +570,48 @@ fn guest_exception_transfer() {
     check_transfer(true, false, word, budget);
     check_transfer(true, true, word, budget);
 }
+
+#[kani::proof]
+#[kani::unwind(2)]
+fn guest_exception_selector() {
+    // A valid live four-byte slot, arbitrary tag and declared payload
+    // size. Test both first tagging and attempts to overwrite a tag.
+    let mut m = Machine::new(0);
+    let ptr = 1 << 32;
+    m.live = 4;
+    let tag: u8 = kani::any();
+    let bytes: u8 = kani::any();
+    let old: u8 = kani::any();
+    m.storage[0].exception_tag = old;
+    let result = m.tag_exception(ptr, tag, bytes);
+    let valid = tag != 0 && tag <= 14 && old == 0 && bytes == 4;
+    assert!(result.is_ok() == valid);
+    assert!(m.storage[0].exception_tag == if valid { tag } else { old });
+    assert!(m.exception.is_none());
+    if !valid {
+        return;
+    }
+
+    // Compare the generated selector with a lookup table instead of
+    // shifting a bit by the tag. Include all three frontend fallbacks.
+    let mask: u16 = kani::any();
+    let fallback = if kani::any() { None } else if kani::any() { Some(0) } else { Some(15) };
+    assert!(m.enter_pad(mask, fallback).is_err());
+    m.exception = Some(ptr);
+    let bits: [u16; 14] = [
+        2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384,
+    ];
+    let matches = mask & bits[usize::from(tag) - 1] != 0;
+    let expected = if matches { Some(tag) } else { fallback };
+    let selected = m.enter_pad(mask, fallback).unwrap();
+    assert_eq!(selected, expected.map(|s| (ptr, u64::from(s))));
+    assert_eq!(m.exception, if expected.is_some() { None } else { Some(ptr) });
+    assert!(m.storage[0].exception_tag == tag && m.live == 4);
+
+    m.storage[0].exception_tag = 0;
+    m.exception = Some(ptr);
+    assert!(m.enter_pad(mask, fallback).is_err());
+    assert_eq!(m.exception, Some(ptr));
+}
 RS
 RUSTFLAGS=--edition=2024 "$verifier" --output-format terse unwind.rs

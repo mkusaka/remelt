@@ -10,6 +10,9 @@ carry forward to a new revision.
 | Check | Observation under test | What still needs validation |
 | --- | --- | --- |
 | [Sign operations](../tests/float_sign.rs) and [generated checks](../scripts/prove-generated.sh) | Bit preservation, both precisions and fuel for the selected functions | Other floating intrinsics, constrained rounding and arithmetic NaN choices |
+| [Scalar rounding and square root](../tests/floating.rs) | Clang builtins at two optimization levels, signed zero and tie cases, plus [instruction checks](../proofs/roundtrip.py) | Nondefault rounding modes, floating exceptions and NaN payload choices |
+| [Fixed integer vectors](../tests/vector_funnel.rs) | Native and generated lane arithmetic across four element widths | Scalable vectors, vector calling conventions and target SIMD costs |
+| [Record ABI](compat-records.md) | Unmodified musl and Emscripten clients, checked scalar pair returns and fuel on success and failure | Noncanonical record layouts and production workload latency |
 | [Nonnegative conversions](nonnegative-casts.md) and [native comparison](../tests/clang.rs) | Selected signed C conversions and generated unsigned conversions on the promised domain | Other flags and poison when promises are violated |
 | [C cleanup](../tests/computed_goto.rs) and [shared unwind destination](../tests/cleanup.rs) | Normal return, PHI selection, fuel, ordinary guest failure and unsupported edges | Foreign exception delivery, arbitrary catch types and nested Windows funclets |
 | [Positioned calls](positioned-search.md) | Checked region and argument placement in the measured programs | Arbitrary native ABI layout, callbacks, shared state and whole-library performance |

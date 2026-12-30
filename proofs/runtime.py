@@ -40,6 +40,7 @@ def resize():
         self.heap.remove(&a.id);
         self.next_id = id;
         a.id = id;
+        a.exception_tag = 0;
         a.bytes.resize(n, None);
         a.bytes.shrink_to_fit();
         self.live = others + n;
@@ -56,6 +57,8 @@ def resize():
         "        let a = &mut self.storage[index];\n        self.heap.remove(&a.id);",
         "        assert(self.indexed == self.allocation);\n        self.indexed = 0;",
     ).replace("a.id = id;", "self.allocation = id;").replace(
+        "a.exception_tag = 0;", "self.exception_tag = 0;"
+    ).replace(
         "        a.bytes.resize(n, None);\n        a.bytes.shrink_to_fit();\n", ""
     ).replace("self.heap.insert(id, index);", "self.indexed = id;").replace(
         "Ok(u64::from(id) << 32)", "Ok(id)"
@@ -70,7 +73,7 @@ use vstd::prelude::*;
 verus! {
 type Trap<T> = Result<T, &'static str>;
 """, constants[0], limit, """
-struct Machine { fuel: u64, next_id: u32, live: usize, allocation: u32, indexed: u32 }
+struct Machine { fuel: u64, next_id: u32, live: usize, allocation: u32, indexed: u32, exception_tag: u8 }
 
 impl Machine {
     fn new_id(&self) -> (r: Trap<u32>)
@@ -87,6 +90,7 @@ impl Machine {
             final(self).next_id == old(self).next_id,
             final(self).live == old(self).live,
             final(self).allocation == old(self).allocation,
+            final(self).exception_tag == old(self).exception_tag,
             final(self).indexed == old(self).indexed,
     """, method("pub(crate) fn charge(&mut self, n: u64) -> Trap<()>"), """
 
@@ -104,6 +108,8 @@ impl Machine {
             r is Err ==> final(self).live == old(self).live,
             r is Err ==> final(self).indexed == old(self).indexed,
             r is Err ==> final(self).allocation == old(self).allocation,
+            r is Err ==> final(self).exception_tag == old(self).exception_tag,
+            r is Ok ==> final(self).exception_tag == 0,
             r is Ok ==> final(self).fuel + size == old(self).fuel,
             r is Ok ==> final(self).live == old(self).live - previous + n,
             r is Ok ==> final(self).live <= 16777216,

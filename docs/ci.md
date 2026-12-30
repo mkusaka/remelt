@@ -204,6 +204,16 @@ done
 )
 ```
 
+### Expanded local seed corpus
+
+On the Linux x86-64 development tree based on ceb6129, the Ohm build
+with libfuzzer-sys 0.4.13, release opt-level 1, seed 176, 12 LLVM inputs,
+a 16,384-byte length cap and a ten-second per-input timeout completed
+1,000,000 executions in 276 seconds. The driver reported 5,331 covered
+edges and 15,053 features. These numbers depend on the instrumented
+binary. This run used coverage instrumentation without AddressSanitizer
+and exercised parsing and generation, not the behavior of generated code.
+
 ## Runtime mutation review
 
 The [initial run](https://github.com/mkusaka/remelt/actions/runs/52472504753)
@@ -214,7 +224,7 @@ byte pairs for signed and unsigned min/max.
 
 The [next run](https://github.com/mkusaka/remelt/actions/runs/52472794977)
 also identified two distinct less-than mutations in the copy path.
-The overlapping-range check (currently line 238) remains enabled. The test suite
+The overlapping-range check remains enabled. The test suite
 compares every source, destination and length in an eight-byte buffer
 against snapshot semantics, including adjacent ranges.
 

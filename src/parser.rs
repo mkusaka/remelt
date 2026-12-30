@@ -1058,7 +1058,7 @@ impl Decoder<'_, '_> {
         Ok(d)
     }
 
-    fn float_sign(
+    fn float_intrinsic(
         &mut self,
         mut c: Cursor<'_>,
         dst: Option<usize>,
@@ -1068,15 +1068,15 @@ impl Decoder<'_, '_> {
     ) -> Parsed<Inst> {
         let width = ret.float_width()?;
         if !matches!((width, suffix), (32, "f32") | (64, "f64")) {
-            return Err("invalid sign intrinsic precision".into());
+            return Err("invalid floating intrinsic precision".into());
         }
         c.expect("(")?;
         let mut operand = |c: &mut Cursor<'_>| {
             if c.ty()? != ret {
-                return Err("sign intrinsic argument type mismatch".into());
+                return Err("floating intrinsic argument type mismatch".into());
             }
             c.attributes()?;
-            self.value(c, ret)
+            self.merge_operand(c, ret)
         };
         let x = operand(&mut c)?;
         let source = if kind == "copysign" {
@@ -1093,6 +1093,9 @@ impl Decoder<'_, '_> {
 
         // Keep the original bits, including signaling NaNs, outside host FP arithmetic.
         let result = self.define(dst, ret)?;
+        if !matches!(kind, "fabs" | "copysign") {
+            return Ok(Inst::Unary(result, kind.into(), width, x));
+        }
         let sign = 1u64 << (width - 1);
         let mask = Val::Imm(sign - 1);
         let Some(y) = source else {
@@ -1416,8 +1419,10 @@ impl Decoder<'_, '_> {
             }
             "add" | "sub" | "mul" | "sdiv" | "udiv" | "srem" | "urem" | "and" | "or" | "xor"
             | "shl" | "ashr" | "lshr" => {
-                let total = matches!(op, "add" | "sub" | "mul" | "and" | "or" | "xor")
-                    && !matches!(c.peek(), Some("nuw" | "nsw" | "exact" | "disjoint"));
+                let total = matches!(
+                    op,
+                    "add" | "sub" | "mul" | "and" | "or" | "xor" | "shl" | "lshr" | "ashr"
+                ) && !matches!(c.peek(), Some("nuw" | "nsw" | "exact" | "disjoint"));
                 while matches!(c.peek(), Some("nuw" | "nsw" | "exact" | "disjoint")) {
                     c.next()?;
                 }
@@ -1446,13 +1451,15 @@ impl Decoder<'_, '_> {
                 }
             }
             "fneg" => {
-                let (t, x) = self.typed(&mut c)?;
+                let t = c.ty()?;
+                let x = self.merge_operand(&mut c, t)?;
                 Inst::Unary(self.define(dst, t)?, op.into(), t.float_width()?, x)
             }
             "fadd" | "fsub" | "fmul" | "fdiv" | "frem" => {
-                let (t, x) = self.typed(&mut c)?;
+                let t = c.ty()?;
+                let x = self.merge_operand(&mut c, t)?;
                 c.expect(",")?;
-                let y = self.value(&mut c, t)?;
+                let y = self.merge_operand(&mut c, t)?;
                 Inst::Bin(self.define(dst, t)?, op.into(), t.float_width()?, x, y)
             }
             "fcmp" => {
@@ -1478,9 +1485,10 @@ impl Decoder<'_, '_> {
                 ) {
                     return Err("unknown float comparison".into());
                 }
-                let (t, x) = self.typed(&mut c)?;
+                let t = c.ty()?;
+                let x = self.merge_operand(&mut c, t)?;
                 c.expect(",")?;
-                let y = self.value(&mut c, t)?;
+                let y = self.merge_operand(&mut c, t)?;
                 Inst::Cmp(
                     self.define(dst, Ty::Int(1))?,
                     format!("f{pred}"),
@@ -1839,11 +1847,16 @@ impl Decoder<'_, '_> {
                         }
                         return self.vector_reduce(kind, c, dst, ret);
                     }
-                    if let Some((op @ ("fabs" | "copysign"), suffix)) = intrinsic.split_once('.') {
+                    if let Some((
+                        op @ ("fabs" | "copysign" | "sqrt" | "floor" | "ceil" | "trunc" | "round"
+                        | "roundeven"),
+                        suffix,
+                    )) = intrinsic.split_once('.')
+                    {
                         if fast || self.signatures.contains_key(name) {
-                            return Err("invalid sign intrinsic declaration".into());
+                            return Err("invalid floating intrinsic declaration".into());
                         }
-                        return self.float_sign(c, dst, ret, op, suffix);
+                        return self.float_intrinsic(c, dst, ret, op, suffix);
                     }
                     if let Some(("fma" | "fmuladd", suffix)) = intrinsic.split_once('.') {
                         let width = ret.float_width()?;
@@ -1860,7 +1873,7 @@ impl Decoder<'_, '_> {
                                 return Err("multiply-add argument type mismatch".into());
                             }
                             c.attributes()?;
-                            *v = self.value(&mut c, ret)?;
+                            *v = self.merge_operand(&mut c, ret)?;
                         }
                         c.expect(")")?;
                         if c.0.trim_start().starts_with('#') {

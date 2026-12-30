@@ -113,3 +113,84 @@ fn native_float_bits_match_both_engines() {
     }
     fs::remove_dir_all(tmp).unwrap();
 }
+
+#[test]
+fn unchanged_rounding_builtins_match_clang() {
+    let tmp = env::temp_dir().join(format!("remelt-rounding-{}", std::process::id()));
+    fs::create_dir(&tmp).unwrap();
+    let clang = env::var_os("CLANG").unwrap_or_else(|| "clang".into());
+    let run = |cmd: &mut Command| {
+        let out = cmd.current_dir(&tmp).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    };
+    let mut source = String::new();
+    let mut driver = String::from("#include <stdio.h>\n#include <stdint.h>\n#include <string.h>\n");
+    let mut calls = String::new();
+    let mut cases = Vec::new();
+    for (ty, width, suffix) in [("float", 32, "f"), ("double", 64, "")] {
+        for op in ["sqrt", "floor", "ceil", "trunc", "round", "roundeven"] {
+            let name = format!("test_{op}{width}");
+            writeln!(
+                source,
+                "{ty} {name}({ty} x) {{ return __builtin_{op}{suffix}(x); }}"
+            )
+            .unwrap();
+            writeln!(driver, "{ty} {name}({ty});").unwrap();
+            let start = if op == "sqrt" { 0 } else { -129 };
+            writeln!(calls,"for(int i={start}; i<=129; i++) {{ {ty} r={name}(i*0.25); uint{width}_t bits; memcpy(&bits,&r,sizeof r); printf(\"%llu\\n\",(unsigned long long)bits); }}").unwrap();
+            for i in start..=129 {
+                let x = f64::from(i) * 0.25;
+                cases.push((
+                    name.clone(),
+                    if width == 32 {
+                        u64::from((x as f32).to_bits())
+                    } else {
+                        x.to_bits()
+                    },
+                ));
+            }
+        }
+    }
+    fs::write(tmp.join("ops.c"), source).unwrap();
+    fs::write(
+        tmp.join("driver.c"),
+        format!("{driver}int main(void){{\n{calls}}}\n"),
+    )
+    .unwrap();
+    for level in ["-O0", "-O2"] {
+        run(Command::new(&clang).args([
+            level,
+            "-fno-math-errno",
+            "-S",
+            "-emit-llvm",
+            "ops.c",
+            "-o",
+            "ops.ll",
+        ]));
+        let mut cc = Command::new(&clang);
+        if cfg!(target_os = "linux") {
+            cc.arg("-fuse-ld=mold");
+        }
+        run(cc.args(["driver.c", "ops.ll", "-lm", "-o", "native"]));
+        let reference = run(&mut Command::new(tmp.join("native")));
+        let mut m = parser::parse(&fs::read_to_string(tmp.join("ops.ll")).unwrap()).unwrap();
+        for optimized in [false, true] {
+            if optimized {
+                opt::promote(&mut m);
+                opt::fold(&mut m);
+            }
+            let mut output = String::new();
+            for (name, word) in &cases {
+                let result = interpreter::run(&m, name, &[*word], 500).unwrap();
+                writeln!(output, "{result}").unwrap();
+            }
+            assert_eq!(String::from_utf8_lossy(&reference), output);
+        }
+    }
+    fs::remove_dir_all(tmp).unwrap();
+}

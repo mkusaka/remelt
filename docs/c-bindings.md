@@ -90,8 +90,11 @@ a function `move_bytes(dst, src, count)` returning the destination, use
 - The caller supplies the extent because an opaque pointer does not
   determine how many bytes are live. Each non-null range must contain
   that many initialized readable bytes. Pointees lacking top-level const
-  must also be writable. The host must retain exclusive access throughout
-  the call. Do not pass objects containing host pointers.
+  must also be writable. For example, with `typedef uint8_t *Handle`,
+  a parameter of type `const Handle` still points to writable bytes.
+  A parameter of type `const uint8_t *` describes input bytes.
+  The host must retain exclusive access throughout the call. Do not pass
+  objects containing host pointers.
 - Overlapping address ranges share one scratch allocation. Only mutable
   ranges are copied back. Input-only bytes outside mutable ranges must
   retain their original content. Non-overlapping ranges stay independent.

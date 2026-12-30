@@ -190,7 +190,8 @@ fn checked_buffer_words() {
     let offset: u64 = kani::any();
     let count: u8 = kani::any();
     let value: u64 = kani::any();
-    let mut slot = BufferSlot(Some(Staging { id: 1, bytes: vec![0xa5; 8] }));
+    let bytes = StagedBytes::Inline { data: [0xa5; 16], len: 8 };
+    let mut slot = BufferSlot(Some(Staging { id: 1, bytes }));
     let valid = offset < 8 && count > 0 && u64::from(count) <= 8 - offset;
     assert_eq!(slot.write_word(1, offset, count, value), valid.then_some(0));
     let observed = slot.read_word(1, offset, count);

@@ -155,3 +155,30 @@ fn fused_multiply_add_rounds_only_once() {
     assert!(fma(16, 0, 0, 0).is_err());
     assert!(f64::from_bits(fma(64, 0, f64::INFINITY.to_bits(), 0).unwrap()).is_nan());
 }
+
+#[test]
+fn rounding_ties_domains_and_signed_zero() {
+    for (op, arg, expected) in [
+        ("sqrt", 4.0f64, 2.0f64),
+        ("floor", -1.25, -2.0),
+        ("ceil", -0.25, -0.0),
+        ("trunc", -1.75, -1.0),
+        ("round", -2.5, -3.0),
+        ("roundeven", -2.5, -2.0),
+        ("roundeven", 3.5, 4.0),
+    ] {
+        assert_eq!(unary(op, 64, arg.to_bits()), Ok(expected.to_bits()));
+        assert_eq!(
+            unary(op, 32, bits(arg as f32) | (1u64 << 55)),
+            Ok(bits(expected as f32))
+        );
+        assert!(unary(op, 16, 0).is_err());
+        for x in [-0.0f64, 0.0, f64::INFINITY] {
+            assert_eq!(unary(op, 64, x.to_bits()), Ok(x.to_bits()));
+            assert_eq!(unary(op, 32, bits(x as f32)), Ok(bits(x as f32)));
+        }
+        assert!(f64::from_bits(unary(op, 64, f64::NAN.to_bits()).unwrap()).is_nan());
+    }
+    assert!(f64::from_bits(unary("sqrt", 64, (-1.0f64).to_bits()).unwrap()).is_nan());
+    assert!(f32::from_bits(unary("sqrt", 32, bits(-1.0)).unwrap() as u32).is_nan());
+}

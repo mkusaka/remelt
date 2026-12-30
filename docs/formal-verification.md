@@ -44,8 +44,8 @@ A matching digest alone proves no property.
 
 The [result checker](../scripts/check-proof-results.py) also compares
 the per-unit Verus counts and the names and totals from Kani logs to
-the inventory. This revision expects 242 obligations in 31 units and
-55 Kani harnesses in 61 executions. Three lane proofs run in both
+the inventory. This revision expects 243 obligations in 31 units and
+56 Kani harnesses in 62 executions. Three lane proofs run in both
 emission modes and the [parity proof](compat-compiler-rt.md) runs four times. CI requires successful exits and matching logs.
 The parser depends on the pinned tool versions. Review changes to
 summary formats before accepting new evidence.
@@ -144,12 +144,14 @@ Some have narrower runtime or model checks below.
 - [LLVM identity checks](../proofs/roundtrip.py) compile the actual generated
   Rust through rustc for each emission mode. The wrapper passes exact fuel
   and enables aggressive inlining to expose the operation. Its entire
-  optimized body must be one expected instruction and its return. The 64
-  checks cover fadd, fsub, fmul, fdiv, frem, fneg, llvm.fma, precision changes
+  optimized body must be one expected instruction and its return. The 84 exact
+  checks cover fadd, fsub, fmul, fdiv, frem, fneg, llvm.fma, sqrt, floor, ceil, trunc, round, precision changes
   and signed/unsigned 8, 16, 32 and 64-bit integer conversions to each
   precision. The check rejects reordered operands, extra instructions and
-  fast-math flags. FMA must still be one fused operation. This is translation
-  validation by instruction identity. It trusts LLVM, the Rust compiler
+  fast-math flags. FMA must still be one fused operation. Four additional checks require
+  nearest-even rounding. They allow either llvm.roundeven or llvm.rint
+  under the default rounding mode with unobservable exception flags.
+  Each check rejects a substitution of llvm.round, which breaks even ties. It trusts LLVM, the Rust compiler
   and their intrinsic implementations. It does not compare NaN payloads
   or prove a hardware implementation of rounding.
 

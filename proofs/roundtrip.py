@@ -1,4 +1,4 @@
-"""Validate optimized consumer LLVM bodies by exact instruction identity."""
+"""Check single-instruction consumers, including default-mode ties-to-even."""
 import re
 import subprocess
 import sys
@@ -8,13 +8,14 @@ def generate(compiler,work,w,flags):
     ty, t = ("float","f32") if w == 32 else ("double","f64")
     mod = []
     bridges = []
-    ops=["fadd","fsub","fmul","fdiv","frem","fneg","fma"]
+    unary = ("sqrt", "floor", "ceil", "trunc", "round", "roundeven")
+    ops=["fadd","fsub","fmul","fdiv","frem","fneg","fma",*unary]
     expected = {}
     for i, op in enumerate(ops):
-        count = 3 if op=="fma" else 1 if op=="fneg" else 2
+        count = 3 if op=="fma" else 1 if op=="fneg" or op in unary else 2
         names = "abc"[:count]
         params = ", ".join(f"{ty} %{a}" for a in names)
-        expr = (f"call {ty} @llvm.fma.{t}({params})" if op=="fma"
+        expr = (f"call {ty} @llvm.{op}.{t}({params})" if op=="fma" or op in unary
                 else f"{op} {ty} " + ", ".join(f"%{a}" for a in names))
         expected[op] = (ty, ty, names, expr)
         mod.append(f"define {ty} @op{i}({params}) {{\n %r = {expr}\n ret {ty} %r\n}}\n")
@@ -37,6 +38,8 @@ def generate(compiler,work,w,flags):
             bridges.append(f"#[inline(never)] pub fn probe_{name}(a: {rust_ty})->{t} {{\n"
                            f" {t}::from_bits(entry_{index}(&[{bits} as u64],2).unwrap() as u{w})\n}}\n")
     mod.append(f"declare {ty} @llvm.fma.{t}({ty},{ty},{ty})\n")
+    for op in unary:
+        mod.append(f"declare {ty} @llvm.{op}.{t}({ty})\n")
     path = work/"input.ll"
     path.write_text("".join(mod))
     subprocess.run(["llvm-as",path,"-o","/dev/null"],check=True)
@@ -66,7 +69,12 @@ def check(ir, expected):
                 for x,param in zip(names,args))):
             raise ValueError(f"unexpected signature: {header}")
         result, actual = inst.split(" = ",1)
-        if actual.removeprefix("tail ") != expression or ret != f"ret {ty} {result}":
+        accepted = {expression}
+        # rustc may lower round_ties_even to rint. The Remelt contract
+        # requires default nearest-even rounding and unobservable FP flags.
+        if name == "roundeven":
+            accepted.add(expression.replace("@llvm.roundeven.", "@llvm.rint."))
+        if actual.removeprefix("tail ") not in accepted or ret != f"ret {ty} {result}":
             raise ValueError(f"{name}: expected {expression}, got {inst}, {ret}")
 
 
@@ -76,7 +84,16 @@ def main(compiler):
             for flags in ([],["--opt"]):
                 ir, expected = generate(compiler, Path(work), w, flags)
                 check(ir,expected)
-                print(w, flags, len(expected), "identical LLVM bodies")
+                # A genuine semantic change at a half-integer must fail.
+                wrong = re.sub(r"@llvm\.(?:roundeven|rint)\.", "@llvm.round.", ir)
+                try:
+                    check(wrong, expected)
+                except ValueError as error:
+                    if not str(error).startswith("roundeven:"):
+                        raise
+                else:
+                    raise ValueError("missed ties-away mutation")
+                print(w, flags, len(expected)-1, "identical LLVM bodies and one nearest-even check")
 
 
 if __name__ == "__main__":

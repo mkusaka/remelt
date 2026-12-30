@@ -9,6 +9,22 @@ pub(crate) fn lower(blocks: &mut [Vec<Inst>], mut regs: usize) -> Result<usize, 
     let mut queue = vec![];
     let mut links = vec![Vec::new(); regs];
     for inst in blocks.iter_mut().flatten() {
+        // Strict floating operations propagate literal poison, regardless
+        // of the other inputs. Do not pass a poison literal to a backend.
+        let poisoned = match *inst {
+            Unary(d, _, _, Poison)
+            | Bin(d, _, _, Poison, _)
+            | Bin(d, _, _, _, Poison)
+            | Cmp(d, _, _, Poison, _)
+            | Cmp(d, _, _, _, Poison)
+            | Fma(d, _, Poison, _, _)
+            | Fma(d, _, _, Poison, _)
+            | Fma(d, _, _, _, Poison) => Some(d),
+            _ => None,
+        };
+        if let Some(d) = poisoned {
+            *inst = Select(d, Imm(1), Poison, Imm(0));
+        }
         // An invalid constant count always poisons the result. Represent it
         // using the ordinary select lowering so no backend evaluates the
         // shift, even when the payload itself comes from a register.
@@ -65,10 +81,27 @@ pub(crate) fn lower(blocks: &mut [Vec<Inst>], mut regs: usize) -> Result<usize, 
                 link(*d, *a);
                 link(*d, *b);
             }
+            Fma(d, _, a, b, c) => {
+                for v in [a, b, c] {
+                    link(*d, *v);
+                }
+            }
             Unary(d, op, _, a)
                 if matches!(
                     op.as_str(),
-                    "fneg" | "abs" | "ctlz" | "cttz" | "ctpop" | "bswap" | "bitreverse"
+                    "fneg"
+                        | "sqrt"
+                        | "floor"
+                        | "ceil"
+                        | "trunc"
+                        | "round"
+                        | "roundeven"
+                        | "abs"
+                        | "ctlz"
+                        | "cttz"
+                        | "ctpop"
+                        | "bswap"
+                        | "bitreverse"
                 ) =>
             {
                 link(*d, *a)
@@ -190,7 +223,14 @@ pub(crate) fn lower(blocks: &mut [Vec<Inst>], mut regs: usize) -> Result<usize, 
                 Freeze(d, a) if flag(*a) != Imm(0) => {
                     inst = Select(*d, flag(*a), Imm(0), *a);
                 }
-                Fma(_, _, a, b, c) | Fill(a, b, c) | Copy(a, b, c, _) => {
+                Fma(d, _, a, b, c) => {
+                    if let Reg(shadow) = flags[*d] {
+                        body.push(Bin(regs, "or".into(), 1, flag(*a), flag(*b)));
+                        body.push(Bin(shadow, "or".into(), 1, Reg(regs), flag(*c)));
+                        regs += 1;
+                    }
+                }
+                Fill(a, b, c) | Copy(a, b, c, _) => {
                     guard(*a);
                     guard(*b);
                     guard(*c)

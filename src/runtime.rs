@@ -218,6 +218,7 @@ impl Machine {
         self.heap.remove(&a.id);
         self.next_id = id;
         a.id = id;
+        a.exception_tag = 0;
         a.bytes.resize(n, None);
         a.bytes.shrink_to_fit();
         self.live = others + n;
@@ -533,6 +534,20 @@ pub(crate) fn unary(op: &str, w: u32, value: u64) -> Trap<u64> {
     let value = value & mask(w);
     match op {
         "fneg" if matches!(w, 32 | 64) => Ok(value ^ (1u64 << (w - 1))),
+        "sqrt" if w == 32 => Ok(u64::from(f32::from_bits(value as u32).sqrt().to_bits())),
+        "sqrt" if w == 64 => Ok(f64::from_bits(value).sqrt().to_bits()),
+        "floor" if w == 32 => Ok(u64::from(f32::from_bits(value as u32).floor().to_bits())),
+        "floor" if w == 64 => Ok(f64::from_bits(value).floor().to_bits()),
+        "ceil" if w == 32 => Ok(u64::from(f32::from_bits(value as u32).ceil().to_bits())),
+        "ceil" if w == 64 => Ok(f64::from_bits(value).ceil().to_bits()),
+        "trunc" if w == 32 => Ok(u64::from(f32::from_bits(value as u32).trunc().to_bits())),
+        "trunc" if w == 64 => Ok(f64::from_bits(value).trunc().to_bits()),
+        "round" if w == 32 => Ok(u64::from(f32::from_bits(value as u32).round().to_bits())),
+        "round" if w == 64 => Ok(f64::from_bits(value).round().to_bits()),
+        "roundeven" if w == 32 => Ok(u64::from(
+            f32::from_bits(value as u32).round_ties_even().to_bits(),
+        )),
+        "roundeven" if w == 64 => Ok(f64::from_bits(value).round_ties_even().to_bits()),
         "c_abs" if value == 1u64 << (w - 1) => Err("absolute value overflow"),
         "abs" | "c_abs" => Ok(signed(value, w).unsigned_abs()),
         "ctpop" => Ok(u64::from(value.count_ones())),
@@ -744,6 +759,28 @@ fn exception_payload_must_be_a_fresh_exact_heap_object() {
     let q = m.heap_alloc(4, false).unwrap();
     m.exception = Some(q);
     assert_eq!(m.enter_pad(!0, None), Err("untagged exception payload"));
+}
+
+#[cfg(test)]
+#[test]
+fn resize_preserves_bytes_but_retires_the_exception_tag() {
+    let mut m = Machine::new(8);
+    let old = m.heap_alloc(4, false).unwrap();
+    m.store(old, 32, 0x1234_5678).unwrap();
+    m.tag_exception(old, 14, 4).unwrap();
+    m.exception = Some(old);
+    assert_eq!(m.heap_resize(old, 5), Err("out of fuel"));
+    assert_eq!(m.enter_pad(!0, None), Ok(Some((old, 14))));
+
+    let fresh = m.heap_resize(old, 4).unwrap();
+    assert_ne!(fresh, old);
+    assert_eq!(m.load(fresh, 32), Ok(0x1234_5678));
+    m.exception = Some(old);
+    assert_eq!(m.enter_pad(!0, None), Err("invalid heap pointer"));
+    m.exception = Some(fresh);
+    assert_eq!(m.enter_pad(!0, None), Err("untagged exception payload"));
+    m.tag_exception(fresh, 1, 4).unwrap();
+    assert_eq!(m.enter_pad(!0, None), Ok(Some((fresh, 1))));
 }
 
 #[cfg(test)]

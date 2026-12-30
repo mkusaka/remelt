@@ -83,11 +83,16 @@ construction, subsequent instruction rewriting, host allocation or the
 final register limit.
 
 
-## Dynamic lanes and total unary operations
+## Dynamic lanes and total operations
 
 The shadow model proves preservation for every total unary operation.
 It treats the output bits as a function of the operand bits and copies
-the input flag. The argument does not apply to operations that can trap.
+the input flag. The ternary lemma models the two successive flag
+disjunctions for a fused multiply-add. If every input is concrete, the
+payload function determines the result. Otherwise the output is poison,
+even when a zero multiplier would make one input numerically irrelevant.
+These arguments require a total payload function. They do not establish
+IEEE arithmetic correctness or apply to operations that can trap.
 
 For dynamic extraction, induction on the prefix length shows that the
 select chain chooses exactly the indexed cell or poison if the index is

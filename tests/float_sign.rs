@@ -53,3 +53,23 @@ fn sign_operations_require_exact_signatures() {
         assert!(parser::parse(&ir).is_err(), "{call}");
     }
 }
+
+#[test]
+fn rounding_requires_matching_precision_and_default_fp() {
+    for bad in [
+        "float @llvm.round.f64(float %x)",
+        "float @llvm.ceil.f32(i32 1)",
+        "float @llvm.trunc.f32(float %x, float %x)",
+        "float @llvm.roundeven.v2f32(float %x)",
+        "fast float @llvm.sqrt.f32(float %x)",
+        "fastcc float @llvm.floor.f32(float %x)",
+    ] {
+        assert!(
+            parser::parse(&format!(
+                "define float @test(float %x) {{\n %r = call {bad}\n ret float %r\n}}"
+            ))
+            .is_err(),
+            "{bad}"
+        );
+    }
+}

@@ -204,3 +204,12 @@ specializes identity casts and zero offsets. The same contract runs on
 the complete emitted runtime for 440 combinations of entry, branch,
 word and budget. This fixture does not establish arbitrary C++ exception
 matching, destructors or equivalence of the full interpreter and emitter.
+
+A second harness extracts the same tagging and landing-pad code. It checks
+all incoming byte sizes and tag values for a live four-byte allocation,
+including attempted retagging. For valid tags it compares all 16-bit
+masks and the three clause fallbacks against a table of 14 single-bit
+constants. A miss without cleanup must retain the pending object.
+A match, cleanup or catch-all must clear it and preserve the stored tag.
+Missing and untagged objects must return an error. This projection assumes
+the pointer names the live slot and leaves heap lookup to separate tests.

@@ -16,7 +16,7 @@ to the Rust compiler.
 | PHIs | Matching fixed shapes, including references on loop backedges |
 | Reductions | `llvm.vector.reduce` with add, mul, and, or, xor, smin, smax, umin or umax |
 | Comparison and selection | Integer icmp predicates produce i1 lanes. Select takes a scalar i1 or a matching i1 vector and two matching concrete vectors. |
-| Binary | Integer add, sub, mul, and, or, xor under the defined-execution contract |
+| Binary | Integer add, sub, mul, and, or, xor, shl, lshr, ashr, udiv, sdiv, urem and srem under the defined-execution contract |
 | Repartition | bitcast between fixed integer vectors of equal total width or to and from an equal-width scalar integer up to 64 bits |
 | Casts | Lane-wise zext, sext and trunc with equal lane counts and compatible widths |
 | Intrinsics | Funnel shifts, unsigned saturating add/sub and signed or unsigned min/max with matching operand shapes |
@@ -27,7 +27,10 @@ seed an insertion or serve as an unused shuffle operand. Only insertion and perm
 A poison mask element makes just that output lane missing. In particular,
 Clang can create a vector with an unspecified head before inserting the
 preceding word and applying a three-operand funnel shift. Shift counts
-are reduced modulo lane width independently by the scalar lowering.
+for funnel shifts are reduced modulo lane width. Ordinary shifts poison only
+the lanes with oversized counts. Division by zero and signed division
+overflow trap. The [native tests](../tests/vector_funnel.rs) exercise
+9,216 records with four lanes each at four integer widths.
 A missing lane in a PHI, reduction, extraction, arithmetic operation or
 store fails translation.
 Unsupported cases include vector parameters, returns, floating or scalable vectors,

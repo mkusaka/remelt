@@ -90,8 +90,8 @@ itself when measuring resource use.
 
 [The method extractor](../proofs/runtime.py) copies the actual bodies
 of `Machine::new_id` and `Machine::charge` and the checked global-base
-constant. Its reduced machine keeps only the two fields used by these
-methods. It fails if either signature or the partition changes. A method
+constant. Its reduced machine tracks fuel, ID issuance, live bytes, a heap
+slot, its index key and the exception tag. It fails if either signature or the partition changes. A method
 body referencing a newly required field would fail compilation until the
 model is updated.
 
@@ -105,11 +105,15 @@ model is updated.
 )
 ```
 
-The local run reported **3 verified, 0 errors**. It checked the exact
-success threshold and returned ID, nonwrapping fuel subtraction, unchanged
-fuel on error and preservation of the allocation watermark on either
-charge outcome. This extraction does not include the caller's ID insertion
-or allocation bookkeeping.
+The projection checks the exact success threshold and returned ID,
+nonwrapping fuel subtraction and preservation of the allocation
+watermark during a charge. For a non-null, nonzero heap resize it starts
+after size conversion and pointer resolution. Successful replacement
+updates the projected index and clears the old exception tag, even for
+an unchanged byte count. Failure preserves the tag, index, watermark,
+fuel and live-byte total. The model assumes a valid initial index.
+It replaces container operations with their effects on the selected key.
+Byte preservation and initialization are separate memory-model properties.
 
 ## Extracted commit path
 

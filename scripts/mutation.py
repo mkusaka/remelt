@@ -34,6 +34,7 @@ mutations = [
     ("self.restore(depth);", "self.restore(0);"),
     ("!(1..=14).contains(&tag)", "!(1..=15).contains(&tag)"),
     ("object.exception_tag != 0", "false"),
+    ("a.exception_tag = 0;", ""),
     ("object.bytes.len() != usize::from(bytes)", "false"),
     ("object.exception_tag = tag;", "object.exception_tag = 1;"),
     ("if tag == 0 {", "if tag == 1 {"),
