@@ -968,7 +968,7 @@
       "tool": "Z3 4.16.0",
       "source": "proofs/byte_steps.py",
       "kind": "symbolic_execution",
-      "scope": "Eight first-stop byte loops, a last-match loop, strcpy, strdup and the nested strcspn scan, including transition, load and write checks with negative controls."
+      "scope": "Eight first-stop byte loops, a last-match loop, strcpy, strdup, strcat destination search and copied prefix through the terminating NUL, and the nested strcspn scan, including transition, load and write checks with negative controls."
     },
     {
       "tool": "Z3 4.16.0",
@@ -1173,13 +1173,13 @@
       "tool": "Z3 4.16.0",
       "source": "proofs/windows.py",
       "kind": "predicate",
-      "scope": "Check resolved writable byte windows at widths 1 through 64, including initialized loads, little-endian values, store masks and preserved suffix bytes and flags. Five negative controls."
+      "scope": "Check dense and tracked writable byte windows at widths 1 through 64, including initialized loads, little-endian values, store masks and preserved suffix bytes and flags. Five negative controls."
     },
     {
       "tool": "Z3 4.16.0",
       "source": "proofs/buffer_import.py",
       "kind": "predicate",
-      "scope": "Check fresh runtime and leaf import, general allocation limits, charge precedence and per-index initialization and cross-allocation copying. Ten negative controls."
+      "scope": "Check fresh runtime and leaf import, allocation limits, fuel precedence, per-index initialization, cross-allocation copying and reuse of a validated slot on 32- and 64-bit hosts. Check a 16-byte snapshot move at every destination index. Sixteen negative controls."
     },
     {
       "tool": "Z3 4.16.0",
@@ -1197,7 +1197,7 @@
       "tool": "Z3 4.16.0",
       "source": "proofs/saturating_shift.py",
       "kind": "predicate",
-      "scope": "Compare shift reversal with a double-width clamp on defined inputs for both signednesses at widths 1 through 64. Eight negative controls."
+      "scope": "Extract saturation shifts, predicates and endpoint adjustment. Compare with a double-width clamp on defined inputs for both signednesses at widths 1 through 64. Fourteen negative controls."
     },
     {
       "tool": "Z3 4.16.0",
@@ -1209,7 +1209,7 @@
       "tool": "Z3 4.16.0",
       "source": "proofs/decimal_prefix.py",
       "kind": "predicate",
-      "scope": "Check C-locale whitespace, unsupported prefixes, mantissa and exponent length and range rejection. Assume maximal digit runs and the host float class. Six negative controls."
+      "scope": "Check C-locale whitespace, unsupported prefixes, mantissa and exponent length, and exact signed result bits through strtod. Assume maximal digit runs and host conversion. Nine controls."
     },
     {
       "tool": "Z3 4.16.0",
@@ -1251,7 +1251,31 @@
       "tool": "Z3 4.16.0",
       "source": "proofs/number_io.py",
       "kind": "predicate",
-      "scope": "Check decimal notation and places, write cost, byte window, NUL and failure preservation, plus %lg whitespace, result and store decision. Assume standard conversions and guest access. Eleven controls."
+      "scope": "Check %g notation, output cost, window and NUL, %lg store and result, bounded decimal byte scan, fuel and strtod end pointer. Assume standard conversions and guest memory contracts. Twenty controls."
+    },
+    {
+      "tool": "Z3 4.16.0",
+      "source": "proofs/shift_flags.py",
+      "kind": "predicate",
+      "scope": "Extract constant and variable shift poison guards. Match guarded_count across 64 widths and four shadow layouts. Eight controls."
+    },
+    {
+      "tool": "Z3 4.16.0",
+      "source": "proofs/string_intervals.py",
+      "kind": "predicate",
+      "scope": "Check admission and same-ID comparisons, tag independence, absence of shared bytes when disjoint and a concrete overlap witness otherwise. Twenty-one controls. Inspect 38 emitted and interpreted cases across both modes."
+    },
+    {
+      "tool": "Z3 4.16.0",
+      "source": "proofs/format_path.py",
+      "kind": "predicate",
+      "scope": "Match four typed path formats and argument routing. Check length, arbitrary byte, NUL, output fuel and failure preservation after a bounded scan, assuming unsigned decimal conversion. Ten controls."
+    },
+    {
+      "tool": "Z3 4.16.0",
+      "source": "proofs/scalar_rows.py",
+      "kind": "predicate",
+      "scope": "Check nested scalar row admission and shape guards, partial products, budget and append induction, and low-byte encoding. Assume structural equality and scalar resolution. Eight controls."
     }
   ],
   "reviewed_sources": {
@@ -1262,7 +1286,7 @@
     "src/buffer.rs": "dbfd65a38e78be0880bfeb717f6fbf7c33c1005adc3502da3d98b0f142298dfe",
     "src/buffer_position.rs": "691df9b2715254677621de9126154f063a62e43c94eea2891e4a4e69c8efffbf",
     "src/cleanup.rs": "83962d558b118842d8f57d5839bc8b9ae14651629ccb1a50331cbbb7ca311e2b",
-    "src/codegen.rs": "7cf6164d55a1a8b504f9cfe490bba46cb40d4b72a2902355242712a3f39e9dc9",
+    "src/codegen.rs": "a12654d117177713683e3f01a05a158002bb3084ca8132518395e57a30caf72d",
     "src/counted.rs": "356e0e1edee619d7760e3b2b008ce344b9412a70e047ee7a1fb7f9a2f3168a0d",
     "src/dag.rs": "a2817f8b9d861ec5b412b24e90c0f38e4cf9838c7f2579c2c64f14dc35db3ef7",
     "src/dominance.rs": "db12e57a2764e8913b2a93f3d9afe5ea130974900fdcb799588932ebdbaa735c",
@@ -1273,27 +1297,27 @@
     "src/driver/abi_session.rs": "90aeb5349e155736e3913667fd783a4c0a531ffc62576cfafb40cf6b1525dc7f",
     "src/driver/process.rs": "ff873bcc58f5f62a175bf4b07a1fe9ad26de3706f699f1b1cc43fd392ac500bb",
     "src/driver/verify.rs": "b69e94e2a492ae4d89d82cf378a746500eeea102d63583b83937113e45957cc2",
-    "src/float_tests.rs": "63aaec24312fbe8cefb26b1af0af0e6d1dded630f0564023ccce4abbce6ba5a1",
+    "src/float_tests.rs": "a34772736dce0475b2666fa4e527eca72b60307034427c29048f798bb3066d01",
     "src/global_tests.rs": "5c0bf6c24bbbd38376564fb1db319111ea0f217478df762834757bdac9deea4f",
     "src/heap_tests.rs": "cef7c6788bb03d966dee506caf7724192d266dba96abe6880f0d41ab74b2c2e9",
-    "src/interpreter.rs": "183d69c25b518ca23803eafcd03261a1107265e0a5fc209539a541043ee123a4",
+    "src/interpreter.rs": "0c8da4073a512eece2da4ffebf1978ee1067d0677975a6fc5eeb041cc8322963",
     "src/intrinsics.rs": "f0df270b80ae407bba9648dc43f2eeefa7a3848f392e489a0a72836a5eb1ce2f",
     "src/leaf.rs": "3ea92dba4c42806ec7ef7ccea7cbd8dd1f9e66dacbb1f87d09dee255478c8349",
     "src/leaf_index.rs": "cd5e7419be53feab3faaa04c19746aa83d91d938c261458a287733524e8d4d90",
-    "src/lib.rs": "169f9c835d42073968136f4f542e0f1cd46e5924fdf18beaadacd7fee1898615",
-    "src/libc.rs": "b567bc2880f96c3ba1d30df8b7b32d9a585f782d94703b2a0b2bf10a425a9a42",
+    "src/lib.rs": "233eb0b11e42a627d9604727825334b5fbe2280ed1d98d21ee16b8c69b5e1ba2",
+    "src/libc.rs": "cfea23a76fa2a9a5909b18c3440442cd0381eab8b2745686f13155ad1b0ef6b7",
     "src/main.rs": "e3c851d3a838eda0a8a7e0b358470eb40e176296e406df78b9863426fe2ca4af",
     "src/opt.rs": "319d4bf498e60623d340f00d27efc33a3f35ec36db5a68d5e178f6ab142eeb75",
-    "src/parser.rs": "2b0abbbeadd5ad763a99dc5f4ccdcd66e94c1ef5d292ab0c0a2eb3cfe7663a32",
-    "src/poison.rs": "076c4e7b06f7a3d62c9afabb7a38a052a59a27715711b7ce3273f5a7e4ff5fab",
+    "src/parser.rs": "0da21eec27bf44e3050575ba8ecd91363cded5f6cff72cdd666dc3506de0d53c",
+    "src/poison.rs": "e898f138064b3a51da4d7b1d5a8560f2d9d5e3feedbbee6a7aa1ef07ea88a4fa",
     "src/proofs.rs": "6d2b009a736cf2f6fad45798cb750cbc2cac8f3c9dcac1ef50b1032c4b4c5814",
     "src/properties.rs": "dca15b33897af10972df17c02965628ef26d0d40271c1d2a2df088478cee6997",
     "src/region.rs": "6169cc1361b730258cf1e49fcd2e6e8166a51040698b36c19faa13556c20a916",
-    "src/runtime.rs": "66616622e4e9a917300b5bae404d756ba050227b132f298fab0694bab6da5e17",
+    "src/runtime.rs": "25c95cbfb33768deb1147e18bc9c803df7bc3c86e662d42065e63783e047ee5e",
     "src/session.rs": "4993388763397caeef1d7b8c05783d09afd1cc52d6143d9ea1fd67750901455d",
-    "src/variadic.rs": "dc2025320fb85a96f1296ae5e70293837e326b18e9c4ac0844e131a57fc13d87",
+    "src/variadic.rs": "33790c211c1080bca892294ed8fec4766aff8f840925cf2fad2855d074815999",
     "src/vector.rs": "69ecf0ec08adb87b2085eef54fb8f161ce33a1bef9fed688909f9894c5fb7815",
-    "src/libc.ll": "e1a0f3a1b678684931bd901992b9d6c48a375de7cde93e296a6389c42cac35cc",
+    "src/libc.ll": "1d56a1d99e0c60b4326f74a7a44383ba8e9af94801639228b06d2d356a3c9e81",
     "src/driver/build_abi.py": "7939eddb530da94000b68351732f2331bdc60f6cec9546786da4df07f3031af3",
     "proofs/atomic.rs": "2007d826137ba67c205da3db50af3e927abff133935795be9980890cbd596787",
     "proofs/borrowed.rs": "fa7501d991ed0268a0449c08951d87fd0874efc2e9bef3119ed60088e2c79d7c",
@@ -1315,7 +1339,7 @@
     "proofs/translation.rs": "2fcde9b1f7f6fd15ac4a7b4cf1b42538044cc03a274147f334748c489bdac88f",
     "proofs/worklist.rs": "a37f49242bb8fb75c08aae33dc79ed23e0dc0390c706c2a803c420ce05aafedd",
     "proofs/address.py": "a522edb4e98f4c643e1267d6b394e4dc292d884a6421fd223c54e825b87fc25a",
-    "proofs/byte_steps.py": "04c696e6c5eaaff773b699ec6b95bd4b76d139d53a53e2fa2dde5d540c0f2a29",
+    "proofs/byte_steps.py": "fc726aa8986d2405792402e601d481af7ae3a00641a67beda72e7a9b231ed1f3",
     "proofs/controls.py": "e8ff1619c853c02c7caa4e948f0537f123a286978f8867d59dd66a71f009f7c6",
     "proofs/conversions.py": "51ff9b91a42e01227b91a82910ed9a3698f1b074da421fc9ad5ea86f96714ba0",
     "proofs/dispatch.py": "96db45935f7f69d687e4c8ebeebf2f573fb59ba3941a9c8dfcad75d9ac4944c7",
@@ -1356,7 +1380,7 @@
     "scripts/prove-promotion.sh": "1b3c2d78e4fb5bb84cf3347b37b51bf6ee2189ae46685a90cf60d7f85f92435a",
     "scripts/prove-scalar-buffer.sh": "a369ca27bd5989de32a33bf71aedda4cb2c73cfd79e9b6c0cd91b873d74d7e6a",
     "scripts/prove-shift.sh": "5072fbe10806a33022bbb556f12c072c0a1f549625eab2423af8b5b98f5c4e3e",
-    "scripts/prove-symbolic.sh": "8d5bb363824667ab701427b7c037e8ba9e243bd37832dfb3d535267cc80d74cf",
+    "scripts/prove-symbolic.sh": "034b836c98cde04558c935451e7a0bbb5b3662af608cffa915e07084230b3ef1",
     "scripts/prove-vector.sh": "82d5b952c823c80a5376f2166b498eb96318b54fb9323d848c2d7f070e78f937",
     "src/callbr.rs": "171dc9d3e542b0b7f19b1a829beeeca43d735fc02cdd2ce4bdd4917d8bbb3547",
     "proofs/validate.py": "5966c8392b3e5fa8cc4b7e92387a6256e8eb3f20fd4289fe23c02c1c07b449f3",
@@ -1388,7 +1412,7 @@
     "src/direct_core.rs": "80071eb0d392c9513cb13062dbaf63ed2459812d11bb99db8542ba170e26bd84",
     "src/wide.rs": "8affd5ea44da2c1bf60a43ca1a3b8f03e0c15c74b1366bed01907eb4c08626a3",
     "proofs/wide.py": "2d5766bab168934f886d663b13fc72203e4a243697af3f71e3833cb53b13f01e",
-    "proofs/wide_memory.py": "5392f5b84794d8923bb0764826032f5a5c158551d773f9487b283aa6a01f9e98",
+    "proofs/wide_memory.py": "29f482d67ab1ce9e4deabbd14f7cabca0a2ee6b40e3deb7d433e40af1d6322e2",
     "proofs/pointer_cmp.py": "c4fdb4ce0eb53ab251dff76a58ba89543e4f7180bac0b869d1c543f62ba610ff",
     "proofs/vector_phi.py": "2de500e06f20c1c3d3fcea36bacb7dcc9fbc496b92d0cd5c477f46fe94f97a1c",
     "proofs/span.rs": "cb3254367559edb523cb89ae2d6271141106f1ad46d8f97059935e0632205ccd",
@@ -1397,22 +1421,22 @@
     "proofs/pointer_mask.py": "8aff23a089c789119aa0344d1d68ddb4e5462ac8902b360043deec032eec554b",
     "proofs/byte_fields.py": "da26ab36db829005d9e75bf05c380ebdbf6dc43cfa9bc07219f6eaf693a3ce52",
     "src/relative.rs": "3c5bd6bb6073a5da7198e8f16903eaff9a756b76124c61fb73eb194334019597",
-    "src/block_locals.rs": "49023b8700867edccd76f05b34fdd0db176f2ad514b3fdf858ceac7a13578e58",
+    "src/block_locals.rs": "d5c6b3d8e8fda044f9626d73eff74b4d59a0fcd710c007495fa78717fd820c1e",
     "proofs/relative.py": "20d08f7c10c4ddd1aefdaca0b2edbd546eb85fe9f2fcf87fdfcbfd346238ce7a",
     "src/copy_loop.rs": "2676d2a817f87a0d4f28f164089d4b4615ee7511b6d918264f8865ade742a254",
     "src/copy_prefix.rs": "90053d48cfb416d3635303ad5009ad5904a84cb81185e78510146b780ffd910e",
     "proofs/copy_prefix.py": "205362f5f364ee143cbd05a41588fda33e3e62a5f168ef194e0380ae65c2d8d6",
     "src/saved_location.rs": "6e4fa4a65807b2af874b6f7ffd6e57c343b648f71d2d72e413b8ebdfabc6f22e",
     "proofs/saved_location.py": "749fc3c6a38c037657d1ed331556f6498d053043bd85c17e0b9040cf487d66ae",
-    "proofs/windows.py": "9241ca8f4135682c5ad135089a8a78fa560c51bd1e3bb7c1d03f61501b1a03c4",
-    "proofs/buffer_import.py": "81ecf396df4c639a7dc4b4f5afa4904f82dcb02328a6572e9cb3ec55245246e3",
-    "proofs/saturating_shift.py": "6ad051e572a61dc1f16cbc3c53cd05e7cc1a1dfac017953afc5bc1fd2d9daee3",
+    "proofs/windows.py": "5697fd4a651d0dcf04156be0c2bc025e3b155190540d748993995617ff83d708",
+    "proofs/buffer_import.py": "d3904edf99f6cdd4b0a307c967acef616f2d94d801fe0a38318f29c940b91af2",
+    "proofs/saturating_shift.py": "ec3112fff7d1750e233f330d2c419ca35fec5bced2ce87c369880cdc6c182a26",
     "proofs/loop_slots.py": "da59a868f3dd4c5d233585a50a29be36dff5c51de2228cf09e9edde86efed6b4",
     "proofs/region.py": "5ae5f1d9c26329f0e7922514712dc0b5e69b1d367690d4a07ab74f4e2066e68b",
     "proofs/heap_resize.py": "9e445cc8c176f422c5bfa9822b53669fc719f54525da406235ae8d28847e9e92",
-    "proofs/decimal_prefix.py": "8517df1dd73b80727c026e83d3d47c51b5c2f049941c8c4f965ba383dfc1d888",
+    "proofs/decimal_prefix.py": "58335ce56430ff891591af0ce27f09b47581674418a55f9dd7d25952e01bd688",
     "src/loop_load.rs": "ae6684d8cc3377de41cc3425143d0bdc3dcf129c12fa03dfcfcbf43757cbe225",
-    "src/template_tests.rs": "ce2cde20e163852ca990ed3e5ecc361d1fb6e33a8ae2c00e0d4f890bffae453c",
+    "src/template_tests.rs": "d1eeabf3770fc406725398ae4cbce1c2e9f8a714ed30420661d144c73eec176a",
     "proofs/address_index.py": "23ad18e79e5d399e3b27fc0a4162c6a8e6b8560f94ec62a09cee3c3b68b5f280",
     "proofs/promotion.py": "5fe2e1af43268e152f5cdfaf7ad8a1635a53d6f1b6047e437d985bc1849a6db6",
     "proofs/private_slots.py": "b532b9ea8e8cb088d21ce5ce2e373d36465412675da12f9e12424753f010cf36",
@@ -1420,7 +1444,11 @@
     "proofs/class_cast.py": "7aa510a2bc2fc8463e51f554a5b92cc80227e037bff86a36d8517db9996a3d40",
     "proofs/multiply_high.py": "8ad929a1b4a8f2abc5663e7d53eb3cc4284e94d9e2b61de6bee301809d62532d",
     "proofs/product_entries.py": "a13a4d3cb13e220746e90603e2a379705a6866f5251b8cdb69f009d055499142",
-    "proofs/number_io.py": "3fc9374dc283e322ff8b73bd56209391149c9f849a27ba52310ad3f76251bd6e"
+    "proofs/number_io.py": "68919a024f87ca1da97736ccd7bea33d3f8e6f65cf0645f44a3b204e8432b561",
+    "proofs/shift_flags.py": "c287671238f788d7a61fc45043c6a8e6ab201f0f21c907344946aef2cc20d990",
+    "proofs/string_intervals.py": "e548b7307e04c854fd74271d9c5925f1f5a014324180d031bb1904932c61dcc5",
+    "proofs/format_path.py": "85c8daeeca9dab35ccdc2a0b8c520bb7c9621a023769af8af52453d7fbae6132",
+    "proofs/scalar_rows.py": "c3ffc242a8e71dcdd9a1e277a029093d8b10646049e8ef1cd7fd33631d74ba93"
   },
   "not_proven": [
     "Universal correctness of arbitrary LLVM input, parsing, code generation or lowering.",

@@ -85,6 +85,7 @@ entry:
                     | "memmove"
                     | "tolower"
                     | "strcpy"
+                    | "strcat"
                     | "strdup"
                     | "strlen"
                     | "strnlen"

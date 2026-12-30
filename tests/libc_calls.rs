@@ -336,6 +336,11 @@ int main(int argc, char **argv) {
         "1,25",
         "12.34.5",
         "3.14e01e2",
+        "1e309",
+        "-1e999",
+        "1e-999",
+        "-2e-324",
+        "-9E1234567890e1",
         "1e-308",
         "5e-324",
         "9007199254740993",
@@ -410,10 +415,15 @@ fn decimal_signature_limits_and_checked_memory() {
     let m = parser::parse(&format!("{src}declare double @strtod(ptr, ptr)")).unwrap();
     let parse = |s: &mut [u8]| interpreter::run_with_buffer(&m, "parse", s, &[], 500000);
     assert_eq!(parse(&mut [b'-', b'0', 0]), Ok((-0.0_f64).to_bits()));
-    for s in ["1e309", "-1e999", "1e-999", "-2e-324"] {
+    for (s, expected) in [
+        ("1e309", f64::INFINITY),
+        ("-1e999", f64::NEG_INFINITY),
+        ("1e-999", 0.0),
+        ("-2e-324", -0.0),
+    ] {
         assert_eq!(
             parse(&mut format!("{s}\0").into_bytes()),
-            Err("strtod out of range".into())
+            Ok(expected.to_bits())
         );
     }
     for s in ["+Inf", " -INFINITY", "NaN(1)", "-0X1.8p-1"] {
@@ -536,10 +546,12 @@ uint64_t probe(char *out, uint64_t bits, unsigned mode) {
     memcpy(&x,&bits,8);
     if (mode == 0) len=sprintf(out,"%d",(int32_t)bits);
     else if (mode == 1) len=sprintf(out,"u%04x",(unsigned)bits);
+    else if (mode == 4) len=sprintf(out,"%.4x",(unsigned)bits);
+    else if (mode == 5) len=sprintf(out,"%.4X",(unsigned)bits);
     else if (mode == 2) len=sprintf(out,"%1.15g",x);
     else len=sprintf(out,"%1.17g",x);
     out[31]=(char)len;
-    if (mode < 2) return 0;
+    if (mode < 2 || mode >= 4) return 0;
     double y;
     if (sscanf(out,"%lg",&y) != 1) return 1;
     memcpy(&bits,&y,8);
@@ -556,7 +568,7 @@ uint64_t probe(char *out, uint64_t bits, unsigned mode) {
 #include <string.h>
 uint64_t probe(char *, uint64_t, unsigned);
 static void check(uint64_t bits) {
-    for (unsigned mode = 0; mode < 4; ++mode) {
+    for (unsigned mode = 0; mode < 6; ++mode) {
         char buf[32];
         memset(buf, 0xcd, sizeof(buf));
         uint64_t out = probe(buf, bits, mode);
@@ -592,7 +604,7 @@ int main(void) {
     w.invoke(Command::new(&clang).args(["probe.ll", "main.c", "-o", "native"]));
     let answers = w.invoke(&mut Command::new(w.0.join("native")));
     // bits, mode, scanned bits, then 32 output bytes including NUL, padding and length.
-    assert_eq!(answers.len(), 1040 * 4 * 52);
+    assert_eq!(answers.len(), 1040 * 6 * 52);
     fs::write(w.0.join("answers"), &answers).unwrap();
     let mut m = parser::parse(&fs::read_to_string(w.0.join("probe.ll")).unwrap()).unwrap();
     for optimized in [false, true] {
@@ -873,4 +885,110 @@ define i16 @class(i32 %index) {
     assert!(parser::parse(&ir.replace("declare ptr", "declare i32")).is_err());
     let huge = format!("{both}\n@big = internal global [1047000 x i8] zeroinitializer");
     assert!(parser::parse(&huge).unwrap_err().contains("global budget"));
+}
+
+#[test]
+fn string_disjointness_does_not_expose_address_order() {
+    let ir = include_str!("intervals.ll");
+    for (a, b, expected) in [
+        ("@a", "@b", 1),
+        ("@b", "@a", 1),
+        ("@a", "@a", 0),
+        ("@a", "getelementptr (i8, ptr @a, i64 2)", 0),
+    ] {
+        let source = ir.replace("ptr @a, ptr @b", &format!("ptr {a}, ptr {b}"));
+        let mut m = parser::parse(&source).unwrap();
+        for _ in 0..2 {
+            assert_eq!(interpreter::run(&m, "probe", &[], 10000), Ok(expected));
+            opt::fold(&mut m);
+        }
+    }
+    for source in [
+        ir.replace("ret i1 %ok", "ret i1 %x"),
+        ir.replace("ret i1 %ok", "ret i1 %y"),
+        ir.replace("i1 true", "i1 false"),
+        ir.replace("i64 %m", "i64 %n"),
+        ir.replace("ult ptr %eb, %a", "ult ptr %eb, %b"),
+    ] {
+        let m = parser::parse(&source).unwrap();
+        assert_eq!(
+            interpreter::run(&m, "probe", &[], 10000),
+            Err("unsupported guest pointer ordering".into())
+        );
+    }
+}
+
+#[test]
+fn path_formatting_preserves_bytes_and_commit_boundaries() {
+    let ir = r#"target triple = "x86_64-pc-linux-gnu"
+@path = private constant [3 x i8] c"\FFa\00"
+@num = private constant [4 x i8] c"%lu\00"
+@post = private constant [4 x i8] c"%s/\00"
+@append = private constant [7 x i8] c"%s/%lu\00"
+@prefix = private constant [7 x i8] c"/%lu%s\00"
+@refs = private constant [2 x [1 x ptr]] [[1 x ptr] [ptr @path], [1 x ptr] [ptr null]]
+declare i32 @sprintf(ptr, ptr, ...)
+declare ptr @strcat(ptr, ptr)
+define i32 @num_only(ptr %out) {
+  %n = call i32 (ptr, ptr, ...) @sprintf(ptr %out, ptr @num, i64 -1)
+  ret i32 %n
+}
+define i32 @slash(ptr %out) {
+  %n = call i32 (ptr, ptr, ...) @sprintf(ptr %out, ptr @post, ptr @path)
+  ret i32 %n
+}
+define i32 @append_path(ptr %out) {
+  %src = load ptr, ptr @refs
+  %n = call i32 (ptr, ptr, ...) @sprintf(ptr %out, ptr @append, ptr %src, i64 0)
+  ret i32 %n
+}
+define i32 @prefix_path(ptr %out) {
+  %n = call i32 (ptr, ptr, ...) @sprintf(ptr %out, ptr @prefix, i64 502, ptr @path)
+  ret i32 %n
+}
+define i1 @cat(ptr %out) {
+  %p = call ptr @strcat(ptr %out, ptr @path)
+  %same = icmp eq ptr %p, %out
+  ret i1 %same
+}
+"#;
+    let mut m = parser::parse(ir).unwrap();
+    for _ in 0..2 {
+        for (name, text) in [
+            ("num_only", b"18446744073709551615".as_slice()),
+            ("slash", b"\xffa/"),
+            ("append_path", b"\xffa/0"),
+            ("prefix_path", b"/502\xffa"),
+        ] {
+            let mut buf = vec![0xdd; text.len() + 2];
+            assert!(
+                interpreter::run_with_buffer(&m, name, &mut buf[..text.len()], &[], 1000).is_err()
+            );
+            assert_eq!(buf, vec![0xdd; text.len() + 2]);
+            assert_eq!(
+                interpreter::run_with_buffer(&m, name, &mut buf, &[], 1000),
+                Ok(text.len() as u64)
+            );
+            assert_eq!(&buf[..text.len()], text);
+            assert_eq!(&buf[text.len()..], &[0, 0xdd]);
+        }
+        let mut buf = *b"abc\0xxx";
+        assert!(interpreter::run_with_buffer(&m, "cat", &mut buf[..5], &[], 1000).is_err());
+        assert_eq!(&buf, b"abc\0xxx");
+        assert_eq!(
+            interpreter::run_with_buffer(&m, "cat", &mut buf, &[], 1000),
+            Ok(1)
+        );
+        assert_eq!(&buf, b"abc\xffa\0x");
+        codegen::generate(&m).unwrap();
+        opt::fold(&mut m);
+    }
+    for bad in [
+        ir.replace("i64 502", "i32 502"),
+        ir.replace("ptr %src, i64 0", "i64 0, ptr %src"),
+        ir.replace("%lu%s", "%lu%n"),
+        ir.replace("[1 x ptr] [ptr null]", "[1 x i64] [i64 0]"),
+    ] {
+        assert!(parser::parse(&bad).is_err());
+    }
 }

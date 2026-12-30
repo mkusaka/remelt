@@ -239,6 +239,12 @@ fn decimal_conversion_uses_the_exact_end_pointer_and_fuel() {
         ("09E+z", 9.0, 2),
         ("+1.E9x", 1e9, 5),
         ("1e-320", 1e-320, 6),
+        ("1e309", f64::INFINITY, 5),
+        ("-1e999", f64::NEG_INFINITY, 6),
+        ("1e-999", 0.0, 6),
+        (".1e-999", 0.0, 7),
+        ("-2e-324", -0.0, 7),
+        ("-9E1234567890e1", f64::NEG_INFINITY, 13),
         ("0.000e-999", 0.0, 10),
         ("-0.0000e-999", -0.0, 12),
         ("9e0", 9.0, 3),
@@ -271,7 +277,7 @@ fn decimal_conversion_uses_the_exact_end_pointer_and_fuel() {
             Ok(if used != 0 { value.to_bits() } else { p })
         );
     }
-    for src in ["0x1", "NaN", "-Infinity", "1e309", "1e-999", ".1e-999"] {
+    for src in ["0x1", "NaN", "-Infinity"] {
         let mut m = Machine::new(100);
         let p = m.alloc(src.len() as u64 + 1).unwrap();
         for (i, b) in src.bytes().chain([0]).enumerate() {
@@ -287,6 +293,10 @@ fn decimal_render_uses_rounded_exponent_and_checks_nul_space() {
     for (fmt, arg, text) in [
         ("%d", u64::MAX, "-1"),
         ("u%04x", 15, "u000f"),
+        ("%.4x", 0, "0000"),
+        ("%.4X", 0xab, "00AB"),
+        ("%.4x", 0xabcdef, "abcdef"),
+        ("%.4X", u64::MAX, "FFFFFFFF"),
         ("%1.15g", 1e-4f64.to_bits(), "0.0001"),
         ("%1.15g", 1e-5f64.to_bits(), "1e-05"),
         ("%1.15g", 1e14f64.to_bits(), "100000000000000"),

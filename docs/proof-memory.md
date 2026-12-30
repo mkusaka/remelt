@@ -51,9 +51,11 @@ evidence.
 mutable access. It inspects the load arms in order and extracts each
 sequence of checked byte reads. It also checks the store arms, fallback
 loops and mask expression. Z3 compares a lane-by-lane model with a
-whole-word specification for every integer width from 1 through 64.
-The original eight bytes, their initialization flags and the store
-value are symbolic. Unused high lanes model untouched neighboring bytes.
+whole-word specification for every integer width from 1 through 64
+in each representation. The original eight bytes and the store value
+are symbolic. Tracked cells have symbolic initialization flags. Dense
+cells have all flags set. Dense loads choose a word by byte count and
+then mask the result, including for nonstandard bit widths. Unused high lanes model untouched neighboring bytes.
 
 A load succeeds exactly when all required bytes are present. Its value
 is the little-endian word masked to the requested width. Stores replace
@@ -187,7 +189,7 @@ covers moved slots, retired IDs and prefix preservation.
 [The import check](../proofs/buffer_import.py) compares the source of
 `with_buffer`, the general allocator and the leaf machine against the
 modeled control flow. It extracts the argument, live-byte, object-count
-and ID limits. Z3 checks four obligations.
+and ID limits. Z3 checks six obligations.
 
 * For a fresh machine, excess arguments fail first. Insufficient fuel
   fails before the memory check. Otherwise the input charge consumes
@@ -208,7 +210,21 @@ and ID limits. Z3 checks four obligations.
   allocation may be dense or tracked. The model assumes valid source and
   destination ranges. Same-allocation moves use the existing slice model.
 
-Ten negative controls change admission boundaries, error precedence,
+* When a successful destination lookup and a source pointer carry the
+  same allocation ID, the source range check can reuse the destination
+  slot. The model checks ID equality, source bounds and accepted end
+  offsets on both 32- and 64-bit hosts. It assumes a live destination
+  with a unique ID, an admitted length and a valid destination range.
+
+* For a dense 16-byte move, Z3 compares a snapshot followed by sixteen
+  stores with an arbitrary cell of the expected final allocation. The
+  model permits identical and overlapping ranges in both directions.
+  It assumes that the range and overlap checks already succeeded.
+  Reading the evolving destination in either order and omitting the
+  final store each produce a counterexample.
+
+Sixteen negative controls change snapshot handling, admission boundaries, error precedence,
+ID matching, source overflow detection, end-point inclusion,
 byte selection or initialization. The check models lengths representable
 as u64 and assumes a host slice length fits usize, successful host
 allocation, and the standard iterator and container semantics. It does

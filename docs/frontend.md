@@ -187,7 +187,7 @@ Private and internal definitions can be immutable or writable. A
 `dso_local constant` definition also works when its address resolves
 inside the linked guest. It does not create a native export.
 
-Supported array elements are i8, i16, i32, i64 and opaque pointers,
+Supported array elements are i8, i16, i32, i64, float, double and opaque pointers,
 with little-endian storage. Pointer arrays permit null, local function
 symbols, module data symbols and block addresses. Forward references
 are resolved by assigning IDs before decoding any initializer. Constant
@@ -196,11 +196,22 @@ GEPs. At most 16 nested expressions are accepted. Each expression
 can step by the padded size of its source type and optionally select
 one array element or a constant i32 record field. The optional inbounds,
 nusw and nuw flags are accepted on the defined-input domain and do
-not remove any guest range checks. Integer tables up to sixteen dimensions accept complete typed
+not remove any guest range checks. Tables of those scalar types up to sixteen dimensions accept complete typed
 rows or zero initialization. Each inner extent must be nonzero and match
 the declared shape, even if another shape occupies the same bytes. Other
-relocations and nested pointer arrays are outside this contract.
+relocations are outside this contract.
 Each initializer must match the declared length and element type exactly.
+
+[The scalar row check](../proofs/scalar_rows.py) extracts the nesting,
+extent, type and budget guards and checks the recursive append pattern.
+For each positive inner extent the checked product cannot shrink. Given
+a representable row size, Z3 checks the outer count against the remaining
+budget, including a zero count. If each recursive call returns one full
+row, the space remaining before each append suffices and the final size
+equals the checked product. The check also compares each scalar byte with
+the corresponding low-order byte of its bit pattern. It assumes 64-bit
+`usize`, structural equality of dimensions and types, and correct scalar
+and pointer resolution. Eight mutations must yield counterexamples.
 
 ```llvm
 @weights = internal constant [2 x i32] [i32 7, i32 -1], align 4
@@ -235,6 +246,10 @@ Padding bytes are set to zero. The record shares the same
 decoded size budget as arrays. For example, `%Word = type { i32 }` permits
 `@one = private constant %Word { i32 1 }`. This does not permit general
 aggregate initializers or relocations.
+
+Arrays of float or double elements use the scalar floating literal rules.
+This includes signed zero, exactly representable hexadecimal NaN payloads
+and nested rows. The shape and element type must match at every level.
 
 The same initializer forms support private and internal writable storage
 with the `global` keyword. Both forms also support scalar i8, i16, i32 and
@@ -452,7 +467,21 @@ matching high halves and rejects literal null operands. Signed pointer
 ordering is unsupported. Casts never produce a host pointer. Access still
 checks the guest allocation and range.
 
+One closed interval test admits different allocations. Given lengths
+from calls named `strlen(a)` and `strlen(b)`, Clang may test whether
+`a + len(a) < b` or `b + len(b) < a` to decide whether strings overlap.
+The decoder requires consecutive byte GEP, unsigned comparison, byte GEP,
+unsigned comparison and select, each comparison consumed only by that
+select. Each successful GEP preserves its allocation ID. If IDs differ,
+one comparison is true regardless of their ordering. With equal IDs
+the original comparison is unchanged. No address ordering is exported.
+The argument also holds for a user definition of strlen returning other
+lengths whenever both checked offsets are representable.
+
 Use address arithmetic for round trips or offsets within a single object.
+An i64 ptrtoint constant expression on a global or its constant GEP
+uses the same guest token as a register cast. A local SSA register or
+a function symbol cannot serve as the base of this constant form.
 Integer arithmetic can change the allocation ID and does not carry provenance.
 The IDs provide no isolation between guest objects. Native address values,
 relative placement of different objects, address-dependent hashing and the

@@ -66,6 +66,7 @@ pub enum Inst {
     Strtod(usize, Val, Val),
     NumberLiteral(usize, Val, String),
     NumberIo(usize, &'static str, Val, Val),
+    FormatPath(usize, &'static str, Val, Val, Val),
     CatchValue(usize, Val),
     /// Object, selector, accepted type mask and fallback selector.
     Landing(usize, usize, u16, Option<u8>),

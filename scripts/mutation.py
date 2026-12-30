@@ -20,7 +20,7 @@ mutations = [
     ('if exp < -4 || exp >= precision as i32', 'if exp < -4 || exp > precision as i32'),
     ('if places == 0 { fixed } else { trim(&fixed) }', 'trim(&fixed)'),
     ('self.charge(text.len() as u64 + 1)?', 'self.charge(text.len() as u64)?'),
-    ('if !value.is_finite() || (value == 0.0', 'if !value.is_finite() || (value < 0.0'),
+    ('Ok((value, i))', 'Ok((value.clamp(f64::MIN, f64::MAX), i))'),
     ('if mantissa.is_empty() || mantissa == b"."', 'if mantissa.is_empty()'),
     ('let mut start = mark + 1;', 'let mut start = mark;'),
     ("a.wrapping_add(b)", "a.wrapping_sub(b)"),

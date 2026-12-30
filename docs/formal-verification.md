@@ -153,6 +153,38 @@ test the flag, operand and selection checks. This covers the two named
 control-flow shapes with sufficient fuel, without quantifying over other
 vector widths, loops or generated backends.
 
+### Closed string intervals
+
+[The interval checker](../proofs/string_intervals.py) requires the parser
+to match two checked byte GEPs, their strict pointer comparisons and a
+select in a single five-instruction window. It extracts the twelve guard
+terms and checks their conjunction, including the two matching bases from
+calls to the resolved `strlen` symbol and a single use of each comparison.
+It assumes well-typed SSA, complete use records and successful GEPs.
+The checks do not require a particular implementation of `strlen`.
+
+For arbitrary endpoint offsets the packed pointers retain their allocation
+IDs. With the same ID both comparisons agree with the original offset
+tests, including equal endpoints. With distinct IDs exactly one comparison
+is true, so the selected result is true under either tag order. Only the
+combined result may be observed. This extends the previous trap on
+cross-allocation ordering for this particular pattern. The argument does
+not assign a general order to unrelated pointers or prove that a length
+still describes the contents of memory after intervening writes.
+
+When neither interval wraps, a true result rules out every shared byte.
+For a false result the greater start offset belongs to both intervals.
+Both endpoints are included, so sharing only a terminator counts as overlap.
+Twenty-one controls drop individual guard terms, alter the selected constant,
+comparison, packing mask, interval boundaries or overlap witness, or expose
+an individual comparison under a swap of the two allocation IDs.
+
+The checker also runs [one fixture](../tests/intervals.ll) and its variants
+through the interpreter and inspects emitted Rust in both modes. Six cases
+include both allocation orders and overlap only at a terminator. Thirteen
+variants must retain both guarded comparisons and trap on different IDs,
+including when one predicate is also consumed by a successor PHI.
+
 ### Signed and unsigned high products
 
 [The multiply-high checker](../proofs/multiply_high.py) extracts the

@@ -90,11 +90,84 @@ def output(src):
 """
 
 
+def scan(src):
+    cost, stride, width, bits, nul, limit = extract(src, "fn decimal_string(", """
+        let mut bytes = Vec::new();
+        loop {
+            self.charge(@COST)?;
+            let c = self.load(gep(src, @STRIDE, @WIDTH, bytes.len() as u64)?, @BITS)? as u8;
+            if c == @NUL {
+                break;
+            }
+            if bytes.len() == @LIMIT {
+                return Err("strtod input limit");
+            }
+            bytes.push(c);
+        }
+        Ok(bytes)
+    """)
+    null, stored, scale, out_width = extract(src, "pub(crate) fn strtod(", """
+        let (number, used) = decimal_prefix(&self.decimal_string(src)?)?;
+        if end != @NULL {
+            self.store(end, @STORED, gep(src, @SCALE, @WIDTH, used as u64)?)?;
+        }
+        Ok(number.to_bits())
+    """)
+    # Both indices are bounded by 65536. Model the GEP signed displacement
+    # independently at each call site, including possible width changes.
+    def displacement(name, w):
+        if not 1 <= w <= 64:
+            raise ValueError("invalid GEP width")
+        return f"(- (mod (+ {name} {1 << (w-1)}) {1 << w}) {1 << (w-1)})"
+
+    # After i pushes, exactly i nonzero bytes have been read and paid for.
+    # Outcomes are fuel failure, access failure, success, limit and push.
+    step = f"""(set-logic QF_LIA)
+(declare-const i Int)
+(declare-const fuel Int)
+(declare-const accessible Bool)
+(declare-const b Int)
+(assert (and (<= 0 i 65536) (<= i fuel 18446744073709551615) (<= 0 b 255)))
+(define-fun remaining () Int (- fuel i))
+(define-fun paid () Bool (>= remaining {cost}))
+(define-fun next () Int (ite paid (- remaining {cost}) remaining))
+(define-fun action () Int
+    (ite (not paid) 0 (ite (not accessible) 1 (ite (= b {nul}) 2 (ite (= i {limit}) 3 4)))))
+(define-fun expected () Int
+    (ite (= fuel i) 0 (ite (not accessible) 1 (ite (= b 0) 2 (ite (< i 65536) 4 3)))))
+(assert (or (distinct action expected)
+            (and paid (or (distinct (* {stride} {displacement('i', width)}) i)
+                          (distinct {bits} 8)))
+            (distinct next (ite (= fuel i) 0 (- fuel i 1)))
+            (and (= action 4) (or (>= (+ i 1) 65537) (= b 0) (distinct (+ next i 1) fuel)))
+            (and (= action 2) (distinct (+ next i 1) fuel))))
+"""
+    # A successful scan read the NUL byte at base + size. The parsed count
+    # can name that byte, or the initial address when no prefix was consumed.
+    end = f"""(set-logic QF_LIA)
+(declare-const base Int)
+(declare-const size Int)
+(declare-const used Int)
+(declare-const end Int)
+(assert (and (<= 0 used size 65536) (<= 0 base (+ base size) 2147483647)
+             (<= 0 end 18446744073709551615)))
+(define-fun offset () Int (+ base (* {scale} {displacement('used', out_width)})))
+(define-fun write () Bool (distinct end {null}))
+(assert (or (distinct write (> end 0))
+            (and write (or (distinct {stored} 64)
+                           (not (<= base offset (+ base size)))
+                           (distinct (- offset base) used)))))
+"""
+    return step, end
+
+
 def queries(src):
     p, q, failed, lo, hi, missing, bits, success = extract(src, "pub(crate) fn number_io", """
         let text = match fmt {
             "%d" => (arg as i32).to_string(),
             "u%04x" => format!("u{:04x}", arg as u32),
+            "%.4x" => format!("{:04x}", arg as u32),
+            "%.4X" => format!("{:04X}", arg as u32),
             "%1.15g" => general_decimal(f64::from_bits(arg), @P)?,
             "%1.17g" => general_decimal(f64::from_bits(arg), @Q)?,
             "%lg" => {
@@ -126,7 +199,7 @@ def queries(src):
 (assert (or (distinct whitespace (or (= b 9) (= b 10) (= b 11) (= b 12) (= b 13) (= b 32)))
             (distinct (ite store {bits} 0) (ite (> used 0) 64 0))
             (distinct result (ite blank 4294967295 (ite (= used 0) 0 1)))))
-"""]
+""", *scan(src)]
 
 
 if __name__ == "__main__":
@@ -145,6 +218,15 @@ if __name__ == "__main__":
         (3, "9..=13", "9..=12"),
         (3, "store(arg, 64", "store(arg, 32"),
         (3, "return Ok(1);", "return Ok(0);"),
+        (4, "self.charge(1)?", "self.charge(0)?"),
+        (4, "1, 64, bytes.len()", "1, 16, bytes.len()"),
+        (4, "as u64)?, 8)? as u8", "as u64)?, 16)? as u8"),
+        (4, "if c == 0", "if c == 1"),
+        (4, "bytes.len() == 65536", "bytes.len() == 65535"),
+        (5, "if end != 0", "if end != 1"),
+        (5, "store(end, 64", "store(end, 32"),
+        (5, "1, 64, used", "2, 64, used"),
+        (5, "1, 64, used", "1, 17, used"),
     ]:
         controls.append(queries(src.replace(old, new))[index])
     script = "".join(q + "(check-sat)\n(reset)\n" for q in checks + controls)

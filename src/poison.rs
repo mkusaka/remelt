@@ -244,7 +244,7 @@ pub(crate) fn lower(blocks: &mut [Vec<Inst>], mut regs: usize) -> Result<usize, 
                         regs += 1;
                     }
                 }
-                Fill(a, b, c) | Copy(a, b, c, _) => {
+                Fill(a, b, c) | Copy(a, b, c, _) | FormatPath(_, _, a, b, c) => {
                     guard(*a);
                     guard(*b);
                     guard(*c)

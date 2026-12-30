@@ -176,3 +176,102 @@ fn staged_cells_match_tracked_accesses() {
         assert_eq!(packed.access(base, 32), tracked.access(base, 32));
     }
 }
+
+#[test]
+fn same_allocation_copy_checks_source_before_overlap() {
+    let mut m = Machine::new(200);
+    let discard = m.heap_alloc(1, false).unwrap();
+    let p = m.alloc_buffer(&[1, 2, 3, 4, 5, 6]).unwrap();
+    m.heap_free(discard).unwrap();
+    // A moved allocation no longer occupies id - 1.
+    assert_eq!(m.locate(p, 1).unwrap().0, 0);
+    for is_move in [false, true] {
+        for source in [p + 4, p + u64::from(u32::MAX)] {
+            m.refuel(3);
+            assert_eq!(m.copy(p + 3, source, 3, is_move), Err("out of bounds"));
+            assert_eq!(m.fuel, 0);
+        }
+    }
+    m.refuel(24);
+    assert_eq!(m.copy(p, discard, 1, false), Err("invalid allocation"));
+    assert_eq!(m.copy(p, p + 1, 3, false), Err("overlapping memcpy"));
+    assert_eq!(m.copy(p + 2, p + 2, 4, false), Ok(()));
+    assert_eq!(m.dense_buffer(p, 6).unwrap(), Some(&[1, 2, 3, 4, 5, 6][..]));
+    assert_eq!(m.copy(p + 3, p, 3, false), Ok(()));
+    assert_eq!(m.copy(p, p + 1, 4, true), Ok(()));
+    assert_eq!(m.dense_buffer(p, 6).unwrap(), Some(&[2, 3, 1, 2, 2, 3][..]));
+    assert_eq!(m.fuel, 9);
+}
+
+#[test]
+fn dense_copy_window_preserves_overlapping_snapshots() {
+    let input: Vec<u8> = (0..35).map(|i| (i * 57) as u8).collect();
+    for n in [15, 16, 17] {
+        for dst in 0..=input.len() - n {
+            for src in 0..=input.len() - n {
+                for moving in [false, true] {
+                    let mut m = Machine::new(n as u64);
+                    let p = m.alloc_buffer(&input).unwrap();
+                    let result = m.copy(p + dst as u64, p + src as u64, n as u64, moving);
+                    let mut expected = input.clone();
+                    if !moving && src != dst && src.abs_diff(dst) < n {
+                        assert_eq!(result, Err("overlapping memcpy"));
+                    } else {
+                        assert_eq!(result, Ok(()));
+                        expected[dst..dst + n].copy_from_slice(&input[src..src + n]);
+                    }
+                    assert_eq!(m.fuel, 0);
+                    assert_eq!(m.dense_buffer(p, input.len()).unwrap(), Some(&expected[..]));
+                }
+            }
+        }
+    }
+    let mut m = Machine::new(15);
+    let p = m.alloc_buffer(&input).unwrap();
+    assert_eq!(m.copy(p, p + 1, 16, true), Err("out of fuel"));
+    assert_eq!(m.fuel, 15);
+    m.refuel(16);
+    assert_eq!(m.copy(p + 1, p + 20, 16, true), Err("out of bounds"));
+    assert_eq!(m.fuel, 0);
+    assert_eq!(m.dense_buffer(p, input.len()).unwrap(), Some(&input[..]));
+}
+
+#[test]
+fn formatted_paths_charge_before_a_complete_write() {
+    for (fmt, first, second, expected, read) in [
+        ("%lu", u64::MAX, 0, b"18446744073709551615".as_slice(), 0),
+        ("%s/", 0, 0, b"\xffz/", 3),
+        ("%s/%lu", 0, 52, b"\xffz/52", 3),
+        ("/%lu%s", 0, 0, b"/0\xffz", 3),
+    ] {
+        let mut m = Machine::new(1000);
+        let src = m.alloc_buffer(b"\xffz\0").unwrap();
+        let x = if fmt.starts_with("%s") { src } else { first };
+        let y = if fmt.ends_with("%s") { src } else { second };
+        let original = vec![0xaa; expected.len() + 2];
+        let dst = m.alloc_buffer(&original).unwrap();
+        let n = expected.len() as u64;
+        let fuel = read + n + 1;
+        m.refuel(fuel - 1);
+        assert_eq!(m.format_path(fmt, dst, x, y), Err("out of fuel"));
+        assert_eq!(
+            m.dense_buffer(dst, original.len()).unwrap(),
+            Some(original.as_slice())
+        );
+        m.refuel(fuel);
+        assert_eq!(m.format_path(fmt, dst + 2, x, y), Err("out of bounds"));
+        assert_eq!(
+            m.dense_buffer(dst, original.len()).unwrap(),
+            Some(original.as_slice())
+        );
+        m.refuel(fuel);
+        assert_eq!(m.format_path(fmt, dst, x, y), Ok(n));
+        assert_eq!(m.fuel, 0);
+        assert_eq!(m.dense_buffer(dst, expected.len()).unwrap(), Some(expected));
+        assert_eq!(m.load(dst + n, 16), Ok(0xaa00));
+    }
+    let mut m = Machine::new(64);
+    let p = m.alloc(2).unwrap();
+    assert!(m.format_path("%s/", p, p, 0).is_err());
+    assert!(m.format_path("%n", p, 0, 0).is_err());
+}

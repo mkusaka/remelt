@@ -59,6 +59,13 @@ Boolean shadow. The abstraction forgets the payload when poisoned.
   widths 1 through 64. It preserves a valid count with defined operands
   and characterizes precisely when the result shadow is clear.
 
+[The shift flag check](../proofs/shift_flags.py) extracts the constant
+count test, dynamic comparison, inherited flags, combining operation
+and fallback count from the poison lowering. It compares the temporary
+chain to the `guarded_count` condition over canonical counts at each width.
+It considers each operand with and without a shadow register. A present
+shadow can be clear or set. Eight Rust mutations must give counterexamples.
+
 These local results assume correct shadow allocation and initialization,
 propagation to all affected instructions, canonical i1 values, and correct
 payload operations. They do not establish worklist completeness, guard

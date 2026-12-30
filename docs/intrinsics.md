@@ -31,11 +31,15 @@ the input, keep the shifted value. Otherwise clamp according to the
 original sign. The ordinary shift poison checks handle counts at least
 as large as the width, independently for each supported fixed vector lane.
 
-[The symbolic check](../proofs/saturating_shift.py) compares this identity
-with a double-width shift followed by a clamp for both signednesses at
-all 64 widths and all valid counts. Eight negative controls substitute
-zero on overflow. The model covers the arithmetic rule. The parser,
-poison propagation and generated code are exercised separately by
+[The symbolic check](../proofs/saturating_shift.py) reads the shift
+operators, predicates and signed endpoint adjustment from the lowering.
+It requires the surrounding operand flow and the scalar and vector call
+sites to match the modeled forms. A double-width shift followed by a
+clamp supplies the reference for both signednesses at all 64 widths and
+all valid counts. Eight negative controls substitute zero on overflow.
+Six more change a shift, predicate or endpoint in the Rust source.
+The model assumes ordinary bit-vector operations and comparisons.
+Parsing, poison propagation and generated code are exercised separately by
 [scalar and vector tests](../tests/vector_funnel.rs).
 
 The signed add/subtract lowering computes the wrapped result and detects overflow from

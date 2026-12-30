@@ -80,6 +80,7 @@ fn eval(module: &Module, id: usize, args: &[u64], m: &mut Machine, depth: usize)
                 Gep(d, p, s, w, i) => regs[*d] = gep(r(p), *s, *w, r(i))?,
                 NumberLiteral(d, io, text) => regs[*d] = m.write_number(r(io), text)?,
                 NumberIo(d, fmt, io, arg) => regs[*d] = m.number_io(fmt, r(io), r(arg))?,
+                FormatPath(d, fmt, io, x, y) => regs[*d] = m.format_path(fmt, r(io), r(x), r(y))?,
                 Strtod(d, src, end) => regs[*d] = m.strtod(r(src), r(end))?,
                 CatchValue(d, v) => regs[*d] = m.catch_value(r(v))?,
                 ExceptionTag(v, tag, n) => m.tag_exception(r(v), *tag, *n)?,

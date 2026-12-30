@@ -889,7 +889,7 @@ impl GlobalInit<'_, '_> {
 
 // Keep each extent for structural checks. Equal byte counts do not imply
 // equal row types. Match the existing sixteen-dimensional GEP bound.
-fn integer_row(c: &mut Cursor<'_>) -> Parsed<(Vec<usize>, Ty)> {
+fn scalar_row(c: &mut Cursor<'_>) -> Parsed<(Vec<usize>, Ty)> {
     let mut dims = Vec::new();
     loop {
         c.expect("[")?;
@@ -901,7 +901,7 @@ fn integer_row(c: &mut Cursor<'_>) -> Parsed<(Vec<usize>, Ty)> {
             .parse::<usize>()
             .map_err(|_| "invalid row length")?;
         if n == 0 {
-            return Err("expected nonempty integer row".into());
+            return Err("expected nonempty scalar row".into());
         }
         dims.push(n);
         c.expect("x")?;
@@ -910,8 +910,8 @@ fn integer_row(c: &mut Cursor<'_>) -> Parsed<(Vec<usize>, Ty)> {
         }
     }
     let ty = c.ty()?;
-    if !matches!(ty, Ty::Int(8 | 16 | 32 | 64)) {
-        return Err("expected nonempty integer row".into());
+    if !matches!(ty, Ty::Int(8 | 16 | 32 | 64) | Ty::Float(32 | 64) | Ty::Ptr) {
+        return Err("expected nonempty scalar row".into());
     }
     for _ in &dims {
         c.expect("]")?;
@@ -932,7 +932,7 @@ fn constant_array(c: &mut Cursor<'_>, budget: usize, env: &GlobalInit<'_, '_>) -
         return global_record_array(c, count, budget, env);
     }
     if c.peek() == Some("[") {
-        let row = integer_row(c)?;
+        let row = scalar_row(c)?;
         c.expect("]")?;
         let size = row
             .0
@@ -951,7 +951,7 @@ fn constant_array(c: &mut Cursor<'_>, budget: usize, env: &GlobalInit<'_, '_>) -
                 c.expect(",")?;
             }
             let mut probe = *c;
-            if integer_row(&mut probe)? != row {
+            if scalar_row(&mut probe)? != row {
                 return Err("global row shape mismatch".into());
             }
             data.extend(constant_array(c, size - data.len(), env)?);
@@ -960,7 +960,7 @@ fn constant_array(c: &mut Cursor<'_>, budget: usize, env: &GlobalInit<'_, '_>) -
         return Ok(data);
     }
     let ty = c.ty()?;
-    if !matches!(ty, Ty::Int(8 | 16 | 32 | 64) | Ty::Ptr) {
+    if !matches!(ty, Ty::Int(8 | 16 | 32 | 64) | Ty::Float(32 | 64) | Ty::Ptr) {
         return Err("unsupported constant element width".into());
     }
     let width = ty.bits();
@@ -984,10 +984,15 @@ fn constant_array(c: &mut Cursor<'_>, budget: usize, env: &GlobalInit<'_, '_>) -
             if c.ty()? != ty {
                 return Err("global element type mismatch".into());
             }
-            let bits = if ty != Ty::Ptr {
-                int_literal(c.next()?, width)?
-            } else {
-                env.pointer(c)?
+            let bits = match ty {
+                Ty::Ptr => env.pointer(c)?,
+                Ty::Float(_) => {
+                    let Val::Imm(bits) = float_constant(c.next()?, width)? else {
+                        return Err("expected floating constant".into());
+                    };
+                    bits
+                }
+                _ => int_literal(c.next()?, width)?,
             };
             data.extend_from_slice(&bits.to_le_bytes()[..bytes]);
         }
@@ -1143,6 +1148,59 @@ struct Use {
     block: usize,
     pos: usize,
     line: usize,
+}
+
+// Clang lowers a closed string interval disjointness test to two
+// comparisons and a select. If allocation tags differ, exactly one
+// interval precedes the other, independent of the chosen tag order.
+// Keep the original number of instructions, including both GEP checks.
+fn string_intervals(blocks: &mut [Vec<Inst>], uses: &[Use], regs: usize, strlen: usize) {
+    let mut lengths = BTreeMap::new();
+    for inst in blocks.iter().flatten() {
+        if let Inst::Call(Some(d), id, args) = inst
+            && *id == strlen
+            && let [base] = args.as_slice()
+        {
+            lengths.insert(*d, *base);
+        }
+    }
+    if lengths.len() < 2 {
+        return;
+    }
+    let mut reads = vec![0usize; regs];
+    for u in uses {
+        reads[u.reg] += 1;
+    }
+    for block in blocks {
+        for i in 4..block.len() {
+            let [
+                Inst::Gep(ea, a, 1, 64, Val::Reg(n)),
+                Inst::Cmp(x, px, 64, Val::Reg(left), b2),
+                Inst::Gep(eb, b, 1, 64, Val::Reg(m)),
+                Inst::Cmp(y, py, 64, Val::Reg(right), a2),
+                Inst::Select(_, Val::Reg(cond), Val::Imm(1), Val::Reg(other)),
+            ] = &mut block[i - 4..=i]
+            else {
+                continue;
+            };
+            if px == "pult"
+                && py == "pult"
+                && ea == left
+                && eb == right
+                && a == a2
+                && b == b2
+                && lengths.get(n) == Some(&*a)
+                && lengths.get(m) == Some(&*b)
+                && x == cond
+                && y == other
+                && reads[*x] == 1
+                && reads[*y] == 1
+            {
+                *px = "ult".into();
+                *py = "ult".into();
+            }
+        }
+    }
 }
 
 struct Decoder<'a, 'b> {
@@ -1307,6 +1365,23 @@ impl Decoder<'_, '_> {
                 line: self.line,
             });
             return Ok(Val::Reg(self.byval.get(&reg).copied().unwrap_or(reg)));
+        }
+        // Clang folds addresses used in pointer assertions into integer
+        // constants. Only accept a global or its checked constant GEP.
+        if ty == Ty::Int(64) && c.take("ptrtoint") {
+            c.expect("(")?;
+            c.expect("ptr")?;
+            let p = if c.take("getelementptr") {
+                self.constant_gep(c)?
+            } else {
+                let name = c.name('@')?;
+                let id = *self.globals.get(name).ok_or("unknown pointer constant")?;
+                (0x8000_0000u64 + id as u64) << 32
+            };
+            c.expect("to")?;
+            c.expect("i64")?;
+            c.expect(")")?;
+            return Ok(Val::Imm(p));
         }
         if ty == Ty::Ptr && c.take("inttoptr") {
             c.expect("(")?;
@@ -2849,6 +2924,9 @@ impl Decoder<'_, '_> {
                 .checked_sub(1)
                 .ok_or("scalar expansion budget exceeded")?;
             blocks[0].insert(0, Inst::Alloca(reg, bytes));
+        }
+        if let Some(&(strlen, _)) = self.signatures.get("strlen") {
+            string_intervals(&mut blocks, &self.uses, self.defs.len(), strlen);
         }
         for u in self.uses {
             let (t, b, pos) = self.defs[u.reg].ok_or("undefined register")?;

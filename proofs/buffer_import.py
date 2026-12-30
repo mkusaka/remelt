@@ -174,10 +174,6 @@ def copy_checks(runtime):
                 }
             }
         }""",
-        """match &mut self.storage[d].bytes {
-            Cells::Dense(b) => b.copy_within(source, dst.start),
-            Cells::Tracked(b) => b.copy_within(source, dst.start),
-        }""",
         """match &mut self.storage[index].bytes {
             Cells::Dense(b) => b[range].fill(byte as u8),
             Cells::Tracked(b) => b[range].fill(Some(byte as u8)),
@@ -224,12 +220,100 @@ def copy_checks(runtime):
                 "(tracked j)) before))", "(ite (= (tracked j) 0) 1 (tracked j))) before))", 1)]
 
 
+def same_slot(runtime):
+    """The destination was located in a live allocation of at most 16 MiB.
+    Prove the reused ID and source range on both 32- and 64-bit hosts.
+    """
+    for fragment in [
+        """let (d, dst) = self.locate(dest, n)?;
+        if readonly_id((src >> 32) as u32) {
+            let bytes = Self::global_slice(&self.globals, src, n)?;
+            self.storage[d].bytes.write(dst, bytes);
+            return Ok(());
+        }""",
+        """let (s, source) = if dest >> 32 == src >> 32 {
+            let offset = src as u32 as usize;
+            let end = offset.checked_add(n).ok_or("out of bounds")?;
+            if end > self.storage[d].bytes.len() { return Err("out of bounds"); }
+            (d, offset..end)
+        } else {
+            self.locate(src, n)?
+        };
+        if d == s {""",
+    ]:
+        if compact(runtime).count(compact(fragment)) != 1:
+            raise ValueError(f"review source range reuse: {fragment}")
+    test = """(set-logic QF_BV)
+(declare-const dst (_ BitVec 64))
+(declare-const src (_ BitVec 64))
+(declare-const n (_ BitVec 64))
+(declare-const size (_ BitVec 64))
+(assert (and (bvugt n (_ bv0 64)) (bvule n size) (bvule size (_ bv16777216 64))))
+(assert (bvule (bvadd (bvand dst #x00000000ffffffff) n) size))
+(assert (= (bvlshr dst (_ bv32 64)) (bvlshr src (_ bv32 64))))
+(define-fun offset () (_ BitVec 32) ((_ extract 31 0) src))
+(define-fun end32 () (_ BitVec 32) (bvadd offset ((_ extract 31 0) n)))
+(define-fun end64 () (_ BitVec 64) (bvadd ((_ zero_extend 32) offset) n))
+(define-fun valid32 () Bool (and (bvuge end32 offset) (bvule end32 ((_ extract 31 0) size))))
+(define-fun valid64 () Bool (bvule end64 size))
+(define-fun fits () Bool (bvule (bvand src #x00000000ffffffff) (bvsub size n)))
+(assert (or (distinct ((_ extract 63 32) src) ((_ extract 63 32) dst))
+            (distinct valid32 fits) (distinct valid64 fits)
+            (and valid32 (distinct ((_ zero_extend 32) end32) end64))))
+"""
+    return [test, test.replace("bv32 64", "bv33 64"),
+            test.replace("(bvuge end32 offset)", "true"),
+            test.replace("(bvule end64 size)", "(bvult end64 size)")]
+
+
+def snapshot(runtime):
+    """Check a dense move after successful resolution of both 16-byte ranges."""
+    body = """if !is_move && dst.start != source.start && dst.start.abs_diff(source.start) < n {
+        return Err("overlapping memcpy");
+    }
+    match &mut self.storage[d].bytes {
+        Cells::Dense(b) if n == 16 => {
+            let word = *b[source].first_chunk::<16>().ok_or("out of bounds")?;
+            b[dst].copy_from_slice(&word);
+        }
+        Cells::Dense(b) => b.copy_within(source, dst.start),
+        Cells::Tracked(b) => b.copy_within(source, dst.start),
+    }"""
+    if compact(re.sub(r"//.*", "", runtime)).count(compact(body)) != 1:
+        raise ValueError("review the dense 16-byte snapshot")
+
+    def check(order, live=False):
+        terms = ["""(set-logic QF_AUFLIA)
+(declare-const original (Array Int Int))
+(declare-const d Int)
+(declare-const s Int)
+(declare-const n Int)
+(declare-const i Int)
+(assert (and (<= 0 d) (<= (+ d 16) n) (<= 0 s) (<= (+ s 16) n)
+             (<= 0 i) (< i n)))"""]
+        state = "original"
+        for index in order:
+            read = state if live else "original"
+            next_state = f"after{index}"
+            terms.append(f"""(define-fun {next_state} () (Array Int Int)
+  (store {state} (+ d {index}) (select {read} (+ s {index}))))""")
+            state = next_state
+        terms.append(f"""(assert (distinct (select {state} i)
+  (ite (and (<= d i) (< i (+ d 16))) (select original (+ s (- i d))) (select original i))))""")
+        return "\n".join(terms)
+
+    return [check(range(16)), check(range(16), True),
+            check(reversed(range(16)), True), check(range(15))]
+
+
 if __name__ == "__main__":
     sources = [Path(f"src/{name}.rs").read_text() for name in ("runtime", "leaf", "buffer")]
     tests = queries(*extract(*sources))
-    tests += copy_checks(sources[0])
+    tests += copy_checks(sources[0]) + same_slot(sources[0])
+    tests += snapshot(sources[0])
     script = "".join(q + "\n(check-sat)\n(reset)\n" for q in tests)
     results = subprocess.check_output([sys.argv[1], "-in"], input=script, text=True, timeout=120)
-    if results.split() != ["unsat"] * 3 + ["sat"] * 8 + ["unsat", "sat", "sat"]:
+    expected = ["unsat"] * 3 + ["sat"] * 8 + ["unsat", "sat", "sat"]
+    if results.split() != expected + ["unsat", "sat", "sat", "sat"] * 2:
         raise ValueError(f"review buffer import obligations: {results}")
-    print("Buffer admission, allocation, initialization and copying verified with ten negative controls")
+    print("Buffer admission, allocation, initialization and copying verified with sixteen negative controls")

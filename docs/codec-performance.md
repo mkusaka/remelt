@@ -600,3 +600,112 @@ All ordinary loads and stores in this trace have a standard word width.
 The count does not distinguish dense and tracked addresses. The
 compression loop includes a tracked hash table and the host region
 starts dense. Expansion uses no guest stack array.
+
+## Dense word accesses
+
+After resolving the entire range, the runtime decodes dense windows
+of one, two, four and eight bytes with direct little-endian operations.
+It masks the decoded value even when a partial bit width uses one of
+those windows. Stores use direct transfers for 8, 16, 32 and 64 bits.
+Other widths retain the masked byte-prefix copy. The optimized x86-64
+binary still contains calls to `memcpy` for general widths. Its standard
+dense word paths avoid the previous dynamic-length copy.
+
+The [window benchmark](../scripts/bench-word-windows.py) compiles two
+trusted runtime snapshots together. Run it with the paths of the previous
+and new `src/runtime.rs`, in that order. It repeatedly accesses a 4 KiB
+allocation at a moving offset, rotating among the four word widths every
+16 iterations. Each process performs one million load and store pairs.
+It compares the checksum of all reads across both revisions and both
+representations. Each mode used 16 rounds with alternating order.
+
+| Storage | Previous CPU ms min / median / max | Direct CPU ms min / median / max |
+| --- | ---: | ---: |
+| Dense | 16.740 / 38.886 / 101.126 | 12.633 / 26.655 / 68.872 |
+| Tracked | 12.651 / 34.650 / 107.295 | 19.413 / 34.993 / 109.387 |
+
+Repeating the two 16-round LZ4 trials above with only the dense word
+operations changed gave these median child CPU times. All results
+matched the native fixture.
+
+| Trial | Operation | Native µs | Previous | Direct words |
+| --- | --- | ---: | ---: | ---: |
+| 1 | Compress | 6.043 | 135.038 | 123.255 |
+| 1 | Expand | 1.351 | 77.560 | 37.367 |
+| 2 | Compress | 8.572 | 226.460 | 167.288 |
+| 2 | Expand | 1.486 | 62.762 | 64.091 |
+
+Compression medians were lower in both trials. The expansion medians
+changed direction and the ranges overlapped substantially. These runs
+do not establish a reliable speedup. The executable grew from 610,152
+to 610,528 bytes.
+
+## Reusing a copy destination lookup
+
+Once the runtime resolves the entire destination, an equal source
+allocation ID selects that same live slot. The source offset and end
+still require independent checks. A different ID uses the original
+lookup, and read-only sources retain their separate path. The partial
+overlap check runs after both range checks.
+
+To count these decisions on a successful trace, insert
+`eprintln!("copy {} {}", dest >> 32 == src >> 32, n);` immediately
+before the branch that binds `(s, source)` in the generated runtime.
+Repeat the one-call fixture check above and group identical messages.
+The expansion trace recorded 435 copies of 16 bytes and one of five.
+Compression recorded 19 copies of 16 bytes, one of 32 and one of five.
+All reported equal IDs. Counts include copies inside helpers. They
+measure avoided calls to the location resolver, which can otherwise
+resolve a fresh slot without a map search.
+
+Two 16-round comparisons against direct dense word accesses used the
+same batch sizes as above. Each run matched the native bytes.
+
+| Trial | Operation | Native µs | Previous | Reused slot |
+| --- | --- | ---: | ---: | ---: |
+| 1 | Compress | 9.760 | 250.284 | 171.545 |
+| 1 | Expand | 1.358 | 61.655 | 54.033 |
+| 2 | Compress | 4.686 | 145.734 | 193.725 |
+| 2 | Expand | 2.797 | 76.168 | 62.337 |
+
+Median child CPU time fell for expansion in both trials. Compression
+changed direction. The host was busy, with the previous compression
+batch averaging as much as 3,806 µs per call during the first trial.
+These observations do not establish a speedup. Binary size increased
+from 610,528 to 610,752 bytes.
+
+## Dense 16-byte moves
+
+The fixed-width branch reads the entire 16-byte source into a value
+before writing the destination. It runs after the same bounds and
+overlap checks as the variable-width branch. A same-allocation move
+can overlap in either direction. The tracked representation retains
+the general copy to propagate initialization markers.
+
+In the optimized x86-64 LZ4 driver, disassemble `Machine::copy` with
+`objdump -d` and locate `Machine4copy` in the mangled symbol. The
+dense path for length 16 used one unaligned
+`movdqu` load followed by one `movdqu` store. Other lengths still
+called `copy_within`. The executable grew from 610,752 to 610,888 bytes.
+An earlier conversion through `try_into` generated multiple scalar
+accesses and a stack spill on this toolchain.
+
+The runs below used the same fixture and batch sizes as the slot reuse
+comparison. Each trial measured 16 rounds of child CPU time per call.
+Only the dense move branch changed between the generated drivers.
+Every output matched the native bytes.
+
+| Trial | Operation | Native µs | Reused slot | Fixed-width move |
+| --- | --- | ---: | ---: | ---: |
+| 1 | Compress | 5.239 | 239.937 | 310.364 |
+| 1 | Expand | 2.176 | 87.276 | 98.959 |
+| 2 | Compress | 6.012 | 96.503 | 89.467 |
+| 2 | Expand | 3.569 | 124.38 | 87.528 |
+
+For both operations, the candidate median was higher in the first
+trial and lower in the second. The fastest
+observed expansion batches took 37.863 and 46.728 µs per call with
+general copies, versus 26.531 and 27.772 µs with fixed-width moves.
+The ranges overlap substantially on the busy host. The assembly
+confirms removal of the general copy call on the selected path.
+These measurements do not establish an end-to-end speedup.

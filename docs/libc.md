@@ -1,7 +1,7 @@
 # Guest C library
 
 The linker recognizes LP64 declarations of memcpy, memmove, memset,
-memcmp, bcmp, strcpy, strdup, strcmp, strncmp, strlen, strnlen, memchr, strchr, strrchr,
+memcmp, bcmp, strcpy, strcat, strdup, strcmp, strncmp, strlen, strnlen, memchr, strchr, strrchr,
 qsort, bsearch, tolower and strtod. It appends matching [byte helpers](../src/libc.ll),
 [ordering helpers](../src/libc-order.ll) and a [decimal wrapper](../src/libc.rs)
 after user functions.
@@ -68,6 +68,17 @@ enumeration before skipping preserves the original byte offsets, that
 exhaustion returns the slice length and that `is_ascii_digit` recognizes
 bytes 48 through 57. The exponent scanner is extracted directly.
 
+[The symbolic scan checks](../proofs/number_io.py) start with an empty
+buffer and check one iteration after any number of successful pushes
+through 65,536. They compare the byte request, fuel balance and choice of
+failure, completion or append. A NUL at the limit succeeds, while another
+nonzero byte at that position fails. For a successful scan and a prefix
+count between zero and the input length, the checks show that the optional
+64-bit end-pointer store requests exactly the first unconsumed address.
+Nine scan mutations exercise these boundaries. The checks assume the
+guest load, store and pointer arithmetic contracts and successful host
+buffer growth.
+
 Only C-locale decimal input is supported. After ASCII whitespace and an
 optional sign, the helper accepts digits with an optional decimal point,
 including `.5` and `1.`. An exponent needs at least one digit after its
@@ -76,8 +87,9 @@ With no conversion the result is positive zero and the pointer stays at
 the original input, before any skipped whitespace.
 
 Rust's `f64` parser rounds the consumed prefix. Signed zero and representable
-subnormal results are preserved. An infinite result or a nonzero decimal
-rounded to zero traps. Hexadecimal prefixes, infinities and NaNs also trap.
+subnormal results are preserved. Decimal overflow returns signed infinity.
+Underflow can round to signed zero. Explicit hexadecimal, infinity and NaN
+input spellings remain unsupported.
 The helper does not model errno or alternate rounding modes. The
 [differential tests](../tests/libc_calls.rs) compare both the returned bits
 and the consumed length against native C.
@@ -90,12 +102,25 @@ immutable global containing exactly one listed format and its NUL byte.
 
 | Function | Format | Remaining arguments | Result |
 | --- | --- | --- | --- |
+| `sprintf` | `%lu` | `i64` | Unsigned LP64 decimal |
+| `sprintf` | `%s/` | `ptr` | Guest byte string with a trailing slash |
+| `sprintf` | `%s/%lu` | `ptr`, `i64` | Guest byte string, slash and unsigned decimal index |
+| `sprintf` | `/%lu%s` | `i64`, `ptr` | Slash, unsigned decimal index and guest byte string |
 | `sprintf` | `null` | None | Literal `null` |
 | `sprintf` | `%d` | `i32` | Signed decimal text |
 | `sprintf` | `%i.%i.%i` | Three constant `i32` arguments | Signed decimal components separated by periods |
 | `sprintf` | `u%04x` | `i32` | Literal `u`, then at least four lowercase hexadecimal digits |
+| `sprintf` | `%.4x`, `%.4X` | `i32` | At least four unsigned hexadecimal digits in the selected case |
 | `sprintf` | `%1.15g`, `%1.17g` | `double` | Finite value with 15 or 17 significant digits before trimming |
 | `sscanf`, `__isoc99_sscanf` | `%lg` | `ptr` | One double in writable guest memory on success |
+
+String arguments to these formats must terminate within 65,536 data
+bytes. Each input byte through the NUL and each output byte including
+the NUL costs one fuel unit. Invalid UTF-8 stays byte-exact. The output
+range is checked in full before the first write. The separate strcat
+helper scans for the first destination NUL and copies the source there
+through its own terminator. As with strcpy the caller must supply
+nonoverlapping ranges.
 
 Each call becomes a checked guest operation. The ordinary variadic frame
 still accepts only general-purpose arguments. Dynamic formats, extra
@@ -110,7 +135,7 @@ fractional zeros and a redundant point are omitted. Nonfinite values trap.
 It returns one after storing the converted value, zero for no match,
 or -1 for an empty or whitespace-only input. A failed match leaves the
 destination untouched. [Native C tests](../tests/libc_calls.rs) compare
-4,160 cases per configuration, including the printed length, all output
+6,240 cases per configuration, including the printed length, all output
 bytes and the bits obtained by scanning the floating-point output.
 
 [The symbolic I/O checks](../proofs/number_io.py) extract parameters from
@@ -124,6 +149,17 @@ scan prefix they check whitespace classification, return values and when a
 These checks assume the standard formatting and parsing routines, iterator
 semantics and the guest access and store contracts. They do not establish
 floating-point rounding or all printed digits.
+
+[The path format checks](../proofs/format_path.py) derive argument types
+from the four format strings. They check exact NUL termination of the
+formats, argument order and the paths through poison guards, the interpreter
+and code generation. For each format, Z3 compares an arbitrary output byte
+with its expected source, separator or NUL. It checks the return length,
+fuel balance and absence of writes when the output charge or destination
+check fails. Four parser mutations and six runtime mutations must be detected.
+These checks assume successful bounded input scans, the guest lookup
+contract and standard unsigned decimal conversion with 1 to 20 digits.
+They treat input bytes as a snapshot and do not require UTF-8.
 
 ## Guest comparison callbacks
 
@@ -243,11 +279,14 @@ input, Z3 compares the ASCII case fold with the explicit spellings of
 `0x`, `inf` and `nan`. Given the maximal digit runs above, a second check
 accounts for whitespace, sign, decimal point and exponent. Missing
 mantissa digits give zero consumption. Incomplete exponents leave their
-marker unconsumed. The range check treats the parsed floating-point
-class and the presence of a nonzero mantissa digit as inputs. It verifies
-the decision to reject nonfinite values and nonzero mantissas rounded
-to zero. It assumes successful host parsing and does not verify rounding.
-Six negative controls exercise token recognition and these decisions.
+marker unconsumed. A third check follows the returned value through the
+optional end-pointer store and the final bit conversion. For a successful
+parse it verifies that all 64 bits from the standard converter, including
+the sign, reach the caller unchanged. A failed match returns positive zero.
+The result is conditional on successful guest accesses and assumes host
+conversion semantics. It does not prove rounding. Nine negative controls
+include mutations that lose the sign of negative zero or negative infinity,
+change the smallest positive subnormal or return negative zero on no match.
 
 ## C locale and string copies
 
@@ -270,6 +309,15 @@ the caller must supply disjoint accessible ranges. The
 exit predicate, increment and returned pointer. Z3 checks one iteration
 at an arbitrary byte index and observes an arbitrary destination byte.
 Changing any of the four extracted operations must yield a counterexample.
+
+For strcat the same checker extracts both loops. Under the disjoint
+range assumption, with a terminator in each input and space for the
+combined result, the first loop advances to the original destination
+terminator. The second loop starts at source index zero. For an arbitrary
+observed byte, each store extends the copied prefix by one byte and
+preserves the remainder of the destination. The last store appends the
+source NUL and the function returns the original destination. Eight
+mutations exercise search, handoff, copy, termination and return.
 
 ### Floating remainder
 

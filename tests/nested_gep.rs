@@ -97,3 +97,33 @@ fn reject_invalid_array_paths_and_unbounded_layouts() {
     );
     assert!(parser::parse(&ir).is_err());
 }
+
+#[test]
+fn global_address_in_integer_constant_uses_the_guest_token() {
+    let ir = r#"
+@data = private constant [4 x i8] c"abc\00"
+define i1 @check() {
+  %ptr = getelementptr i8, ptr @data, i64 2
+  %actual = ptrtoint ptr %ptr to i64
+  %ok = icmp eq i64 %actual, ptrtoint (ptr getelementptr inbounds (i8, ptr @data, i64 2) to i64)
+  %base = sub i64 %actual, ptrtoint (ptr @data to i64)
+  %diff = icmp eq i64 %base, 2
+  %both = and i1 %ok, %diff
+  ret i1 %both
+}
+"#;
+    let mut m = parser::parse(ir).unwrap();
+    for _ in 0..2 {
+        assert_eq!(interpreter::run(&m, "check", &[], 100), Ok(1));
+        codegen::generate(&m).unwrap();
+        remelt::opt::fold(&mut m);
+    }
+    for bad in [
+        ir.replace("ptr @data to", "ptr @unknown to"),
+        ir.replace("ptr @data to", "ptr %ptr to"),
+        ir.replace("ptr @data to i64", "ptr @data to i32"),
+        ir.replace("i64 2) to", "i64 2147483648) to"),
+    ] {
+        assert!(parser::parse(&bad).is_err());
+    }
+}

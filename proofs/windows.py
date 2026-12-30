@@ -18,9 +18,17 @@ def extract(source):
     read = "".join("""let (index, range) = self.locate(ptr, width.div_ceil(8) as usize)?;
         let bytes = match &self.storage[index].bytes {
             Cells::Dense(b) => {
-                let n = range.len().min(8);
-                buf[..n].copy_from_slice(&b[range][..n]);
-                let word = u64::from_le_bytes(buf);
+                let word = match b[range] {
+                    [a] => u64::from(a),
+                    [a, b] => u64::from(u16::from_le_bytes([a, b])),
+                    [a, b, c, d] => u64::from(u32::from_le_bytes([a, b, c, d])),
+                    [a, b, c, d, e, f, g, h] => u64::from_le_bytes([a, b, c, d, e, f, g, h]),
+                    ref bytes => {
+                        let n = bytes.len().min(8);
+                        buf[..n].copy_from_slice(&bytes[..n]);
+                        u64::from_le_bytes(buf)
+                    }
+                };
                 return Ok(word & mask(width));
             }
             Cells::Tracked(b) => &b[range],
@@ -28,8 +36,17 @@ def extract(source):
     write = "".join("""let (index, range) = self.locate(ptr, width.div_ceil(8) as usize)?;
         let bytes = match &mut self.storage[index].bytes {
             Cells::Dense(b) => {
-                let n = range.len().min(8);
-                b[range][..n].copy_from_slice(&(value & mask(width)).to_le_bytes()[..n]);
+                let bytes = &mut b[range];
+                match width {
+                    8 => bytes[0] = value as u8,
+                    16 => bytes.copy_from_slice(&(value as u16).to_le_bytes()),
+                    32 => bytes.copy_from_slice(&(value as u32).to_le_bytes()),
+                    64 => bytes.copy_from_slice(&value.to_le_bytes()),
+                    _ => {
+                        let n = bytes.len().min(8);
+                        bytes[..n].copy_from_slice(&(value & mask(width)).to_le_bytes()[..n]);
+                    }
+                }
                 return Ok(());
             }
             Cells::Tracked(b) => &mut b[range],
@@ -85,19 +102,20 @@ def packed(lanes):
     return result
 
 
-def mismatch(width, orders, reverse=False, unmasked=False, skip_last=False):
+def mismatch(width, orders, reverse=False, unmasked=False, skip_last=False, dense=False):
     n = (width + 7) // 8
     mask = word((1 << width) - 1)
     actual_mask = f"(bvlshr #xffffffffffffffff (bvsub (_ bv64 64) {word(width)}))"
-    order = orders.get(width, range(n))
+    # The dense source arms above bind consecutive bytes by slice length.
+    order = range(n) if dense else orders.get(width, range(n))
     ready = "(and " + " ".join(f"(= ((_ extract {i} {i}) init) #b1)" for i in order) + ")"
     data = packed([lane("old", i) for i in order] + ["#x00"] * (8-n))
     # The generic path masks after a zero-padded load and before a store.
     value = "value"
-    if width not in orders:
+    if dense or width not in orders:
         data = f"(bvand {data} {actual_mask})"
-        if not unmasked:
-            value = f"(bvand value {actual_mask})"
+    if width not in orders and not unmasked:
+        value = f"(bvand value {actual_mask})"
     written = [lane(value, i) for i in range(n)]
     if reverse:
         written.reverse()
@@ -117,6 +135,7 @@ def verify(source, solver):
     swapped = extract(source.replace("get(a)?, get(b)?", "get(b)?, get(a)?", 1))
     repeated = extract(source.replace("get(a)?, get(b)?", "get(a)?, get(a)?", 1))
     tests = [mismatch(w, orders) for w in range(1, 65)]
+    tests += ["(and (= init #xff) " + mismatch(w, orders, dense=True) + ")" for w in range(1, 65)]
     tests += [mismatch(16, swapped), "(and (= old (_ bv0 64)) " + mismatch(16, repeated) + ")",
               mismatch(64, orders, reverse=True), mismatch(13, orders, unmasked=True),
               mismatch(32, orders, skip_last=True)]
@@ -127,9 +146,9 @@ def verify(source, solver):
 """
     script += "".join(f"(push)\n(assert {q})\n(check-sat)\n(pop)\n" for q in tests)
     answers = subprocess.check_output([solver, "-in"], input=script, text=True, timeout=120)
-    if answers.split() != ["unsat"] * 64 + ["sat"] * 5:
+    if answers.split() != ["unsat"] * 128 + ["sat"] * 5:
         raise ValueError("review byte windows and negative controls")
-    print("64 width-specific byte windows and five negative controls verified")
+    print("64 widths for dense and tracked byte windows and five negative controls verified")
 
 
 if __name__ == "__main__":

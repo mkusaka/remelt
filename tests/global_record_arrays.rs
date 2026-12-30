@@ -108,3 +108,37 @@ define i16 @read() {
         assert!(parser::parse(&text.replace("[4 x i8]", bad)).is_err());
     }
 }
+
+#[test]
+fn numeric_arrays_preserve_float_payloads_and_row_types() {
+    let ir = r#"
+target datalayout = "e-p:64:64-i64:64"
+@a = private constant [2 x [2 x float]] [[2 x float] [float -0.0, float 0x7FF8000020000000], [2 x float] zeroinitializer], align 4
+@b = private constant [1 x double] [double 0xFFF0000000000000], align 8
+define i64 @packed() {
+  %v = load i64, ptr @a, align 4
+  ret i64 %v
+}
+define i64 @bits() {
+  %v = load i64, ptr @b
+  ret i64 %v
+}
+"#;
+    let m = parser::parse(ir).unwrap();
+    assert_eq!(
+        interpreter::run(&m, "packed", &[], 50),
+        Ok(0x7fc0000180000000)
+    );
+    assert_eq!(
+        interpreter::run(&m, "bits", &[], 50),
+        Ok(f64::NEG_INFINITY.to_bits())
+    );
+    for bad in [
+        ir.replace("float -0.0", "i32 0"),
+        ir.replace("[2 x float] zeroinitializer", "[2 x i32] zeroinitializer"),
+        ir.replace("float -0.0", "float 0.1"),
+        ir.replace("0x7FF8000020000000", "0x7FF8000020000001"),
+    ] {
+        assert!(parser::parse(&bad).is_err());
+    }
+}

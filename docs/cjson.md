@@ -41,3 +41,40 @@ The linked modules contained 126, 102, 102, 102, 104 and 109 functions
 respectively. Both standalone translations were also compared at -O2.
 The local Ohm runs used 16 codegen units and one backend job to limit
 peak compiler memory. The CI script uses stable rustc's normal scheduler.
+
+## Upstream Unity suites
+
+[The Unity runner](../scripts/compat-cjson-unity.sh) builds 21 test
+executables from the same pinned cJSON release. The test sources include
+cJSON.c directly. Each suite retains the upstream entry point (renamed
+with a compiler definition), setup and assertions. A wrapper checks both
+the exit code and Unity's failure counter, then reports the number of
+tests and ignores. The script compares those counts with a native build
+and an explicit expectation for each suite. The 162 registered cases
+include one explicit upstream ignore in print_number. The parse_hex4
+case loops over 65,536 numbers in both letter cases.
+
+Run with `--interpret` for both interpreter modes or `--verify` to also
+compile and execute both generated programs. The build requires matching
+Clang, llvm-link and opt. It internalizes everything except the wrapper
+and removes unreachable code before passing the resulting IR unchanged
+to Remelt and the native backend. This differs from the full-module test
+above. In particular it removes shared test helpers requiring file I/O.
+
+Unity uses its return-based configuration instead of setjmp, with console
+output disabled. The README examples use a test-only header to suppress
+printf and fprintf diagnostics. No host stdout or stderr is imported.
+The misc_tests target configures CJSON_NESTING_LIMIT and CJSON_CIRCULAR_LIMIT
+to 16 for both backends. The default 1,000 and 10,000 exceed the guest
+call budget in that suite. The test does not cover those default limits. The three cJSON Utils
+suites also link the separate cJSON_Utils.c translation unit. Their
+nine Unity entries include JSON Pointer operations, sorting, merge
+patches and the upstream JSON Patch fixtures. Individual disabled
+examples skipped inside a test are not separate Unity ignores.
+
+For parse_examples and json_patch_tests the runner embeds the pinned
+input and expected files plus the three JSON Patch fixture files in the C test executable. It implements just the read-only
+open, seek, tell, whole-file read and close sequence used by common.h,
+and the two input path formats used by parse_examples. The original
+tests compare formatted JSON with the upstream expected files.
+No guest pathname is forwarded to the host.

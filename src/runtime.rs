@@ -358,13 +358,31 @@ impl Machine {
             self.storage[d].bytes.write(dst, bytes);
             return Ok(());
         }
-        let (s, source) = self.locate(src, n)?;
+        // A successful destination lookup also resolves the source if
+        // both pointers carry that same live allocation ID. Validate the
+        // independent source window before checking for partial overlap.
+        let (s, source) = if dest >> 32 == src >> 32 {
+            let offset = src as u32 as usize;
+            let end = offset.checked_add(n).ok_or("out of bounds")?;
+            if end > self.storage[d].bytes.len() {
+                return Err("out of bounds");
+            }
+            (d, offset..end)
+        } else {
+            self.locate(src, n)?
+        };
         if d == s {
             // LLVM memcpy allows equal pointers. Only memmove allows partial overlap.
             if !is_move && dst.start != source.start && dst.start.abs_diff(source.start) < n {
                 return Err("overlapping memcpy");
             }
             match &mut self.storage[d].bytes {
+                // Keep one full 128-bit window in a value before the write.
+                // A move may overlap the source in either direction.
+                Cells::Dense(b) if n == 16 => {
+                    let word = *b[source].first_chunk::<16>().ok_or("out of bounds")?;
+                    b[dst].copy_from_slice(&word);
+                }
                 Cells::Dense(b) => b.copy_within(source, dst.start),
                 Cells::Tracked(b) => b.copy_within(source, dst.start),
             }
@@ -439,9 +457,17 @@ impl Machine {
         let (index, range) = self.locate(ptr, width.div_ceil(8) as usize)?;
         let bytes = match &self.storage[index].bytes {
             Cells::Dense(b) => {
-                let n = range.len().min(8);
-                buf[..n].copy_from_slice(&b[range][..n]);
-                let word = u64::from_le_bytes(buf);
+                let word = match b[range] {
+                    [a] => u64::from(a),
+                    [a, b] => u64::from(u16::from_le_bytes([a, b])),
+                    [a, b, c, d] => u64::from(u32::from_le_bytes([a, b, c, d])),
+                    [a, b, c, d, e, f, g, h] => u64::from_le_bytes([a, b, c, d, e, f, g, h]),
+                    ref bytes => {
+                        let n = bytes.len().min(8);
+                        buf[..n].copy_from_slice(&bytes[..n]);
+                        u64::from_le_bytes(buf)
+                    }
+                };
                 return Ok(word & mask(width));
             }
             Cells::Tracked(b) => &b[range],
@@ -478,8 +504,17 @@ impl Machine {
         let (index, range) = self.locate(ptr, width.div_ceil(8) as usize)?;
         let bytes = match &mut self.storage[index].bytes {
             Cells::Dense(b) => {
-                let n = range.len().min(8);
-                b[range][..n].copy_from_slice(&(value & mask(width)).to_le_bytes()[..n]);
+                let bytes = &mut b[range];
+                match width {
+                    8 => bytes[0] = value as u8,
+                    16 => bytes.copy_from_slice(&(value as u16).to_le_bytes()),
+                    32 => bytes.copy_from_slice(&(value as u32).to_le_bytes()),
+                    64 => bytes.copy_from_slice(&value.to_le_bytes()),
+                    _ => {
+                        let n = bytes.len().min(8);
+                        bytes[..n].copy_from_slice(&(value & mask(width)).to_le_bytes()[..n]);
+                    }
+                }
                 return Ok(());
             }
             Cells::Tracked(b) => &mut b[range],
@@ -549,10 +584,40 @@ fn decimal_exponent(bytes: &[u8], mark: usize) -> usize {
 }
 
 impl Machine {
+    // C strings can contain arbitrary nonzero bytes. Stage the complete
+    // result, including its terminator, before touching the destination.
+    pub(crate) fn format_path(&mut self, fmt: &str, dst: u64, x: u64, y: u64) -> Trap<u64> {
+        let mut bytes = match fmt {
+            "%lu" => x.to_string().into_bytes(),
+            "%s/" | "%s/%lu" => {
+                let mut path = self.decimal_string(x)?;
+                path.push(b'/');
+                if fmt == "%s/%lu" {
+                    path.extend_from_slice(y.to_string().as_bytes());
+                }
+                path
+            }
+            "/%lu%s" => {
+                let mut path = format!("/{x}").into_bytes();
+                path.extend_from_slice(&self.decimal_string(y)?);
+                path
+            }
+            _ => return Err("unsupported path format"),
+        };
+        let len = bytes.len() as u64;
+        bytes.push(0);
+        self.charge(len + 1)?;
+        let (index, range) = self.locate(dst, bytes.len())?;
+        self.storage[index].bytes.write(range, &bytes);
+        Ok(len)
+    }
+
     pub(crate) fn number_io(&mut self, fmt: &str, io: u64, arg: u64) -> Trap<u64> {
         let text = match fmt {
             "%d" => (arg as i32).to_string(),
             "u%04x" => format!("u{:04x}", arg as u32),
+            "%.4x" => format!("{:04x}", arg as u32),
+            "%.4X" => format!("{:04X}", arg as u32),
             "%1.15g" => general_decimal(f64::from_bits(arg), 15)?,
             "%1.17g" => general_decimal(f64::from_bits(arg), 17)?,
             "%lg" => {
@@ -633,9 +698,6 @@ fn decimal_prefix(bytes: &[u8]) -> Trap<(f64, usize)> {
     i = decimal_exponent(bytes, i);
     let text = std::str::from_utf8(&bytes[start..i]).map_err(|_| "invalid strtod input")?;
     let value = text.parse::<f64>().map_err(|_| "invalid strtod decimal")?;
-    if !value.is_finite() || (value == 0.0 && mantissa.iter().any(|b| matches!(b, b'1'..=b'9'))) {
-        return Err("strtod out of range");
-    }
     Ok((value, i))
 }
 

@@ -241,10 +241,34 @@ impl Decoder<'_, '_> {
             }
             let [a, b, d] = parts;
             Inst::NumberLiteral(dst, io, format!("{a}.{b}.{d}"))
+        } else if name == "sprintf"
+            && matches!(
+                format.as_slice(),
+                b"%lu\0" | b"%s/\0" | b"%s/%lu\0" | b"/%lu%s\0"
+            )
+        {
+            let (fmt, types) = match format.as_slice() {
+                b"%lu\0" => ("%lu", &[Ty::Int(64)][..]),
+                b"%s/\0" => ("%s/", &[Ty::Ptr][..]),
+                b"%s/%lu\0" => ("%s/%lu", &[Ty::Ptr, Ty::Int(64)][..]),
+                _ => ("/%lu%s", &[Ty::Int(64), Ty::Ptr][..]),
+            };
+            let mut values = [Val::Imm(0); 2];
+            for (&ty, value) in types.iter().zip(&mut values) {
+                c.expect(",")?;
+                if c.ty()? != ty {
+                    return Err("path format argument type mismatch".into());
+                }
+                c.attributes()?;
+                *value = self.value(c, ty)?;
+            }
+            Inst::FormatPath(dst, fmt, io, values[0], values[1])
         } else {
             let (fmt, ty) = match (name, format.as_slice()) {
                 ("sprintf", b"%d\0") => ("%d", Ty::Int(32)),
                 ("sprintf", b"u%04x\0") => ("u%04x", Ty::Int(32)),
+                ("sprintf", b"%.4x\0") => ("%.4x", Ty::Int(32)),
+                ("sprintf", b"%.4X\0") => ("%.4X", Ty::Int(32)),
                 ("sprintf", b"%1.15g\0") => ("%1.15g", Ty::Float(64)),
                 ("sprintf", b"%1.17g\0") => ("%1.17g", Ty::Float(64)),
                 ("sscanf" | "__isoc99_sscanf", b"%lg\0") => ("%lg", Ty::Ptr),

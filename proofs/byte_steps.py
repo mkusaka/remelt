@@ -206,6 +206,86 @@ for original, changed in [("store i8 %c", "store i8 0"), ("icmp eq", "icmp ne"),
     check_copy(copy.replace(original, changed), "sat")
 
 
+def append_step(body):
+    # Offsets are relative to disjoint, live input and output ranges.
+    # n and m exclude the first NUL. The capacity includes the final NUL.
+    pattern = r"""entry:
+  br label %find
+find:
+  %p = phi ptr \[ %d, %entry \], \[ %next, %step \]
+  %x = load i8, ptr %p
+  %empty = icmp (eq|ne) i8 %x, 0
+  br i1 %empty, label %copy, label %step
+step:
+  %next = getelementptr i8, ptr %p, i64 ([12])
+  br label %find
+copy:
+  %i = phi i64 \[ ([01]), %find \], \[ %j, %advance \]
+  %src = getelementptr i8, ptr %s, i64 %i
+  %dst = getelementptr i8, ptr %(p|d), i64 %i
+  %c = load i8, ptr %src
+  store i8 (%c|0), ptr %dst
+  %done = icmp (eq|ne) i8 %c, 0
+  br i1 %done, label %end, label %advance
+advance:
+  %j = add i64 %i, ([12])
+  br label %copy
+end:
+  ret ptr %(d|p)"""
+    hit = re.fullmatch(pattern, body)
+    if not hit:
+        raise ValueError("review strcat search and copy loops")
+    find, step, start, base, payload, stop, stride, result = hit.groups()
+    op = {"eq": "=", "ne": "distinct"}
+    # For any observation j the copy invariant supplies the byte before a
+    # step. Advancing must extend that invariant by one byte, even at NUL.
+    return f"""(set-logic QF_UFLIA)
+(declare-const n Int)
+(declare-const m Int)
+(declare-const p Int)
+(declare-const i Int)
+(declare-const j Int)
+(declare-const x Int)
+(declare-const old Int)
+(declare-fun src (Int) Int)
+(define-fun c () Int (src i))
+(assert (and (<= 0 p n) (<= 0 i m) (< (+ n m) 16777216)
+             (<= 0 x 255) (<= 0 c 255) (= (= x 0) (= p n)) (= (= c 0) (= i m))))
+(define-fun found () Bool ({op[find]} x 0))
+(define-fun done () Bool ({op[stop]} c 0))
+(define-fun at () Int (+ {'n' if base == 'p' else '0'} i))
+(define-fun prefix ((count Int)) Int (ite (and (<= n j) (< j (+ n count))) (src (- j n)) old))
+(define-fun after () Int (ite (= j at) {'c' if payload == '%c' else '0'} (prefix i)))
+(assert (or (distinct found (= p n))
+            (and (not found) (or (> (+ p {step}) n) (distinct (+ p {step}) (+ p 1))))
+            (and found (or (distinct {start} 0) (distinct (prefix {start}) old)))
+            (distinct at (+ n i))
+            (distinct done (= i m))
+            (and done (or (distinct {'0' if result == 'd' else 'n'} 0)
+                          (distinct after (prefix (+ m 1)))))
+            (and (not done) (or (not (<= 0 (+ i {stride}) m))
+                                (distinct (+ i {stride}) (+ i 1))
+                                (distinct after (prefix (+ i {stride})))))))
+(check-sat)
+(reset)
+"""
+
+
+append, = re.findall(r"^define ptr @strcat\(ptr %d, ptr %s\) \{\n(.*?)\n\}", ir, re.M | re.S)
+tests = [append_step(append)]
+for old, new in [
+    ("%empty = icmp eq", "%empty = icmp ne"), ("ptr %p, i64 1", "ptr %p, i64 2"),
+    ("[ 0, %find ]", "[ 1, %find ]"), ("ptr %p, i64 %i", "ptr %d, i64 %i"),
+    ("store i8 %c", "store i8 0"), ("%done = icmp eq", "%done = icmp ne"),
+    ("%j = add i64 %i, 1", "%j = add i64 %i, 2"), ("ret ptr %d", "ret ptr %p"),
+]:
+    tests.append(append_step(append.replace(old, new)))
+answers = subprocess.check_output([sys.argv[1], "-in"], input="".join(tests), text=True, timeout=90)
+if answers.split() != ["unsat"] + ["sat"] * 8:
+    raise ValueError(f"review strcat transitions: {answers}")
+print("strcat search, appended prefix through NUL and eight controls verified")
+
+
 def check_duplicate(body, expected):
     # One step under the live input bound. Model the malloc result as an
     # arbitrary word and compare requests, copy length and null handling.

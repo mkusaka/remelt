@@ -47,6 +47,7 @@ fn leaf_layout(module: &Module) -> Option<(usize, usize)> {
                     | Strtod(..)
                     | NumberLiteral(..)
                     | NumberIo(..)
+                    | FormatPath(..)
                     | CatchValue(..)
                     | ExceptionTag(..)
                     | Landing(..)
@@ -663,6 +664,7 @@ impl Default for Instance { fn default()->Self { Self::new() } }
                     Phi(..) => return Err("late phi".into()),
                     NumberLiteral(d,io,ref text) => writeln!(s,"r[{d}] = m.write_number({}, {text:?})?;",expr(io)),
                     NumberIo(d,fmt,io,arg) => writeln!(s,"r[{d}] = m.number_io({fmt:?}, {}, {})?;",expr(io),expr(arg)),
+                    FormatPath(d,fmt,io,x,y) => writeln!(s,"r[{d}] = m.format_path({fmt:?}, {}, {}, {})?;",expr(io),expr(x),expr(y)),
                     Strtod(d,src,end) => writeln!(s,"r[{d}] = m.strtod({}, {})?;",expr(src),expr(end)),
                     CatchValue(d,v) => writeln!(s,"r[{d}] = m.catch_value({})?;",expr(v)),
                     ExceptionTag(v,tag,n) => writeln!(s,"m.tag_exception({}, {tag}, {n})?;",expr(v)),

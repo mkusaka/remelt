@@ -32,6 +32,31 @@ entry:
   call void @llvm.memset.p0.i64(ptr %d, i8 %v, i64 %n, i1 false)
   ret ptr %d
 }
+define ptr @strcat(ptr %d, ptr %s) {
+entry:
+  br label %find
+find:
+  %p = phi ptr [ %d, %entry ], [ %next, %step ]
+  %x = load i8, ptr %p
+  %empty = icmp eq i8 %x, 0
+  br i1 %empty, label %copy, label %step
+step:
+  %next = getelementptr i8, ptr %p, i64 1
+  br label %find
+copy:
+  %i = phi i64 [ 0, %find ], [ %j, %advance ]
+  %src = getelementptr i8, ptr %s, i64 %i
+  %dst = getelementptr i8, ptr %p, i64 %i
+  %c = load i8, ptr %src
+  store i8 %c, ptr %dst
+  %done = icmp eq i8 %c, 0
+  br i1 %done, label %end, label %advance
+advance:
+  %j = add i64 %i, 1
+  br label %copy
+end:
+  ret ptr %d
+}
 define ptr @strcpy(ptr %d, ptr %s) {
 entry:
   br label %copy

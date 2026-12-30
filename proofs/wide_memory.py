@@ -94,9 +94,17 @@ def runtime(source):
     require(source, """let (index, range) = self.locate(ptr, width.div_ceil(8) as usize)?;
         let bytes = match &self.storage[index].bytes {
             Cells::Dense(b) => {
-                let n = range.len().min(8);
-                buf[..n].copy_from_slice(&b[range][..n]);
-                let word = u64::from_le_bytes(buf);
+                let word = match b[range] {
+                    [a] => u64::from(a),
+                    [a, b] => u64::from(u16::from_le_bytes([a, b])),
+                    [a, b, c, d] => u64::from(u32::from_le_bytes([a, b, c, d])),
+                    [a, b, c, d, e, f, g, h] => u64::from_le_bytes([a, b, c, d, e, f, g, h]),
+                    ref bytes => {
+                        let n = bytes.len().min(8);
+                        buf[..n].copy_from_slice(&bytes[..n]);
+                        u64::from_le_bytes(buf)
+                    }
+                };
                 return Ok(word & mask(width));
             }
             Cells::Tracked(b) => &b[range],
@@ -120,8 +128,17 @@ def runtime(source):
     require(source, """let (index, range) = self.locate(ptr, width.div_ceil(8) as usize)?;
         let bytes = match &mut self.storage[index].bytes {
             Cells::Dense(b) => {
-                let n = range.len().min(8);
-                b[range][..n].copy_from_slice(&(value & mask(width)).to_le_bytes()[..n]);
+                let bytes = &mut b[range];
+                match width {
+                    8 => bytes[0] = value as u8,
+                    16 => bytes.copy_from_slice(&(value as u16).to_le_bytes()),
+                    32 => bytes.copy_from_slice(&(value as u32).to_le_bytes()),
+                    64 => bytes.copy_from_slice(&value.to_le_bytes()),
+                    _ => {
+                        let n = bytes.len().min(8);
+                        bytes[..n].copy_from_slice(&(value & mask(width)).to_le_bytes()[..n]);
+                    }
+                }
                 return Ok(());
             }
             Cells::Tracked(b) => &mut b[range],

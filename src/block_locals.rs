@@ -127,7 +127,7 @@ fn operands(inst: &Inst, mut read: impl FnMut(Val)) -> Option<usize> {
             read(y);
             Some(d)
         }
-        Select(d, x, y, z) | Fma(d, _, x, y, z) => {
+        Select(d, x, y, z) | Fma(d, _, x, y, z) | FormatPath(d, _, x, y, z) => {
             read(x);
             read(y);
             read(z);
