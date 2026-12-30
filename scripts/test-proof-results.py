@@ -60,6 +60,10 @@ class ProofResults(unittest.TestCase):
             with self.subTest(log=log), self.assertRaisesRegex(ValueError, "Kani summaries"):
                 compare("kani", log, SUITES)
 
+    def test_kani_requires_distinct_invocations_for_repeated_properties(self):
+        with self.assertRaisesRegex(ValueError, "duplicate harness"):
+            compare("kani", PLAIN + ONE + REPEAT + REPEAT + TWO, SUITES)
+
     def test_kani_accepts_progress_between_checks(self):
         with redirect_stdout(StringIO()):
             compare("kani", REPEAT + ONE + "Running verifier\n" + PLAIN +

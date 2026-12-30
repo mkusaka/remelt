@@ -33,15 +33,19 @@ def compare(tool, log, suites):
             raise ValueError(f"Missing {expected - actual}, unexpected {actual - expected}")
         # Separate invocations append to the same log. Do not let a summary
         # cover harnesses belonging to a different invocation.
-        pending = 0
+        pending = set()
         for line in lines:
-            if harness.fullmatch(line):
-                pending += 1
+            if match := harness.fullmatch(line):
+                # Repeated properties are run on distinct generated programs.
+                if match[1] in pending:
+                    raise ValueError(f"Kani summaries include a duplicate harness: {match[1]}")
+                pending.add(match[1])
             elif "Complete - " in line:
                 result = summary.fullmatch(line)
-                if not result or not pending or result[1] != result[2] or int(result[1]) != pending:
+                if (not result or not pending or result[1] != result[2] or
+                        int(result[1]) != len(pending)):
                     raise ValueError("Kani summaries do not match the preceding harnesses")
-                pending = 0
+                pending.clear()
         if pending:
             raise ValueError("Kani summaries do not confirm every harness")
         print(f"Verified {len(expected)} harnesses across {sum(expected.values())} executions")

@@ -484,16 +484,22 @@ impl Decoder<'_, '_> {
         c.end()?;
         let mut lanes = Vec::with_capacity(shape.n);
         for ((cond, x), y) in conditions.into_iter().zip(yes).zip(no) {
+            let Some(cond) = cond else {
+                lanes.push(None);
+                continue;
+            };
             let r = self.temp_reg()?;
-            self.lowered_prefix
-                .push(Inst::Select(r, concrete(cond)?, concrete(x)?, concrete(y)?));
+            self.lowered_prefix.push(Inst::Select(
+                r,
+                cond,
+                x.unwrap_or(Val::Poison),
+                y.unwrap_or(Val::Poison),
+            ));
             lanes.push(Some(Val::Reg(r)));
         }
         let id = self.define(dst, Ty::Void)?;
         self.vectors.insert(id, Vector { shape, lanes });
-        self.lowered_prefix
-            .pop()
-            .ok_or_else(|| "empty vector".into())
+        Ok(self.lowered_prefix.pop().unwrap_or(Inst::Nop))
     }
 
     // Invalid floating conversions poison just their own lane. Keep the
@@ -855,10 +861,8 @@ impl Decoder<'_, '_> {
                     c.next()?;
                 }
                 for i in 0..n {
-                    // A missing sign or magnitude poisons only its own lane.
-                    if matches!(kind, "fabs" | "copysign")
-                        && inputs.iter().any(|arg| arg[i].is_none())
-                    {
+                    // Elementwise intrinsics only propagate poison within a lane.
+                    if inputs.iter().any(|arg| arg[i].is_none()) {
                         lanes.push(None);
                         continue;
                     }
@@ -878,9 +882,12 @@ impl Decoder<'_, '_> {
             }
             "fneg" if shape.float => {
                 for x in self.vector_operand(&mut c, shape)? {
+                    let Some(x) = x else {
+                        lanes.push(None);
+                        continue;
+                    };
                     let tmp = self.temp_reg()?;
-                    self.lowered_prefix
-                        .push(Inst::Unary(tmp, op.into(), w, concrete(x)?));
+                    self.lowered_prefix.push(Inst::Unary(tmp, op.into(), w, x));
                     lanes.push(Some(Val::Reg(tmp)));
                 }
             }
@@ -1010,6 +1017,10 @@ impl Decoder<'_, '_> {
                         }
                     }
                     for (i, (x, y)) in left.into_iter().zip(right).enumerate() {
+                        if shape.float && (x.is_none() || y.is_none()) {
+                            lanes.push(None);
+                            continue;
+                        }
                         let tmp = self.temp_reg()?;
                         let (x, y) = (concrete(x)?, concrete(y)?);
                         let inst = match &counts {

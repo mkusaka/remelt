@@ -466,3 +466,125 @@ join:
         }
     }
 }
+
+#[test]
+fn floating_intrinsics_propagate_poison_per_lane() {
+    for (kind, arity, expected) in [
+        ("sqrt", 1, 2.0f64),
+        ("floor", 1, 4.0),
+        ("ceil", 1, 4.0),
+        ("round", 1, 4.0),
+        ("roundeven", 1, 4.0),
+        ("trunc", 1, 4.0),
+        ("fma", 3, 20.0),
+        ("fmuladd", 3, 20.0),
+    ] {
+        for missing in 0..arity {
+            let mut args = vec!["<2 x double> <double 1.0, double 4.0>"; arity];
+            args[missing] = "<2 x double> <double poison, double 4.0>";
+            let ir = format!(
+                "define i64 @probe(i32 %i) {{
+  %v = call <2 x double> @llvm.{kind}.v2f64({})
+  %lane = extractelement <2 x double> %v, i32 %i
+  %bits = bitcast double %lane to i64
+  ret i64 %bits
+}}",
+                args.join(", ")
+            );
+            let mut m = parser::parse(&ir).unwrap();
+            for _ in 0..2 {
+                assert_eq!(
+                    interpreter::run(&m, "probe", &[1], 100),
+                    Ok(expected.to_bits())
+                );
+                assert!(interpreter::run(&m, "probe", &[0], 100).is_err());
+                codegen::generate(&m).unwrap();
+                opt::fold(&mut m);
+            }
+        }
+    }
+}
+
+#[test]
+fn vector_select_observes_only_the_chosen_arm_and_mask_lane() {
+    let ir = r#"
+define i8 @choose(i1 %c, i32 %i) {
+  %x = select i1 %c, <2 x i8> <i8 42, i8 poison>, <2 x i8> <i8 poison, i8 7>
+  %r = extractelement <2 x i8> %x, i32 %i
+  ret i8 %r
+}
+define i8 @masked(i32 %i) {
+  %x = select <3 x i1> <i1 true, i1 false, i1 poison>, <3 x i8> <i8 42, i8 poison, i8 9>, <3 x i8> <i8 poison, i8 7, i8 9>
+  %r = extractelement <3 x i8> %x, i32 %i
+  ret i8 %r
+}
+define i8 @unused() {
+  %x = select <2 x i1> poison, <2 x i8> zeroinitializer, <2 x i8> zeroinitializer
+  %y = insertelement <2 x i8> %x, i8 5, i32 0
+  %r = extractelement <2 x i8> %y, i32 0
+  ret i8 %r
+}"#;
+    let mut module = parser::parse(ir).unwrap();
+    for optimized in [false, true] {
+        if optimized {
+            opt::promote(&mut module);
+            opt::fold(&mut module);
+        }
+        let run = |f, args: &[u64]| interpreter::run(&module, f, args, 100);
+        let poison = Err("poison consumed".into());
+        assert_eq!(run("choose", &[1, 0]), Ok(42));
+        assert_eq!(run("choose", &[0, 1]), Ok(7));
+        assert_eq!(run("choose", &[0, 0]), poison);
+        assert_eq!(run("choose", &[1, 1]), poison);
+        assert_eq!(run("masked", &[0]), Ok(42));
+        assert_eq!(run("masked", &[1]), Ok(7));
+        assert_eq!(run("masked", &[2]), poison);
+        assert_eq!(run("unused", &[]), Ok(5));
+        codegen::generate(&module).unwrap();
+    }
+}
+
+#[test]
+fn floating_arithmetic_keeps_poison_local_to_either_operand() {
+    let partial = "<float 5.0, float poison>";
+    let full = "<float 2.0, float 1.0>";
+    for (op, left, right) in [
+        ("fneg", -5.0f32, 0.0),
+        ("fadd", 7.0, 7.0),
+        ("fsub", 3.0, -3.0),
+        ("fmul", 10.0, 10.0),
+        ("fdiv", 2.5, 0.4),
+        ("frem", 1.0, 2.0),
+    ] {
+        let cases = if op == "fneg" {
+            vec![(partial.to_owned(), left)]
+        } else {
+            vec![
+                (format!("{partial}, {full}"), left),
+                (format!("{full}, {partial}"), right),
+            ]
+        };
+        for (args, expected) in cases {
+            let ir = format!(
+                "define i32 @probe(i32 %i) {{
+  %v = {op} <2 x float> {args}
+  %lane = extractelement <2 x float> %v, i32 %i
+  %bits = bitcast float %lane to i32
+  ret i32 %bits
+}}"
+            );
+            assert!(parser::parse(&ir.replace("float poison", "i32 poison")).is_err());
+            assert!(parser::parse(&ir.replace("i32 %i\n", "i32 1\n")).is_err());
+            let mut m = parser::parse(&ir).unwrap();
+            for _ in 0..2 {
+                assert_eq!(
+                    interpreter::run(&m, "probe", &[0], 100),
+                    Ok(u64::from(expected.to_bits()))
+                );
+                assert!(interpreter::run(&m, "probe", &[1], 100).is_err());
+                codegen::generate(&m).unwrap();
+                opt::fold(&mut m);
+            }
+        }
+    }
+}
