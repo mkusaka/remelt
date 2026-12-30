@@ -296,3 +296,171 @@ pub(super) fn emit_window(out: &mut String, body: &[Inst]) -> usize {
     }
     end
 }
+
+// Skip groups of independent early-exit tests in a header/latch loop.
+// Always execute the final or first stopping iteration normally, so the
+// original PHIs, result registers and edge-specific charges stay visible.
+pub(super) fn emit_scan(out: &mut String, f: &Function, from: usize, b: usize) {
+    let [head @ .., Inst::Cond(test, yes, no)] = &f.blocks[b][..] else {
+        return;
+    };
+    // Emit once on the external edge, after its PHIs. The scalar tail
+    // must not probe the same stopping chunk on every backedge.
+    if head.len() > 64
+        || yes == no
+        || !matches!(head.first(), Some(Inst::Phi(_, edges)) if edges.len() == 2)
+        || !head.iter().any(|i| matches!(i, Inst::Load(..)))
+    {
+        return;
+    }
+    for (latch, go, stop) in [(*yes, "!=0", "==0"), (*no, "==0", "!=0")] {
+        if from == latch {
+            continue;
+        }
+        let tail = &f.blocks[latch];
+        let Some(scan) = scan_body(head, tail, b, latch, *test) else {
+            continue;
+        };
+        let cost = head.len() + 1 + tail.len();
+        let count = scan.count;
+        let mut bindings = String::new();
+        let mut slices = String::new();
+        let mut pattern = String::new();
+        let mut iter = String::new();
+        for (i, ptr) in scan.sources.iter().enumerate() {
+            write!(bindings, "Some(s{i}),").unwrap();
+            write!(slices, "view_stream::<16>(bytes,r[{ptr}],0,r[{count}]/16),").unwrap();
+            if i == 0 {
+                pattern.push_str("v0");
+                iter.push_str("s0.iter()");
+            } else {
+                pattern = format!("({pattern},v{i})");
+                write!(iter, ".zip(s{i})").unwrap();
+            }
+        }
+        // Keep short scans scalar. For larger spans the first chunk
+        // stops lane by lane, so early mismatches are evaluated once
+        // before the ordinary path executes the stopping iteration.
+        // Later chunks can advance only when all lanes continue.
+        writeln!(
+            out,
+            "if r[{count}]>=64 {{ if let ({bindings})=({slices}) {{"
+        )
+        .unwrap();
+        writeln!(out, "let mut skip=0u64;'chunks:for {pattern} in {iter} {{").unwrap();
+        writeln!(
+            out,
+            "if skip+16>=r[{count}] || (skip+16)*{cost}>*fuel {{break;}}"
+        )
+        .unwrap();
+        out.push_str("if skip==0 {for j in 0..16 {\n");
+        out.push_str(&scan.head);
+        writeln!(
+            out,
+            "if {}{stop} {{break 'chunks;}} skip+=1;}} continue;}}",
+            expr(*test)
+        )
+        .unwrap();
+        out.push_str("let mut all=true;for j in 0..16 {\n");
+        out.push_str(&scan.head);
+        writeln!(
+            out,
+            "all &= {}{go};}} if !all {{break;}} skip+=16;}}",
+            expr(*test)
+        )
+        .unwrap();
+        writeln!(out, "*fuel-=skip*{cost};r[{count}]-=skip;").unwrap();
+        for p in scan.sources {
+            writeln!(out, "r[{p}]+=skip;").unwrap();
+        }
+        out.push_str("}}\n");
+        break;
+    }
+}
+
+#[derive(Default)]
+struct Scan {
+    sources: Vec<usize>,
+    count: usize,
+    head: String,
+}
+
+fn scan_body(head: &[Inst], tail: &[Inst], b: usize, latch: usize, condition: Val) -> Option<Scan> {
+    use Inst::*;
+    use Val::{Imm, Reg};
+    let [
+        ops @ ..,
+        Cmp(c, pred, 64, Reg(next), Imm(0)),
+        Cond(Reg(test), yes, no),
+    ] = tail
+    else {
+        return None;
+    };
+    if b == latch
+        || c != test
+        || yes == no
+        || tail.len() > 64
+        || !((pred == "eq" && *no == b) || (pred == "ne" && *yes == b))
+    {
+        return None;
+    }
+    let mut scan = Scan::default();
+    let mut counter = None;
+    let mut available = Vec::new();
+    let mut phis = Vec::new();
+    for op in head {
+        // A speculative lane may read only constants and values computed
+        // from that lane. No loop-carried scalar can enter the predicate.
+        let local = |v: &Val| matches!(v, Imm(_)) || available.contains(v);
+        let dst = match op {
+            Phi(d, edges) => {
+                let from = edges.iter().find(|(k, _)| *k == latch)?.1;
+                phis.push((*d, from));
+                continue;
+            }
+            Load(d, 8, Reg(p)) if scan.sources.len() < 4 && !scan.sources.contains(p) => {
+                writeln!(scan.head, "r[{d}]=u64::from(v{}[j]);", scan.sources.len()).unwrap();
+                scan.sources.push(*p);
+                available.push(Reg(*d));
+                continue;
+            }
+            Bin(d, _, _, x, y) | Cmp(d, _, _, x, y) if local(x) && local(y) => d,
+            Cast(d, _, _, x, _) if local(x) => d,
+            Select(d, c, x, y) if local(c) && local(x) && local(y) => d,
+            Nop => continue,
+            _ => return None,
+        };
+        if !invariant(op, Imm(0), false) {
+            return None;
+        }
+        scalar(&mut scan.head, op).unwrap();
+        available.push(Reg(*dst));
+    }
+    if !available.contains(&condition) {
+        return None;
+    }
+    let mut advanced = Vec::new();
+    for op in ops {
+        match op {
+            Bin(d, name, 64, Reg(p), Imm(k))
+                if d == next
+                    && phis.contains(&(*p, Reg(*d)))
+                    && ((name == "add" && *k == u64::MAX) || (name == "sub" && *k == 1)) =>
+            {
+                counter = Some(*p)
+            }
+            Gep(d, Reg(p), 1, 64, Imm(1))
+                if scan.sources.contains(p) && phis.contains(&(*p, Reg(*d))) =>
+            {
+                advanced.push(*p)
+            }
+            Nop => (),
+            _ => return None,
+        }
+    }
+    scan.count = counter?;
+    if phis.len() != scan.sources.len() + 1 || !scan.sources.iter().all(|p| advanced.contains(p)) {
+        return None;
+    }
+    Some(scan)
+}

@@ -111,7 +111,7 @@ fn global_record_rejects_layout_and_initializer_mismatches() {
         ("[4 x i8]", "{ i32 1 }"),
         ("%Outer", "{ i32 1 }"),
         ("ptr", "{ i64 1 }"),
-        ("i32", "zeroinitializer"),
+        ("i32", "zeroinitializer extra"),
         ("i32", "{ i32 undef }"),
         ("i32", "{ i32 1 } extra"),
     ] {
@@ -167,5 +167,16 @@ define i16 @array(i64 %i, i32 %j) {
         let ir =
             format!("%A = type {{ i32 }}\n%B = type {{ {ty} }}\ndefine void @f() {{\nret void\n}}");
         assert!(parser::parse(&ir).is_err(), "{ty}");
+    }
+}
+
+#[test]
+fn record_zero_initializer_includes_internal_and_tail_padding() {
+    for (fields, size) in [("i32", 4), ("i8, i32, i16", 12), ("ptr, i32", 16)] {
+        let text = format!(
+            "%Word = type {{ {fields} }}\n@g = internal constant %Word zeroinitializer\ndefine void @f() {{\nret void\n}}"
+        );
+        let module = parser::parse(&text).unwrap();
+        assert_eq!(module.globals[0], vec![0; size]);
     }
 }

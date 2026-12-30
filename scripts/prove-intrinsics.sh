@@ -9,4 +9,4 @@ rustc --edition=2024 -Dwarnings -C link-arg=-fuse-ld=mold proofs/intrinsics.rs \
 "$work/lower" > "$work/cases.smt2"
 "${Z3:-z3}" "-T:${REMELT_INTRINSIC_TIMEOUT:-240}" "$work/cases.smt2" > "$work/answers"
 diff -u <(printf 'unsat\n%.0s' {1..128}) "$work/answers"
-echo "16128 comparisons, 12064 integer intrinsic lowerings and 7616 unary routes verified"
+echo "10880 vector comparison routes, 16128 comparisons, 12064 integer intrinsic lowerings and 7616 unary routes verified"

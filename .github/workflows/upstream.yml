@@ -47,6 +47,7 @@ jobs:
           for mode in --interpret --whole --opt; do
             bash scripts/compat-zlib-inflate.sh "$mode"
             bash scripts/compat-zlib-roundtrip.sh "$mode"
+            bash scripts/compat-zlib-checksums.sh "$mode"
           done
       - name: Exercise the zlib C archive through checked handles and direct calls
         run: bash scripts/compat-abi.sh

@@ -103,6 +103,25 @@ fn global_record(
             data.extend(global_record(c, nested, record.size - *offset, env)?);
             continue;
         }
+        if let Member::Fixed(bytes, count, ty) = field {
+            let mut header = *c;
+            header.expect("[")?;
+            if header.next()?.parse::<usize>() != Ok(*count) {
+                return Err("global array field length mismatch".into());
+            }
+            header.expect("x")?;
+            if header.ty()? != *ty {
+                return Err("global array field type mismatch".into());
+            }
+            header.expect("]")?;
+            let size = gep_array_span(*count, *bytes)?;
+            let field_data = constant_array(c, size, env)?;
+            if field_data.len() != size {
+                return Err("global array field size mismatch".into());
+            }
+            data.extend(field_data);
+            continue;
+        }
         let Member::Scalar(ty) = field else {
             return Err("expected scalar global record field".into());
         };

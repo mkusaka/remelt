@@ -201,6 +201,7 @@ enum Member {
     Scalar(Ty),
     PackedMask,
     Array(usize),
+    Fixed(usize, usize, Ty),
     RecordArray(String),
     Named(String),
 }
@@ -304,8 +305,8 @@ impl<'a> Records<'a> {
                     }
                     (nested.size, nested.align, Member::RecordArray(name.into()))
                 } else {
-                    let (_, elem) = c.scalar_field(self.layout)?;
-                    (elem, elem, Member::Array(elem))
+                    let (ty, elem) = c.scalar_field(self.layout)?;
+                    (elem, elem, Member::Fixed(elem, count, ty))
                 };
                 c.expect("]")?;
                 let size = count
@@ -472,8 +473,23 @@ impl Cursor<'_> {
             }
             let mut record = Storage::empty_record();
             loop {
-                let (ty, bytes) = self.scalar_field(layout)?;
-                record.push_field(bytes, bytes, Member::Scalar(ty))?;
+                if self.take("[") {
+                    let count = self
+                        .next()?
+                        .parse::<usize>()
+                        .map_err(|_| "invalid array field length")?;
+                    self.expect("x")?;
+                    let (ty, bytes) = self.scalar_field(layout)?;
+                    self.expect("]")?;
+                    let size = gep_array_span(count, bytes)?;
+                    if size == 0 {
+                        return Err("empty array field".into());
+                    }
+                    record.push_field(size, bytes, Member::Fixed(bytes, count, ty))?;
+                } else {
+                    let (ty, bytes) = self.scalar_field(layout)?;
+                    record.push_field(bytes, bytes, Member::Scalar(ty))?;
+                }
                 if self.take("}") {
                     break;
                 }
@@ -811,6 +827,7 @@ fn block_address(c: &mut Cursor<'_>, code: &CodeIndex<'_, '_>) -> Parsed<u64> {
 }
 
 struct GlobalInit<'a, 'b> {
+    layout: StructLayout,
     types: &'b BTreeMap<&'a str, Storage>,
     code: &'b CodeIndex<'a, 'b>,
     symbols: &'b BTreeMap<&'a str, usize>,
@@ -956,7 +973,10 @@ fn global_header<'a>(
 
 fn constant_global(mut c: Cursor<'_>, budget: usize, env: &GlobalInit<'_, '_>) -> Parsed<Vec<u8>> {
     let types = env.types;
-    let data = if c.0.trim_start().starts_with('%') {
+    let data = if c.peek() == Some("{") {
+        let record = c.storage(env.layout, types)?;
+        global_record(&mut c, &record, budget, env)?
+    } else if c.0.trim_start().starts_with('%') {
         let record = types
             .get(c.name('%')?)
             .ok_or("unknown global record type")?;
@@ -1081,7 +1101,10 @@ impl Decoder<'_, '_> {
             if path.len() == 16 {
                 return Err("constant GEP nesting limit".into());
             }
-            c.take("inbounds");
+            if !c.take("inbounds") {
+                c.take("nusw");
+            }
+            c.take("nuw");
             c.expect("(")?;
             path.push(c.resolve_storage(self.layout, self.types)?);
             c.expect(",")?;
@@ -1336,7 +1359,7 @@ impl Decoder<'_, '_> {
                         .push(Inst::Gep(tmp, *base, record.size, width, index));
                     *base = Val::Reg(tmp);
                 }
-                Member::Array(bytes) => {
+                Member::Array(bytes) | Member::Fixed(bytes, _, _) => {
                     let (ty, index) = self.typed(c)?;
                     let width = ty.integer()?;
                     if offset == 0 {
@@ -2725,6 +2748,7 @@ pub fn parse_with_guest_globals(input: &str, symbols: &[&str]) -> Parsed<Module>
         return Err(format!("missing guest global definition: {name}"));
     }
     let env = GlobalInit {
+        layout,
         types: &types,
         code: &code,
         symbols: &global_ids,

@@ -1246,6 +1246,133 @@ fn main() {
 }
 
 #[test]
+fn borrowed_early_exits_charge_only_executed_blocks() {
+    let ir = r#"
+define i64 @scan(ptr %a, ptr %b, i64 %len) {
+entry:
+ br label %read
+read:
+ %p = phi ptr [ %a, %entry ], [ %pp, %advance ]
+ %q = phi ptr [ %b, %entry ], [ %qq, %advance ]
+ %left = phi i64 [ %len, %entry ], [ %next, %advance ]
+ %x = load i8, ptr %p
+ %y = load i8, ptr %q
+ %stop = icmp ugt i8 %x, %y
+ br i1 %stop, label %exit, label %advance
+advance:
+ %pp = getelementptr i8, ptr %p, i64 1
+ %qq = getelementptr i8, ptr %q, i64 1
+ %next = sub i64 %left, 1
+ %more = icmp ne i64 %next, 0
+ br i1 %more, label %read, label %exit
+exit:
+ %r = phi i64 [ %left, %read ], [ %next, %advance ]
+ ret i64 %r
+}
+
+define i64 @flag(ptr %a, i64 %len) {
+entry:
+ br label %read
+read:
+ %p = phi ptr [ %a, %entry ], [ %pp, %advance ]
+ %left = phi i64 [ %len, %entry ], [ %next, %advance ]
+ %x = load i8, ptr %p
+ %bits = and i8 %x, 8
+ %go = icmp eq i8 %bits, 0
+ br i1 %go, label %advance, label %exit
+advance:
+ %pp = getelementptr i8, ptr %p, i64 1
+ %next = add i64 %left, -1
+ %done = icmp eq i64 %next, 0
+ br i1 %done, label %exit, label %read
+exit:
+ %r = phi i64 [ %left, %read ], [ %next, %advance ]
+ ret i64 %r
+}
+"#;
+    let mut code = generate(&remelt::parser::parse(ir).unwrap()).unwrap();
+    assert!(code.contains(".zip(s1)"));
+    assert_eq!(code.matches("let mut skip=0u64;").count(), 2);
+    for view in code
+        .split("fn view")
+        .filter(|s| s.contains("let mut skip=0u64;"))
+    {
+        assert!(view.find("let mut skip=0u64;").unwrap() < view.find("if pc==1{").unwrap());
+    }
+    for other in [
+        ir.replace("sub i64 %left, 1", "sub i64 %left, 2"),
+        ir.replace("ptr %q, i64 1", "ptr %q, i64 2"),
+        ir.replace("[ %qq, %advance ]", "[ %pp, %advance ]"),
+        ir.replace(
+            "icmp ugt i8 %x, %y",
+            "icmp ugt i8 %x, %y\n %t = udiv i8 %x, %y",
+        ),
+    ] {
+        let module = remelt::parser::parse(&other).unwrap();
+        assert!(!generate(&module).unwrap().contains(".zip(s1)"));
+    }
+    code.push_str(
+        r#"
+fn main(){
+    for stop in 0..=4 {
+        let mut bytes=[7u8;8];
+        if stop<4 {bytes[stop]=9;}
+        for p in [1<<32,(1<<32)+1,(1<<32)+4,(1<<32)+6,2<<32,0] {
+            for n in [0,1,3,4,5,u64::MAX] {
+                for fuel in 0..=92 {
+                    let args=[p,n];
+                    let direct=direct_buffer("scan",&bytes,&args,fuel).unwrap();
+                    let general=with_buffer(&mut bytes,&args,fuel,|m,all|execute("scan",all,m));
+                    assert_eq!(direct,general,"{stop} {p} {n} {fuel}");
+                }
+            }
+        }
+    }
+    // Nonzero offsets, equal pointers, partially overlapping spans,
+    // and invalid suffixes that must remain unobserved on early exit.
+    for (a,b) in [(1,1),(1,2),(2,1),(5,117),(117,5)] {
+        for n in [0,1,16,17,63,64,65,80,97,112] {
+            for flip in [0,1,15,16,17,31,32,33,47,63,96] {
+                let mut data=[7u8;214];
+                data[flip]=9;
+                let args=[RegionArg::Offset(a),RegionArg::Offset(b),RegionArg::Scalar(n)];
+                for fuel in [213,214,215,406,407,598,599,2000] {
+                    let direct=run_with_region("scan",&mut data,&args,fuel);
+                    let general=with_buffer(&mut data,&[],fuel,|m,all| {
+                        region_words(&args,all[0],214,|words|execute("scan",words,m))
+                    });
+                    assert_eq!(direct,general.map_err(String::from),"{a} {b} {n} {flip} {fuel}");
+                }
+            }
+        }
+    }
+    for stop in [0,1,15,16,17,31,32,33,47,48,49,64,65,80] {
+        let mut bytes=[7u8;160];
+        if stop<80 {bytes[stop]=9;}
+        for n in [16u64,17,32,63,64,65,79,80,81] {
+            for fuel in [320,321,480,481,640,641,2000] {
+                let direct=direct_buffer("flag",&bytes,&[n],fuel).unwrap();
+                let general=with_buffer(&mut bytes,&[n],fuel,|m,all|execute("flag",all,m));
+                assert_eq!(direct,general,"flag {stop} {n} {fuel}");
+            }
+            for base in [(1<<32)+80,(1<<32)+82] {
+                let exact=320+1+12*n+2;
+                for fuel in [160,161,352,353,544,545,736,737,exact-1,exact,2000] {
+                    let args=[base,n];
+                    let direct=direct_buffer("scan",&bytes,&args,fuel).unwrap();
+                    let general=with_buffer(&mut bytes,&args,fuel,|m,all|execute("scan",all,m));
+                    assert_eq!(direct,general,"{stop} {base} {n} {fuel}");
+                }
+            }
+        }
+    }
+}
+"#,
+    );
+    build_and_run(&code, "early-exit");
+}
+
+#[test]
 fn borrowed_byte_windows_check_the_highest_access_and_keep_trap_order() {
     let ir = r#"
 define i8 @sparse(ptr %unused, ptr %p) {

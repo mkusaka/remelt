@@ -192,7 +192,9 @@ are resolved by assigning IDs before decoding any initializer. Constant
 GEPs on a global operand use the same signed offset checks as runtime
 GEPs. At most 16 nested expressions are accepted. Each expression
 can step by the padded size of its source type and optionally select
-one array element or a constant i32 record field. Two-dimensional integer tables accept complete typed
+one array element or a constant i32 record field. The optional inbounds,
+nusw and nuw flags are accepted on the defined-input domain and do
+not remove any guest range checks. Two-dimensional integer tables accept complete typed
 rows or zero initialization. Other
 relocations and nested pointer arrays are outside this contract.
 Each initializer must match the declared length and element type exactly.
@@ -209,7 +211,11 @@ attachments are parsed separately. Address operands such as `ptr @weights`
 refer to guest storage by declaration order.
 
 Named records can contain i8, i16, i32, i64, float, double, pointers and
-nested named records. Arrays of records use the padded storage size as
+nested named records. Named and literal records support fixed arrays
+of i8, i16, i32, i64 or pointers. Explicit initializers must match the
+element type and count, even for an all-zero field. Clang 20 uses a
+trailing byte array for explicit padding in some constant descriptors.
+Arrays of records use the padded storage size as
 their stride. Every explicit field must match its declared type.
 Padding bytes are set to zero. The record shares the same
 decoded size budget as arrays. For example, `%Word = type { i32 }` permits
@@ -491,8 +497,37 @@ of fuel together. [The native test](../tests/clang.rs) includes empty,
 taken and conditional cases at six optimization levels, along with
 rejections for changed operands, clobbers, instructions and targets.
 
-[Global index model](../proofs/global_index.rs) checks that filtering by
+## Global indexing and explicit guest ownership
+
+The [global index model](../proofs/global_index.rs) checks that filtering by
 mutability preserves declaration order and that a forward lookup resolves
 to the same slot as initialization. The partition lemmas assume unique
 names and bounded counts and offsets. Token parsing, name interning and
 the Rust map implementation remain outside the model.
+
+The model includes a guest ownership manifest with name equality as
+its only string operation. Key zero represents the empty name. Verus
+verified 15 obligations in the combined unit with zero errors.
+
+- `insert_once` admits a further name exactly when it is nonempty,
+  absent and within the 1,024-entry limit. `consume` relates removing a
+  name from the pending set to inserting its definition into the index.
+- `missing_prefix` and `selection` use declaration uniqueness to show
+  that a name is requested exactly when its definition is writable and
+  externally visible. Neither private nor internal symbols can be selected.
+- `find_declaration` and `guest_lookup` show that exhausting the pending
+  set gives every selected name a declaration and a specific writable
+  slot. Its index follows declaration order even if the manifest is reversed.
+- `isolated_write` updates that slot in one abstract instance. It preserves
+  all other slots there and all bytes in a distinct instance. The model
+  treats a successful write as a replacement byte sequence and assumes
+  separate instance storage. It does not model concurrent host execution.
+
+[Source checks](../proofs/global.py) guard the manifest checks, header
+selection, two indexing counters, residual-name rejection and installation
+of fresh bytes. They compare code fragments with the model's expected
+operations. [Ownership tests](../tests/ownership.rs) exercise actual parsing,
+forward references, exact pointer tokens, the 1,024-name boundary and
+independent interpreter sessions, including a trap followed by a second
+call in a different session. The caller must establish that native code
+does not access these objects outside the [guest instance](instances.md).

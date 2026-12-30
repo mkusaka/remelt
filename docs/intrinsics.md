@@ -106,4 +106,15 @@ register dependencies and widths before and after optimization.
 For every width pair and both orderings, Z3 compares the selected
 value to subtraction of the two opposite greater-than bits for all
 operand pairs. These checks run independently of the funnel shift
-assumptions. They do not establish vector comparison support.
+assumptions. They establish only the scalar arithmetic.
+
+For fixed vectors the result and both inputs must have the same number
+of lanes (1 through 16). Input elements are i1, i8, i16, i32 or i64 and
+results are i8, i16, i32 or i64. Both vector suffixes must match their
+respective types. The same scalar lowering handles each concrete pair.
+The route checks inspect the comparison operands, predicate, sign mask
+and returned lane for all 10,880 combinations of widths, lane count,
+lane index, ordering and optimization mode. These structural checks
+complement the scalar solver checks. A separate Clang -O3 test compares
+256 signed and unsigned records, including equal operands and signed
+extremes, against native C and checks the entire buffer in both engines.

@@ -182,3 +182,21 @@ join:
         assert!(parser::parse(&bad).is_err());
     }
 }
+
+#[test]
+fn aggregate_literals_observe_only_the_chosen_field() {
+    let ir = "define i32 @pick(i32 %n) {\n %r = extractvalue {i8,i32} {i8 poison,i32 42}, 1\n ret i32 %r\n}";
+    let m = remelt::parser::parse(ir).unwrap();
+    assert_eq!(remelt::interpreter::run(&m, "pick", &[7], 64), Ok(42));
+    for bad in ["i32 %n", "i32 poison", "i64 42"] {
+        assert!(
+            remelt::parser::parse(&ir.replace("i32 42", bad)).is_err(),
+            "{bad}"
+        );
+    }
+    let fields = vec!["i32"; 17].join(",");
+    let too_many = format!(
+        "define i32 @pick() {{\n %r = extractvalue {{{fields}}} zeroinitializer, 0\n ret i32 %r\n}}"
+    );
+    assert!(remelt::parser::parse(&too_many).is_err());
+}

@@ -87,6 +87,10 @@ fn constant_projections_follow_record_padding_and_pointer_stride() {
         "load ptr, ptr getelementptr inbounds (%Node, ptr getelementptr inbounds ([2 x %Node], ptr @nodes, i64 0, i64 1), i32 0, i32 1)\n  %last",
     );
     assert!(ir.contains("getelementptr inbounds (%Node"));
+    for flags in ["nuw", "inbounds nuw", "nusw", "nusw nuw"] {
+        let flagged = parser::parse(&ir.replace("inbounds (", &format!("{flags} ("))).unwrap();
+        assert_eq!(interpreter::run(&flagged, "read", &[], 128), Ok(42));
+    }
     let module = parser::parse(&ir).unwrap();
     assert_eq!(interpreter::run(&module, "read", &[], 128), Ok(42));
     for invalid in ["i32 2)", "i64 1)", "i32 -1)"] {

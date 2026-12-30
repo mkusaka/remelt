@@ -109,6 +109,9 @@ fn edge(out: &mut String, f: &Function, b: usize, t: usize, plan: &Plan) -> Resu
         writeln!(out, "break 'b{t};").unwrap();
         return Ok(());
     }
+    if plan.borrowed {
+        counted::emit_scan(out, f, b, t);
+    }
     writeln!(out, "pc={t};").unwrap();
     if plan.rank[t] <= plan.rank[b] {
         out.push_str("continue;\n");

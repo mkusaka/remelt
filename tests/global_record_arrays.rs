@@ -78,3 +78,33 @@ fn record_arrays_reject_bad_elements_and_sizes() {
         );
     }
 }
+
+#[test]
+fn literal_and_named_constant_fields_keep_declared_extents() {
+    let text = r#"
+%Named = type { i8, [2 x i16], i32 }
+@first = internal constant { ptr, i32, [4 x i8] } { ptr @values, i32 7, [4 x i8] zeroinitializer }
+@values = internal constant %Named { i8 1, [2 x i16] [i16 9, i16 42], i32 123 }
+define i16 @read() {
+  %base = load ptr, ptr @first
+  %item = getelementptr %Named, ptr %base, i32 0, i32 1, i64 1
+  %value = load i16, ptr %item
+  ret i16 %value
+}
+"#;
+    let module = parser::parse(text).unwrap();
+    assert_eq!(module.globals[0].len(), 16);
+    assert_eq!(&module.globals[0][8..], &[7, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(module.globals[1], [1, 0, 9, 0, 42, 0, 0, 0, 123, 0, 0, 0]);
+    assert_eq!(remelt::interpreter::run(&module, "read", &[], 100), Ok(42));
+    for replacement in [
+        "[2 x i16] zeroinitializer",
+        "[5 x i8] zeroinitializer",
+        "[4 x i8] [i8 1]",
+    ] {
+        assert!(parser::parse(&text.replace("[4 x i8] zeroinitializer", replacement)).is_err());
+    }
+    for bad in ["[0 x i8]", "[18446744073709551615 x i64]"] {
+        assert!(parser::parse(&text.replace("[4 x i8]", bad)).is_err());
+    }
+}

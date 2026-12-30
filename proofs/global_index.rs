@@ -8,6 +8,7 @@ verus! {
 struct Decl {
     name: int,
     writable: bool,
+    local: bool,
 }
 
 spec fn unique(d: Seq<Decl>) -> bool {
@@ -126,6 +127,137 @@ proof fn partitions(d: Seq<Decl>, i: int, offset: int)
     }),
 {
     resolve_symbol(d,i);
+}
+
+// Key zero denotes the empty name. The manifest is collected before any
+// declaration is indexed. A repeated key fails at its second insertion.
+spec fn manifest(keys: Seq<int>) -> bool {
+    keys.len() <= 1024
+    && (forall|i:int| 0 <= i < keys.len() ==> #[trigger] keys[i] != 0)
+    && (forall|i:int,j:int| 0 <= i < j < keys.len() ==> keys[i] != keys[j])
+}
+
+// Given a unique declaration prefix, a requested name remains pending
+// exactly until its first insertion into the global index.
+spec fn pending(d: Seq<Decl>, keys: Seq<int>, n: nat, key: int) -> bool {
+    keys.contains(key) && lookup(d,n,key) is None
+}
+
+spec fn accepted(d: Seq<Decl>, keys: Seq<int>) -> bool {
+    manifest(keys) && unique(d) && d.len() <= 1024
+    && (forall|i:int| 0 <= i < d.len() ==>
+        (pending(d,keys,i as nat,d[i].name) == (d[i].writable && !d[i].local)))
+    && (forall|key:int| !pending(d,keys,d.len(),key))
+}
+
+proof fn insert_once(keys: Seq<int>, key: int)
+    requires manifest(keys),
+    ensures manifest(keys.push(key)) <==>
+        keys.len() < 1024 && key != 0 && !keys.contains(key),
+{
+    let next = keys.push(key);
+    let n = keys.len() as int;
+    assert(next[n] == key);
+    if manifest(next) {
+        if keys.contains(key) {
+            let i = choose|i:int| 0 <= i < n && keys[i] == key;
+            assert(next[i] != next[n]);
+        }
+    } else if keys.len() < 1024 && key != 0 && !keys.contains(key) {
+        assert forall|i:int| 0 <= i < next.len() implies #[trigger] next[i] != 0 by {
+            if i < n { assert(keys[i] != 0); }
+        }
+        assert forall|i:int, j:int| 0 <= i < j < next.len() implies
+            next[i] != next[j] by {
+            if j < n {
+                assert(keys[i] != keys[j]);
+            } else {
+                assert(keys[i] != key);
+            }
+        }
+    }
+}
+
+proof fn consume(d: Seq<Decl>, keys: Seq<int>, n: nat, key: int)
+    requires n < d.len(),
+    ensures pending(d,keys,n+1,key) <==>
+        pending(d,keys,n,key) && d[n as int].name != key,
+{}
+
+proof fn missing_prefix(d: Seq<Decl>, i: int, n: nat)
+    requires unique(d), 0 <= n <= i < d.len(),
+    ensures lookup(d,n,d[i].name) is None,
+    decreases n
+{
+    if n > 0 {
+        assert(d[n-1].name != d[i].name);
+        missing_prefix(d,i,(n-1) as nat);
+    }
+}
+
+proof fn selection(d: Seq<Decl>, keys: Seq<int>, i: int)
+    requires accepted(d,keys), 0 <= i < d.len(),
+    ensures
+        keys.contains(d[i].name) <==> d[i].writable && !d[i].local,
+        !pending(d,keys,(i+1) as nat,d[i].name),
+        lookup(d,d.len(),d[i].name) == Some(index(d,i)),
+{
+    missing_prefix(d,i,i as nat);
+    assert(pending(d,keys,i as nat,d[i].name) == (d[i].writable && !d[i].local));
+    consume(d,keys,i as nat,d[i].name);
+    resolve_symbol(d,i);
+}
+
+proof fn find_declaration(d: Seq<Decl>, key: int, n: nat)
+    requires n <= d.len(), lookup(d,n,key) is Some,
+    ensures exists|i:int| 0 <= i < n && d[i].name == key,
+    decreases n
+{
+    if n > 0 {
+        if d[n-1].name == key {
+            assert(exists|i:int| 0 <= i < n && d[i].name == key);
+        } else {
+            find_declaration(d,key,(n-1) as nat);
+        }
+    }
+}
+
+// A selected name must resolve to the exact writable materialization
+// slot, regardless of the order in which the user listed the names.
+proof fn guest_lookup(d: Seq<Decl>, keys: Seq<int>, key: int) -> (slot: int)
+    requires accepted(d,keys), keys.contains(key),
+    ensures
+        0 <= slot < buffer(d,d.len(),true).len(),
+        buffer(d,d.len(),true)[slot] == key,
+        lookup(d,d.len(),key) == Some(0x4000_0000int + slot),
+{
+    assert(!pending(d,keys,d.len(),key));
+    find_declaration(d,key,d.len());
+    let i = choose|i:int| 0 <= i < d.len() && d[i].name == key;
+    selection(d,keys,i);
+    resolve_symbol(d,i);
+    count(d,i as nat,true) as int
+}
+
+type Instance = Seq<Seq<u8>>;
+
+proof fn isolated_write(d: Seq<Decl>, keys: Seq<int>, key: int,
+                        machines: Seq<Instance>, owner: int, other: int, data: Seq<u8>)
+    requires
+        accepted(d,keys), keys.contains(key),
+        0 <= owner < machines.len(), 0 <= other < machines.len(), owner != other,
+        machines[owner].len() == buffer(d,d.len(),true).len(),
+    ensures ({
+        let slot = lookup(d,d.len(),key)->Some_0 - 0x4000_0000int;
+        let updated = machines.update(owner,machines[owner].update(slot,data));
+        &&& updated[other] == machines[other]
+        &&& updated[owner][slot] == data
+        &&& forall|i:int| 0 <= i < machines[owner].len() && i != slot ==>
+            updated[owner][i] == machines[owner][i]
+    }),
+{
+    let s = guest_lookup(d,keys,key);
+    assert(lookup(d,d.len(),key)->Some_0 - 0x4000_0000int == s);
 }
 }
 fn main() {}

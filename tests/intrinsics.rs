@@ -126,3 +126,30 @@ fn three_way_comparison_respects_both_widths() {
         }
     }
 }
+
+#[test]
+fn vector_comparison_keeps_input_and_result_shapes_distinct() {
+    let ir = r#"
+define i16 @cmp(i8 %x, i8 %y) {
+  %a = insertelement <2 x i8> zeroinitializer, i8 %x, i32 1
+  %b = insertelement <2 x i8> zeroinitializer, i8 %y, i32 1
+  %v = call <2 x i16> @llvm.scmp.v2i16.v2i8(<2 x i8> %a, <2 x i8> %b)
+  %r = extractelement <2 x i16> %v, i32 1
+  ret i16 %r
+}
+"#;
+    let m = parser::parse(ir).unwrap();
+    for (x, y, v) in [(0, 0, 0), (255, 0, 65535), (127, 128, 1)] {
+        assert_eq!(interpreter::run(&m, "cmp", &[x, y], 64), Ok(v));
+    }
+    for (from, to) in [
+        ("v2i16.v2i8", "v2i8.v2i16"),
+        ("v2i16.v2i8", "v2i16"),
+        ("<2 x i8> %b", "<2 x i16> %b"),
+        ("v2i16.v2i8", "v3i16.v2i8"),
+        ("v2i16.v2i8", "v2i16.v3i8"),
+        ("scmp", "other"),
+    ] {
+        assert!(parser::parse(&ir.replace(from, to)).is_err());
+    }
+}

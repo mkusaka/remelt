@@ -271,3 +271,109 @@ int main(void) {
         scratch.run(&mut Command::new(generated));
     }
 }
+
+#[test]
+fn clang_three_way_comparisons_match_both_orders() {
+    use interpreter::RegionArg::Offset;
+    let scratch = Scratch(env::temp_dir().join(format!("remelt-compare-{}", std::process::id())));
+    fs::create_dir(&scratch.0).unwrap();
+    let clang = env::var_os("CLANG").unwrap_or_else(|| "clang".into());
+    fs::write(
+        scratch.0.join("cmp.c"),
+        r#"
+void signed_cmp(int *restrict out, const int *x,const int *y) {
+    for(int i=0;i<16;++i) out[i]=(x[i]>y[i])-(x[i]<y[i]);
+}
+void unsigned_cmp(int *restrict out, const unsigned *x,const unsigned *y) {
+    for(int i=0;i<16;++i) out[i]=(x[i]>y[i])-(x[i]<y[i]);
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        scratch.0.join("native.c"),
+        r#"
+#include <stdio.h>
+void signed_cmp(int*, const int*, const int*);
+void unsigned_cmp(int*, const unsigned*, const unsigned*);
+int main(void) {
+    unsigned buf[48];
+    FILE *in=fopen("input","rb"),*out=fopen("expected","wb");
+    if(!in || !out) return 1;
+    for(int i=0;i<256;++i) {
+        if(fread(buf,sizeof(buf),1,in)!=1) return 2;
+        if(i%2) unsigned_cmp((int*)buf,buf+16,buf+32);
+        else signed_cmp((int*)buf,(int*)buf+16,(int*)buf+32);
+        if(fwrite(buf,sizeof(buf),1,out)!=1) return 3;
+    }
+    return fclose(out)!=0;
+}
+"#,
+    )
+    .unwrap();
+    let mut input = Vec::new();
+    let mut x = 19u32;
+    for _ in 0..128 {
+        let mut row = [0xa5u8; 192];
+        for word in row[64..].as_chunks_mut::<4>().0 {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            word.copy_from_slice(&x.to_le_bytes());
+        }
+        row.copy_within(64..76, 128);
+        row[76..80].copy_from_slice(&i32::MIN.to_le_bytes());
+        row[140..144].copy_from_slice(&i32::MAX.to_le_bytes());
+        input.extend_from_slice(&row);
+        input.extend_from_slice(&row);
+    }
+    fs::write(scratch.0.join("input"), &input).unwrap();
+    scratch.run(Command::new(&clang).args(["-O3", "-emit-llvm", "-S", "cmp.c", "-o", "cmp.ll"]));
+    scratch.run(Command::new(&clang).args(["-O3", "cmp.c", "native.c", "-o", "oracle.exe"]));
+    scratch.run(&mut Command::new(scratch.0.join("oracle.exe")));
+    let expected = fs::read(scratch.0.join("expected")).unwrap();
+    assert_eq!(input.len(), expected.len());
+    let mut m = parser::parse(&fs::read_to_string(scratch.0.join("cmp.ll")).unwrap()).unwrap();
+    for optimized in [false, true] {
+        if optimized {
+            opt::promote(&mut m);
+            opt::narrow_unsigned(&mut m);
+            opt::fold(&mut m);
+        }
+        for (i, src) in input.as_chunks::<192>().0.iter().enumerate() {
+            let mut data = src.to_vec();
+            let name = ["signed_cmp", "unsigned_cmp"][i % 2];
+            interpreter::run_with_region(
+                &m,
+                name,
+                &mut data,
+                &[Offset(0), Offset(64), Offset(128)],
+                5000,
+            )
+            .unwrap();
+            assert_eq!(data, &expected[i * 192..(i + 1) * 192]);
+        }
+        let mut code = codegen::generate(&m).unwrap();
+        code.push_str(r#"
+fn main(){
+    use RegionArg::Offset;
+    let mut data=include_bytes!("input").to_vec();
+    for (i,row) in data.chunks_exact_mut(192).enumerate(){
+        run_with_region(["signed_cmp","unsigned_cmp"][i%2],row,&[Offset(0),Offset(64),Offset(128)],5000).unwrap();
+    }
+    assert_eq!(data.as_slice(),include_bytes!("expected").as_slice());
+}
+"#);
+        fs::write(scratch.0.join("cmp.rs"), code).unwrap();
+        let mut compiler = Command::new("rustc");
+        if cfg!(target_os = "linux") {
+            compiler.args(["-C", "link-arg=-fuse-ld=mold"]);
+        }
+        scratch.run(compiler.args([
+            "--edition=2024",
+            "-Dwarnings",
+            "cmp.rs",
+            "-o",
+            "translated.exe",
+        ]));
+        scratch.run(&mut Command::new(scratch.0.join("translated.exe")));
+    }
+}

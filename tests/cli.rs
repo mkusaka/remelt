@@ -513,3 +513,93 @@ fn linked_guest_global_requires_explicit_ownership() {
     assert_eq!(first.run("tick", &[], 100), Ok(42));
     assert_eq!(second.run("tick", &[], 100), Ok(41));
 }
+
+#[test]
+fn option_conflicts_fail_before_creating_outputs() {
+    let dir = env::temp_dir().join(format!("remelt-options-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    fs::write(
+        dir.join("input.ll"),
+        "define i32 @main() {\n ret i32 7\n}\n",
+    )
+    .unwrap();
+    for options in [
+        &["emit", "input.ll", "-o", "first", "-o", "second"][..],
+        &[
+            "emit",
+            "input.ll",
+            "-o",
+            "first",
+            "--check-output",
+            "second",
+        ],
+        &[
+            "emit", "input.ll", "--emit", "rust", "--emit", "rust", "-o", "first",
+        ],
+        &["run", "input.ll", "--buffer-index", "0"],
+        &["run", "input.ll", "--buffer", "a", "--buffer", "b"],
+        &[
+            "run",
+            "input.ll",
+            "--buffer-index",
+            "1",
+            "--buffer-index",
+            "2",
+        ],
+        &[
+            "run",
+            "input.ll",
+            "--buffer-out",
+            "first",
+            "--buffer-out",
+            "second",
+        ],
+        &["emit", "input.ll", "--check-output", "."],
+        &["run", "input.ll", "--link", "."],
+    ] {
+        let out = Command::new(BIN)
+            .current_dir(&dir)
+            .args(options)
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success() && out.stdout.is_empty(),
+            "{options:?}"
+        );
+        for name in ["first", "second"] {
+            assert!(!dir.join(name).exists());
+        }
+    }
+    let too_many = Command::new(BIN)
+        .current_dir(&dir)
+        .args(["check", "input.ll"])
+        .args((0..128).flat_map(|_| ["--link", "input.ll"]))
+        .output()
+        .unwrap();
+    assert!(!too_many.status.success());
+    assert_eq!(too_many.stderr, b"remelt: too many input modules\n");
+    fs::File::create(dir.join("large"))
+        .unwrap()
+        .set_len(16 * 1024 * 1024 + 1)
+        .unwrap();
+    for (args, reason) in [
+        (&["check", "large"][..], "module too large"),
+        (
+            &["run", "input.ll", "--buffer", "large"],
+            "buffer too large",
+        ),
+        (
+            &["check", "input.ll", "--link", "large"],
+            "linked inputs too large",
+        ),
+    ] {
+        let out = Command::new(BIN)
+            .current_dir(&dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert_eq!(out.stderr, format!("remelt: {reason}\n").as_bytes());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -333,7 +333,7 @@ def instructions(lines):
     require(not current, "unterminated switch")
 
 
-def function(header, lines):
+def function(header, lines, records=None):
     # Only scalar inputs with unrestricted bit patterns. Do not silently
     # interpret a parameter range as an unconditional value.
     ret, name, args = match(
@@ -361,7 +361,7 @@ def function(header, lines):
     require(len(ranges) <= 1, "multiple result ranges")
     for width, _, _ in ranges:
         require(width == ret, "wrong result range")
-    return name, params, int(ret), blocks, ranges
+    return name, params, int(ret), blocks, ranges, records or {}
 
 
 def returned(block, end, ret, ranges):
@@ -374,10 +374,102 @@ def returned(block, end, ret, ranges):
     return extend(word.bits, 128-ret), conjunction(*validity)
 
 
+def private_records(ir):
+    """Compute natural offsets for named, unpacked integer records."""
+    # Small native integers have natural alignment by default. Require
+    # explicit 8-byte ABI alignment for i64 rather than guessing its ABI.
+    supported = {"8", "16", "32"}
+    for layout in re.findall(r'^target datalayout = "([^"]*)"', ir, re.M):
+        for spec in layout.split("-"):
+            if re.match(r"a:", spec) and int(spec.split(":")[1]) != 0:
+                return {}
+            if re.match(r"i(?:8|16|32|64):", spec):
+                kind, abi, *_ = spec.split(":")
+                width = kind[1:]
+                if abi == width:
+                    supported.add(width)
+                else:
+                    supported.discard(width)
+
+    def aligned(n, alignment):
+        return (n + alignment - 1) // alignment * alignment
+
+    records = {}
+    for name, body in re.findall(rf"^(%{NAME}) = type \{{ (.+) \}}$", ir, re.M):
+        members = body.split(", ")
+        if not all(m.startswith("i") and m[1:] in supported for m in members):
+            continue
+        fields = []
+        offset, alignment = 0, 1
+        for member in members:
+            width = member[1:]
+            size = int(width) // 8
+            offset = aligned(offset, size)
+            fields.append((offset, width))
+            offset += size
+            alignment = max(alignment, size)
+        records[name] = aligned(offset, alignment), tuple(fields)
+    return records
+
+
+PRIVATE_TYPE = rf"(?:\[(\d+) x {TYPE}\]|{TYPE}|(%{NAME}))"
+
+
+@dataclass(frozen=True)
+class PrivateObject:
+    root: str
+    width: str
+    size: int
+    alignment: int
+    offset: int = 0
+    fields: tuple = ()
+
+    def member(self, name, index):
+        require(self.width == name and self.offset == 0, "unmatched private record")
+        require(0 <= index < len(self.fields), "invalid record field")
+        return self.address("8", None, self.fields[index][0])
+
+    def address(self, width, count, index):
+        require(width in ("8", "16", "32", "64"), "unsupported GEP element")
+        stride = int(width) // 8
+        if count is not None:
+            require(int(count) * stride == self.size and self.offset == 0,
+                    "unmatched array GEP")
+        offset = self.offset + stride * int(index)
+        require(0 <= offset <= self.size, "GEP outside private object")
+        return PrivateObject(self.root, self.width, self.size, self.alignment, offset, self.fields)
+
+    def key(self, width, alignment):
+        require(self.offset < self.size, "one-past stack access")
+        if self.fields:
+            require((self.offset, width) in self.fields, "non-field stack access")
+        else:
+            require(width == self.width, "partial or differently typed stack access")
+        require(self.offset % (int(width) // 8) == 0, "partial stack element")
+        require(int(alignment) > 0 and self.alignment % int(alignment) == 0
+                and self.offset % int(alignment) == 0, "overaligned stack access")
+        return self.root, self.offset
+
+
+def private_layout(ir):
+    # Constant GEPs use a 64-bit pointer index and a natural scalar stride.
+    # Reject incompatible explicit layout overrides before building slots.
+    for layout in re.findall(r'^target datalayout = "([^"]*)"', ir, re.M):
+        for spec in layout.split("-"):
+            if re.match(r"p0?:", spec):
+                fields = spec.split(":")
+                require(fields[1] == "64" and (len(fields) < 5 or fields[4] == "64"),
+                        "unsupported pointer index width")
+            elif re.match(r"i(?:8|16|32|64):", spec):
+                kind, abi, *_ = spec.split(":")
+                require(int(abi) <= int(kind[1:]), "padded private element")
+
+
 class PrivateSlots:
     """Nonescaping entry allocations with a separate store per path."""
 
-    def __init__(self, layout, entry, contents):
+    def __init__(self, layout, entry, contents, records):
+        self.records = records
         self.layout = layout
         self.entry = entry
         self.contents = contents
@@ -396,43 +488,68 @@ class PrivateSlots:
                         for p, value in contents.items() if p in other}
         return contents
 
-    def access(self, pointer, width, alignment):
-        require(int(alignment) > 0, "invalid stack alignment")
+    def resolve(self, pointer):
         require(pointer in self.layout, "access outside a private stack object")
-        stored_width, guarantee = self.layout[pointer]
-        require(stored_width == width, "partial or differently typed stack access")
-        require(guarantee % int(alignment) == 0, "overaligned stack access")
+        return self.layout[pointer]
 
     def step(self, block, line):
         if " = alloca " in line:
             require(self.entry, "allocation outside entry block")
-            reg, width, alignment = match(
-                rf"(%{NAME}) = alloca {TYPE}, align (\d+)", line)
-            require(width in ("8", "16", "32", "64"), "unsupported private slot width")
+            reg, count, width, scalar, record, alignment = match(
+                rf"(%{NAME}) = alloca {PRIVATE_TYPE}, align (\d+)", line)
+            if record:
+                require(record in self.records, "unsupported private record")
+                size, fields = self.records[record]
+                width = record
+            else:
+                width = width or scalar
+                require(width in ("8", "16", "32", "64"), "unsupported private slot width")
+                size = int(count or "1") * (int(width) // 8)
+                fields = ()
+            require(0 < size <= 4096, "unsupported private allocation size")
             require(int(alignment) > 0, "invalid slot alignment")
             require(reg not in self.layout and reg not in block.env, "duplicate register")
-            self.layout[reg] = (width, int(alignment))
+            self.layout[reg] = PrivateObject(reg, width, size, int(alignment), fields=fields)
+        elif " = getelementptr " in line:
+            reg, count, width, scalar, record, base, first, kind, second = match(
+                rf"(%{NAME}) = getelementptr (?:inbounds )?{PRIVATE_TYPE}, "
+                rf"ptr (%{NAME}), i(?:32|64) (-?\d+)(?:, i(32|64) (-?\d+))?", line)
+            obj = self.resolve(base)
+            if record:
+                require(first == "0" and kind == "32", "unsupported record indexing")
+                address = obj.member(record, int(second))
+            elif count is not None:
+                require(first == "0" and second is not None, "unsupported array indexing")
+                address = obj.address(width, count, second)
+            else:
+                require(second is None, "unsupported scalar indexing")
+                address = obj.address(scalar, None, first)
+            # A loop may revisit a constant GEP. It must have the same root
+            # and byte offset every time, independently of the path.
+            require(reg not in block.env and self.layout.get(reg, address) == address,
+                    "nonconstant private address")
+            self.layout[reg] = address
         elif line.startswith("store "):
             width, value, pointer, alignment = match(
                 rf"store {TYPE} ({VALUE}), ptr (%{NAME}), align (\d+)", line)
-            self.access(pointer, width, alignment)
-            self.contents[pointer] = block.get(width, value)
+            key = self.resolve(pointer).key(width, alignment)
+            self.contents[key] = block.get(width, value)
         elif " = load " in line:
             reg, width, pointer, alignment = match(
                 rf"(%{NAME}) = load {TYPE}, ptr (%{NAME}), align (\d+)", line)
-            self.access(pointer, width, alignment)
-            require(pointer in self.contents, "uninitialized private slot")
+            key = self.resolve(pointer).key(width, alignment)
+            require(key in self.contents, "uninitialized private slot")
             # A repeated visit in a loop redefines the previous load result.
             require(reg not in self.layout, "duplicate register")
             # Preserve both the stored bit pattern and its poison condition.
-            block.env[reg] = self.contents[pointer]
+            block.env[reg] = self.contents[key]
         else:
             return False
         return True
 
 
 def graph(formula, fn, source=False):
-    _, params, ret, blocks, ranges = fn
+    _, params, ret, blocks, ranges, records = fn
     env = {reg: Word(w, low(f"x{i}", w)) for i, (w, reg) in enumerate(params)}
     outgoing = {b: transfer(body[-1]) for b, body in blocks.items()}
     predecessors = {b: set() for b in blocks}
@@ -452,7 +569,7 @@ def graph(formula, fn, source=False):
         slots = None
         if source:
             outputs[b] = PrivateSlots.join(block, outputs) if edges else {}
-            slots = PrivateSlots(layout, b == entry, outputs[b])
+            slots = PrivateSlots(layout, b == entry, outputs[b], records)
         for line in blocks[b][:-1]:
             if slots is not None and slots.step(block, line):
                 continue
@@ -478,7 +595,7 @@ def execution(f, fn, limit, source=False):
     value from the *old* environment before any assignment at block entry.
     A path left in the frontier needs an explicit infeasibility proof.
     """
-    _, params, ret, blocks, ranges = fn
+    _, params, ret, blocks, ranges, records = fn
     initial = {reg: Word(w, low(f"x{i}", w)) for i, (w, reg) in enumerate(params)}
     layout = {}
     pending = [(next(iter(blocks)), None, initial, {}, "true", limit)]
@@ -494,7 +611,7 @@ def execution(f, fn, limit, source=False):
         env = prior.copy()
         block = Block(f, env, {}, active)
         phi = True
-        slots = PrivateSlots(layout, predecessor is None, memory.copy()) if source else None
+        slots = PrivateSlots(layout, predecessor is None, memory.copy(), records) if source else None
         for line in blocks[b][:-1]:
             if slots is not None and slots.step(block, line):
                 phi = False
@@ -599,7 +716,7 @@ pub fn remelt_output({signature}) -> u128 {{
     return function(body[0], body[1:])
 
 
-def validate(remelt, solver, work, path, only=None, mutate=False, limit=0):
+def validate(remelt, solver, work, path, only=None, mutate=False, limit=0, optimized_only=False):
     # Take one snapshot for both LLVM and Remelt. No source rewriting.
     frozen = work / "input.ll"
     frozen.write_bytes(path.read_bytes())
@@ -607,11 +724,16 @@ def validate(remelt, solver, work, path, only=None, mutate=False, limit=0):
     all_functions = definitions(ir)
     require(len(all_functions) == len(re.findall("^define ", ir, re.M)),
             "unrecognized definitions")
-    selected = [(i, function(header, body.splitlines()))
+    records = private_records(ir)
+    selected = [(i, function(header, body.splitlines(), records))
                 for i, (header, body) in enumerate(all_functions)
                 if only is None or f"@{only}(" in header]
     require(selected and (only is None or len(selected) == 1), "missing entry")
-    for flags in ([], ["--opt"]):
+    if any(" = getelementptr " in line or " = alloca %" in line for _, fn in selected
+           for body in fn[3].values() for line in body):
+        private_layout(ir)
+    modes = (["--opt"],) if optimized_only else ([], ["--opt"])
+    for flags in modes:
         code = output([remelt, "emit", frozen, *flags])
         for i, fn in selected:
             target = compile_entry(work, code, i, fn)
@@ -766,6 +888,108 @@ def private_path_controls(solver):
     print("Private slot branch and loop controls passed")
 
 
+RECORD = """%Pair = type { i8, i32 }
+define i32 @record(i32 %x, i32 %y) {
+entry:
+  %p = alloca %Pair, align 4
+  %tag = getelementptr inbounds %Pair, ptr %p, i32 0, i32 0
+  %value = getelementptr inbounds %Pair, ptr %p, i64 0, i32 1
+  %alias = getelementptr i8, ptr %p, i64 4
+  %byte = trunc i32 %x to i8
+  store i8 %byte, ptr %tag, align 1
+  store i32 %x, ptr %value, align 4
+  store i32 %y, ptr %alias, align 4
+  %a = load i32, ptr %value, align 4
+  %t = load i8, ptr %tag, align 1
+  %b = zext i8 %t to i32
+  %r = xor i32 %a, %b
+  ret i32 %r
+}
+"""
+
+
+def record_controls(solver):
+    def parse(text):
+        [(header, body)] = definitions(text)
+        return function(header, body.splitlines(), private_records(text))
+
+    def reference(value):
+        return function("define i64 @ref(i64 %x, i64 %y) {", [
+            "%tag = and i64 %x, 255", f"%v = xor i64 %{value}, %tag",
+            "%r = and i64 %v, 4294967295", "ret i64 %r",
+        ])
+
+    source = parse(RECORD)
+    for limit in (0, 1):
+        prove(solver, source, reference("y"), limit=limit)
+        prove(solver, source, reference("x"), limit=limit, negative=True)
+    for before, after, reason in [
+        ("ptr %p, i64 4", "ptr %p, i64 1", "non-field stack access"),
+        ("ptr %p, i64 4", "ptr %p, i64 8", "one-past stack access"),
+        ("ptr %p, i64 4", "ptr %p, i64 0", "non-field stack access"),
+        ("ptr %value, align 4", "ptr %value, align 8", "overaligned stack access"),
+        ("inbounds %Pair,", "inbounds %Other,", "unmatched private record"),
+        ("i32 0, i32 0", "i32 0, i32 2", "invalid record field"),
+        ("{ i8, i32 }", "<{ i8, i32 }>", "unsupported private record"),
+    ]:
+        changed = RECORD.replace(before, after)
+        require(changed != RECORD, "missing record control")
+        try:
+            graph(Formula(), parse(changed), source=True)
+        except ValueError as error:
+            require(str(error) == reason, str(error))
+        else:
+            raise ValueError(f"accepted {reason}")
+    # Check internal and tail padding separately from the expression proof.
+    sample = "%Row = type { i8, i64, i16 }"
+    require(not private_records(sample), "implicitly assumed i64 alignment")
+    row = private_records('target datalayout = "e-i64:64"\n' + sample)
+    require(row["%Row"] == (24, ((0, "8"), (8, "64"), (16, "16"))),
+            "unexpected private record layout")
+    print("Private record alias, padding and stale-read controls passed")
+
+
+def field_controls(solver, path):
+    [(header, text)] = definitions(canonical(path))
+    source = function(header, text.splitlines())
+    # A register-only expression for (x XOR y) + y, modulo 2^16.
+    def reference(last):
+        return function("define i64 @ref(i64 %x, i64 %y) {", [
+            "%mix = xor i64 %x, %y", f"%sum = add i64 %mix, %{last}",
+            "%r = and i64 %sum, 65535", "ret i64 %r",
+        ])
+
+    array = text.replace("getelementptr i16, ptr %a, i64 1",
+                         "getelementptr inbounds [4 x i16], ptr %a, i64 0, i32 1")
+    require(array != text, "missing field indexing control")
+    prove(solver, function(header, array.splitlines()), reference("y"))
+    for limit in (0, 1):
+        prove(solver, source, reference("y"), limit=limit)
+        prove(solver, source, reference("x"), limit=limit, negative=True)
+    for before, after, reason in [
+        ("ptr %q, i64 -1", "ptr %q, i64 -2", "uninitialized private slot"),
+        ("ptr %q, i64 -1", "ptr %q, i64 2", "one-past stack access"),
+        ("ptr %p, i64 2", "ptr %p, i64 8", "GEP outside private object"),
+        ("ptr %p, i64 2", "ptr %p, i64 1", "partial stack element"),
+        ("ptr %p, align 2", "ptr %p, align 4", "overaligned stack access"),
+    ]:
+        changed = text.replace(before, after)
+        require(changed != text, "missing field control")
+        try:
+            graph(Formula(), function(header, changed.splitlines()), source=True)
+        except ValueError as error:
+            require(str(error) == reason, str(error))
+        else:
+            raise ValueError(f"accepted {reason}")
+    for layout in ("p:64:64:64:32", "i16:32"):
+        try:
+            private_layout(f'target datalayout = "{layout}"')
+        except ValueError:
+            continue
+        raise ValueError("accepted unsupported private layout")
+    print("Private field alias, overwrite and access controls passed")
+
+
 def private_controls(solver):
     header, *body, _ = PRIVATE.splitlines()
     source = function(header, body)
@@ -857,6 +1081,8 @@ def main():
     cli.add_argument("z3")
     cli.add_argument("input", type=Path, nargs="?")
     cli.add_argument("--function")
+    cli.add_argument("--optimized-only", action="store_true",
+                     help="validate only --opt emission for the supplied module")
     cli.add_argument("--max-blocks", type=int, default=0,
                      help="enable bounded control flow and prove coverage within this bound")
     args = cli.parse_args()
@@ -864,13 +1090,22 @@ def main():
     with tempfile.TemporaryDirectory() as temp:
         work = Path(temp)
         if args.input:
-            validate(args.remelt, args.z3, work, args.input, args.function, limit=args.max_blocks)
+            validate(args.remelt, args.z3, work, args.input, args.function,
+                     limit=args.max_blocks, optimized_only=args.optimized_only)
         else:
-            require(not args.function, "pass input.ll with --function")
+            require(not args.function and not args.optimized_only,
+                    "pass input.ll with --function or --optimized-only")
             controls(args.z3)
             switch_controls(args.z3)
             private_controls(args.z3)
             private_path_controls(args.z3)
+            fields = Path(__file__).resolve().parents[1] / "tests" / "fields.ll"
+            field_controls(args.z3, fields)
+            record_controls(args.z3)
+            fixture = work / "record.ll"
+            fixture.write_text(RECORD)
+            validate(args.remelt, args.z3, work, fixture)
+            validate(args.remelt, args.z3, work, fields)
             # Straight-line and DAG entries can use different lowering paths.
             for i, body in enumerate(SMOKE.split("define ")[1:]):
                 fixture = work / "fixture.ll"

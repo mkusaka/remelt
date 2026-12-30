@@ -13,7 +13,9 @@ python3 -B proofs/validate.py target/debug/remelt z3 loop.ll --max-blocks 20
 
 A successful default invocation checks every definition, in source order,
 in both default and optimized emission. Use the optional function selector
-to check just one entry in the original module. Check the process exit code.
+to check just one entry in the original module. With an explicit input,
+`--optimized-only` checks only the optimized emission. This makes no
+claim about default emission. Check the process exit code.
 The script prints each result as it becomes available and may subsequently
 fail on a different entry.
 
@@ -26,7 +28,8 @@ uses each parameter's declared low bits. The consumer receives the entire
 u64 vector. The checker requires at least one defined input for each entry.
 
 1. Read one snapshot for both LLVM and Remelt. Assemble and disassemble
-   the reference with LLVM. Run Remelt twice on the unmodified snapshot.
+   the reference with LLVM. Run Remelt
+   on the unmodified snapshot for each requested mode.
 2. For a fixed entry, check the generated name constant. When only name
    dispatch is available, use the public `run` interface with a compile-time
    name. Encode each ASCII byte as a Rust string escape.
@@ -60,19 +63,27 @@ Exploration above 2,048 block visits per graph fails without a result.
 
 ## Private stack storage
 
-The reference can also contain private entry-block
-`alloca` objects of type i8, i16, i32 or i64. Each object has a separate
-symbolic slot. A full-width store replaces its value and poison condition.
-A load reads the last stored value. The pointer must be the allocation
-base, its alignment must cover the specified access and the load must
-follow a store on every incoming path. At an acyclic join, the checker
+The reference can contain private entry-block `alloca` objects of type
+i8, i16, i32 or i64 and fixed arrays of these types, up to 4 KiB each.
+Every element is identified by its allocation and byte offset. A store
+replaces its bits and poison condition. A load reads the last value
+written through any alias of that element. The allocation and offset
+must guarantee the declared alignment. Each load must follow a store
+on every incoming path. At an acyclic join, the checker
 retains only slots initialized on all predecessors. It selects their bits
 and poison conditions with the same edge guards used for PHI nodes.
 With a block bound each path has a separate copy of the current store.
 A repeated load in a loop reads the most recent write on that path.
-Uninitialized loads, different widths, volatile or atomic
-accesses, derived addresses and pointer escapes are outside the model.
-Use the same command on unmodified Clang output from `-O0`.
+
+The checker follows constant GEP chains using either a scalar stride
+or a zero array index followed by an element index. It accepts i32 and
+i64 indices, including negative steps back into the same object. Every
+intermediate address must stay in the allocation or one byte past its
+last byte. A one-past address cannot be dereferenced. GEPs require
+64-bit default pointer indices and unpadded scalar strides. Loads and
+stores must cover whole elements of the original type. Uninitialized
+reads, variable indices, partial overlaps, volatile or atomic accesses
+and pointer escapes are outside the model.
 
 The input goes to Remelt unchanged. This covers a stack-backed dispatcher
 when rustc can eliminate all storage, and a promoted fixed entry when
@@ -83,6 +94,72 @@ for the result of reading a stale value. Further controls check a
 conditional overwrite against a register select and a loop against the
 closed form of its increments. They reject a missing initialization on
 one branch, stale loads and a bound that misses the second iteration.
+
+### Fixed arrays and aliases
+
+The [field fixture](../tests/fields.ll) uses a negative GEP to reach
+a previously written element, overwrites it and reads its neighbor.
+The checker compares the source with an independent expression for
+`(x ^ y) + y` modulo 2^16. A stale read yielding `(x ^ y) + x` must
+give a counterexample. Other controls reject uninitialized, one-past,
+out-of-bounds, partial and over-aligned accesses and incompatible layouts.
+
+```sh
+python3 -B proofs/validate.py target/debug/remelt z3 tests/fields.ll
+cat > elements.c <<'C'
+unsigned elements(unsigned a, unsigned b) {
+    unsigned t[3];
+    t[0] = a;
+    t[2] = b;
+    return (t[0] + t[2]) ^ t[0];
+}
+C
+clang -O0 -S -emit-llvm elements.c -o elements.ll
+python3 -B proofs/validate.py target/debug/remelt z3 elements.ll --optimized-only
+```
+
+In a local Clang 19 and Ohm run both emissions passed for the field
+fixture. The 12-byte array passed for optimized emission. Its default
+consumer retained memory operations and could not be validated.
+Reducing the array to two elements and replacing index 2 by 1 passed
+in both modes with a one-block bound.
+
+### Private struct fields
+
+The reference also accepts named, unpacked structs containing naturally
+aligned i8, i16, i32 and i64 fields. A struct containing i64 needs explicit
+64-bit ABI alignment for that type in the module layout. Aggregate
+alignment overrides, nested records, bit fields with partial accesses
+and packed structs are outside this model. The checker rounds each
+field offset to its alignment and the final size to the largest alignment.
+Only a whole field at its exact byte offset may be read or written.
+
+A struct GEP uses a zero object index and a constant i32 field number.
+The same field can be reached through a scalar GEP using its byte offset.
+The built-in example writes the second field through both aliases. In
+a struct containing i8 and i32 the second field starts at byte four.
+The validator requires a counterexample for the stale first write in
+both acyclic and bounded execution. It rejects padding, wrong widths,
+one-past accesses, insufficient alignment, mismatched record types,
+invalid field numbers and packed layouts. It separately checks a layout
+with both internal and trailing padding.
+
+This Clang 19 example passed in both emission modes with Ohm. The check
+uses the unmodified LLVM module.
+
+```sh
+cat > record.c <<'C'
+struct Pair { unsigned char tag; unsigned value; };
+unsigned record(unsigned x, unsigned y) {
+    struct Pair p;
+    p.tag = (unsigned char)x;
+    p.value = y;
+    return p.value ^ p.tag;
+}
+C
+clang -O0 -S -emit-llvm record.c -o record.ll
+python3 -B proofs/validate.py target/debug/remelt z3 record.ll
+```
 
 ### Reproduce the private-slot checks
 

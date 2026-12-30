@@ -93,8 +93,8 @@ fn reject_ill_typed_instructions_at_their_source() {
         ("fneg float 1", "unsupported floating literal"),
         ("fneg float nope", "expected floating literal"),
         (
-            "getelementptr [2 x i8], ptr %p, i64 1, i64 0",
-            "zero array base",
+            "getelementptr [2 x i8], ptr %p, float 1.0, i64 0",
+            "expected integer",
         ),
         (
             "call i16 @llvm.bswap.i16(i8 0)",
@@ -362,4 +362,15 @@ fn large_linear_control_flow_respects_both_local_and_module_limits() {
     assert_eq!(parse(&funcs).unwrap().functions.len(), 16);
     funcs.push_str("define void @extra() {\nret void\n}");
     rejects(&funcs, "too many instructions");
+}
+
+#[test]
+fn nonzero_array_base_steps_by_a_complete_row() {
+    let m = parse("define i8 @read(ptr %p) {\n%v = getelementptr [2 x i8], ptr %p, i64 1, i64 0\n%x = load i8, ptr %v\nret i8 %x\n}").unwrap();
+    let mut data = [10u8, 20, 30];
+    assert_eq!(
+        remelt::interpreter::run_with_buffer(&m, "read", &mut data, &[], 100),
+        Ok(30)
+    );
+    assert!(remelt::interpreter::run_with_buffer(&m, "read", &mut data[..2], &[], 100).is_err());
 }

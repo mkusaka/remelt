@@ -12,7 +12,7 @@ for mode in --interpret --whole --opt; do
 done
 ```
 
-Both scripts compile unchanged C translation units at -O2, link
+The scripts compile unchanged C units at -O2 by default, link
 bitcode, and parse the resulting LLVM assembly without editing it.
 The interpreter mode checks both pass configurations. The other modes
 compile standalone generated Rust with warnings denied, with the Remelt
@@ -56,9 +56,38 @@ for this module in both engines. The comparison is conditional on that
 choice. It does not establish equivalence for arbitrary allocator
 contents, streaming APIs, custom allocators or the rest of zlib.
 
+## Strict checksums
+
+The [checksum driver](../scripts/compat-zlib-checksums.sh) links the same
+ten unchanged units as the round-trip driver. It keeps uninitialized
+memory checks enabled and calls eleven exported functions. To compare
+both Clang optimization levels with native C, run
+
+```bash
+for level in 2 z; do
+    for mode in --interpret --whole --opt; do
+        ZLIB_OPT="$level" bash scripts/compat-zlib-checksums.sh "$mode"
+    done
+done
+```
+
+The 40 buffer cases compare `crc32_z` and `adler32_z` with direct,
+split and incremental inputs. They also check `crc32`, `adler32` and
+the full input region after the calls. Lengths 47 and 87 exercise all
+eight byte alignments at the start of the braided CRC loop. Null input
+is checked separately from an empty buffer.
+
+Each split must recombine to the checksum of the complete buffer.
+Another 41 records double the logical length of a zero-filled block,
+using suffix lengths from one byte through 2^40 bytes. These cases
+exercise wide lengths without reading or allocating such a buffer.
+The 81 records compare `crc32_combine`, `crc32_combine_gen`,
+`crc32_combine_op`, `adler32_combine` and the three 64-bit offset
+variants against the corresponding native calls.
+
 ## Compiler settings
 
-Both drivers accept ZLIB_OPT to change the Clang level for
+All three drivers accept ZLIB_OPT to change the Clang level for
 both the original C oracle and the input bitcode. To replay each
 level with both interpreter configurations, run
 

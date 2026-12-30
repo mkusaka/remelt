@@ -459,14 +459,16 @@
       "kind": "model",
       "source": "proofs/borrowed.rs",
       "contract": "docs/compat-search.md",
-      "verified_obligations": 9,
+      "verified_obligations": 16,
       "functions": [
         "load_bounds",
         "initialized_view",
         "budget",
         "stream_range",
         "stream_charge",
-        "read_window"
+        "read_window",
+        "scan_iteration",
+        "scan_prefix"
       ]
     },
     {
@@ -560,13 +562,20 @@
       "kind": "model",
       "source": "proofs/global_index.rs",
       "contract": "docs/frontend.md",
-      "verified_obligations": 8,
+      "verified_obligations": 15,
       "functions": [
         "prefix_length",
         "stable_slot",
         "resolve_symbol",
         "disjoint_names",
-        "partitions"
+        "partitions",
+        "insert_once",
+        "consume",
+        "missing_prefix",
+        "selection",
+        "find_declaration",
+        "guest_lookup",
+        "isolated_write"
       ]
     },
     {
@@ -887,7 +896,7 @@
       "tool": "Z3 4.16.0",
       "source": "proofs/intrinsics.rs",
       "kind": "symbolic_execution",
-      "scope": "Check 9,344 scalar intrinsic and 2,720 signed saturating vector lowerings against bit-vector semantics. Check 16,128 signed and unsigned three-way comparisons across all supported input and result width pairs in both modes. Separately check 7,616 unary SSA routes with distinguishable inputs."
+      "scope": "Check 9,344 scalar intrinsic and 2,720 signed saturating vector lowerings against bit-vector semantics. Check 16,128 signed and unsigned three-way comparisons across all supported input and result width pairs in both modes. Separately check 7,616 unary SSA routes with distinguishable inputs. Check 10,880 vector comparison routes, including mixed operand and result widths."
     },
     {
       "tool": "Z3 4.16.0",
@@ -929,7 +938,7 @@
       "tool": "Z3 4.16.0",
       "source": "proofs/validate.py",
       "kind": "translation_validation",
-      "scope": "Check closed integer graphs, including private whole-slot memory, against optimized rustc consumers, including bounded loops with a separate proof that no valid path exceeds the limit. Require nonempty source domain at maximum fuel."
+      "scope": "Check closed integer graphs, including private whole-slot memory, against optimized rustc consumers, including bounded loops with a separate proof that no valid path exceeds the limit. Require nonempty source domain at maximum fuel. Check private fixed arrays with constant GEP aliases. Explicit input modules may request optimized-only checks. Validate private named integer records, with natural ABI layout and byte aliases to exact fields. Reject padding and mismatched accesses."
     },
     {
       "tool": "Z3 4.16.0",
@@ -1003,8 +1012,8 @@
     "src/buffer_position.rs": "691df9b2715254677621de9126154f063a62e43c94eea2891e4a4e69c8efffbf",
     "src/cleanup.rs": "83962d558b118842d8f57d5839bc8b9ae14651629ccb1a50331cbbb7ca311e2b",
     "src/codegen.rs": "1910a31a7dcde08bcf918b15803a52c2c0a390187c07b5756b9994f5437268d3",
-    "src/counted.rs": "e7113235da97c3ff311e2913e9eaff3f3a240155f64f9368ee7627d224d2fdc3",
-    "src/dag.rs": "28668c701dcb6f166093a4861241d8356fdaa336e82ba60c6f98f7d6b921e8c8",
+    "src/counted.rs": "6912132bd94b8e48295f53dee4247bba76a2a17231016e5d98e33a7d66da2e95",
+    "src/dag.rs": "f45a2836f7e4b11c3d0d655b06f794c60eaf13567a7987c7cce1e2a5cb4deb12",
     "src/dominance.rs": "db12e57a2764e8913b2a93f3d9afe5ea130974900fdcb799588932ebdbaa735c",
     "src/driver/abi.rs": "fb9d8d5e64deaf2736536eeb554388bc97beca387ec488a892decfe48db19355",
     "src/driver/abi_atomic.rs": "4f382f929b5abcd3fa4eee84cccd1fb825bae6e762ca947039330e366421c23b",
@@ -1017,14 +1026,14 @@
     "src/global_tests.rs": "5c0bf6c24bbbd38376564fb1db319111ea0f217478df762834757bdac9deea4f",
     "src/heap_tests.rs": "cef7c6788bb03d966dee506caf7724192d266dba96abe6880f0d41ab74b2c2e9",
     "src/interpreter.rs": "da99bc58e46adbd4fd2a0c80942a39447abe092a8b811c0f06982c4efa630820",
-    "src/intrinsics.rs": "f44300f65570c966f9cddef915ef93bad2d130993db4588fbd76ecba2dadfd70",
+    "src/intrinsics.rs": "6a44fa49a95195cde3de0c6d65c116c08419a49d5348248c21088ed88a32e374",
     "src/leaf.rs": "2cad0408a967457593766f1f9287d5ff02192b4200bab0fde6d70f3de8d85c65",
     "src/leaf_index.rs": "cd5e7419be53feab3faaa04c19746aa83d91d938c261458a287733524e8d4d90",
     "src/lib.rs": "4f92140681cc2393396cfc55d5d57efcf095005245fc7a5339d113b56efe4325",
     "src/libc.rs": "af91f8443e0edb8d2a63e6f57e347ed6fc4113f18fa0a105fffbf353bdbd560a",
     "src/main.rs": "f21d2d3bd1c9afa740abc48fc83fa021d8a1d77e2cd89e6e39afa27755717239",
     "src/opt.rs": "319d4bf498e60623d340f00d27efc33a3f35ec36db5a68d5e178f6ab142eeb75",
-    "src/parser.rs": "7b932200ecf1c5cbddf0f81213013bc9c88409c8f6706dc8be6d956557476d04",
+    "src/parser.rs": "cf1ae76ea178b585a309c043083d911b70fdad526c40d5739412f4bc83203866",
     "src/poison.rs": "f59ef3bbccd22c24fa6f7de029311e6f4e0f5fb08806d2b7171e7ebf1371ecd7",
     "src/proofs.rs": "6d2b009a736cf2f6fad45798cb750cbc2cac8f3c9dcac1ef50b1032c4b4c5814",
     "src/properties.rs": "84d49dd491f5ee16306b4f1f6ffc0d4c0e0a4d520c44df44a2723b8b9604ebca",
@@ -1032,11 +1041,11 @@
     "src/runtime.rs": "bcaa219c7f0be938c755f9c03d47a89258e884e3a92b18f3893e424a4801330a",
     "src/session.rs": "4993388763397caeef1d7b8c05783d09afd1cc52d6143d9ea1fd67750901455d",
     "src/variadic.rs": "b161823f571a3258b25da25886876a17a4a4518df52ded9586b1ba145638bc85",
-    "src/vector.rs": "1d3d7701ba0ae4eba833f00e8e2ce7a879acf68b0c2ba7171259cf8f1a8fafe3",
+    "src/vector.rs": "c7ec401ff50242f3c727c48816de767b46a9ea2523fc941578f3d885eecf3436",
     "src/libc.ll": "d732b21500ee0c4a5a737b7aaa076c3651c9077a94ee89176483f95deabfc48d",
     "src/driver/build_abi.py": "7939eddb530da94000b68351732f2331bdc60f6cec9546786da4df07f3031af3",
     "proofs/atomic.rs": "2007d826137ba67c205da3db50af3e927abff133935795be9980890cbd596787",
-    "proofs/borrowed.rs": "45743ba2a04b4a9436824f14d0b5d27c1724c72c3d2b4da9921a8988e5ce0cc1",
+    "proofs/borrowed.rs": "52360107e247fd7cad47049803689cc15c78dfc0824be63e9d936030e83ab847",
     "proofs/byte_scan.rs": "188869fc95661dd5bd1fc05759009406b66a2b23cdebcaec22b7fafe215ddafd",
     "proofs/calls.rs": "b284491fc8d995396c1a363ebcc989dc7cc5da1ad219fcc5907a085811bcc728",
     "proofs/count_words.rs": "aa695ddd8df6ec16288c9da54f2c3c501e0f0bb9b7586bf828445b760fa87712",
@@ -1045,7 +1054,7 @@
     "proofs/dominance.rs": "7daabd1ddd034fae81f80879168a89349467bd6a72dad9ac96da585b7086b115",
     "proofs/fields.rs": "1c7d02eaf4ad47d2182f6af77522e5efed0e26d9b65810ca2eaef473ef8cd35e",
     "proofs/forward.rs": "246aab437a72337f305a500e6b7ba2d6b64e7344f975823015302d486251dfee",
-    "proofs/intrinsics.rs": "69566d6869fc7d540eeaaca43aaa2b495b20b11dd12ad911dbe50ae0fd16d7ee",
+    "proofs/intrinsics.rs": "1f0f8529e9a2f46f8c177634564d4d74ae6b3c61ec12c2dbb620c24d82896400",
     "proofs/layout.rs": "90796d8b30e69f6323ff9ec2ec136811a672259dd507c2a890228bb2e771a795",
     "proofs/memory.rs": "d23d1d5dbc72ff2bdcd7dc88f88c910d42f64ad8a15af18253f476c38539321a",
     "proofs/overflow.rs": "f2ad8084f7b93e5b752d4d32aa7f7f450cceedccefcabdfe0a25071da78790c7",
@@ -1061,7 +1070,7 @@
     "proofs/dispatch.py": "96db45935f7f69d687e4c8ebeebf2f573fb59ba3941a9c8dfcad75d9ac4944c7",
     "proofs/division_identity.py": "533b2cb2cb730dfc9df8a1cf086dafb283384344e0a758e50d1b4217f28e2b58",
     "proofs/float.py": "d63cb71777d865dc3b0437e1005b0a599dfcc0e900fb62c220ee72b9fdd9e891",
-    "proofs/global.py": "79c1a1e3a35d853f203b38b4481d623a89238267c6f0b16d8a07325c2f0eac68",
+    "proofs/global.py": "dc3d70ab5c7a23f4169db9b4406d2ee438c76c0417c4ec989e0fad1dffbb3658",
     "proofs/labels.py": "b4316d9c2b9216680689410b3d76d3b85c21fcaadc133f06765b92aab3945f22",
     "proofs/leaf.py": "c07031c54c3cefe483c8616d09c927509aaf4611c626ab0f5ffc7fdb60785f0d",
     "proofs/limits.py": "03eb220ee3ad7b9945482aab446a7f958216a1b6c786c6de0bb81304eecb3b62",
@@ -1088,7 +1097,7 @@
     "scripts/prove-generated.sh": "19790231319cc823dd8d4483e29bc0b2d36ccab329689efc00714f33d8f9d270",
     "scripts/prove-instance.sh": "2b8ddcdc68b5460ad6cfcef8223f33f33704345b9b3db73d6a4fd7b3fd02c1c0",
     "scripts/prove-interpreter.sh": "608bb527f291e670d1bd302fb2a3b65a2e2fa8d9f14039dbf3f3898fad5e091c",
-    "scripts/prove-intrinsics.sh": "39259a12fcdd21d72a301ccacaefdcd63991c2705926be0db24f3a483746064c",
+    "scripts/prove-intrinsics.sh": "7801ca1eb67c498f3b04d934c99dc27f917c6f548e93925ceb2a3d739983d44e",
     "scripts/prove-leaf.sh": "b0731bd5e12a0757467d3684d4bc78b034e91e2e3f8fe727374a13c7eb969787",
     "scripts/prove-models.sh": "d0f36686027042686192a7ae9877142f8edc922bc14f6b4501f2a9702dd1b8d2",
     "scripts/prove-parity-input.sh": "2c02abfd280278ea31464d3e58be0ce23a60e15e00c8375f441092916dd6efaf",
@@ -1099,7 +1108,7 @@
     "scripts/prove-symbolic.sh": "21a8687fbad68645fc766bab1a8fe7cbddc65a6e0e2c96c14b6de2e4a5e67608",
     "scripts/prove-vector.sh": "82d5b952c823c80a5376f2166b498eb96318b54fb9323d848c2d7f070e78f937",
     "src/callbr.rs": "77245fb9d6dc78e5d055b7ec4a8f6d983bd03924d3bf772c764c1fbaf5f30f55",
-    "proofs/validate.py": "1b8ddc2ce9a59847636ba12f79ba41d807ef7c680736a89e59b83bb46196e511",
+    "proofs/validate.py": "5966c8392b3e5fa8cc4b7e92387a6256e8eb3f20fd4289fe23c02c1c07b449f3",
     "src/driver/abi_spans.rs": "63fb43b272debc4e39fc558ba1cb9eb51c665342ad23d5b87f2f30cdeba823d9",
     "src/driver/abi_span_pure.rs": "66c02cae0ba5a17e60b8f6b9b71ba403a591c994779e56fb3ad4b379a1844cf4",
     "src/driver/abi_span_machine.rs": "969a0e5537ef3c9b1018910e3f0a946b9df401dbdc0469cd3aba644f633b7814",
@@ -1112,7 +1121,7 @@
     "src/libc-order.ll": "00627399009f9e91ada85eaee39058f347a356b14f9ea570450b098c9c69fa27",
     "proofs/order.py": "d15cd781b51dedd1c4edb9670d501a39753df066201e3eed2cba0b9e005ce66a",
     "proofs/heapsort.py": "e019eab38c8430f51a47cd63e22d196d9c84bed8220e6dc0737e38d4469b8c07",
-    "src/record_abi.rs": "4c2c7dc6e6d691e1e21eb5ecd683637572394659a72466e10a1c2b5d141c53c7",
+    "src/record_abi.rs": "f7dc350ccaf2cf79b3923be785a0d8ed82a055ad2b2c7832e7485c76e7020360",
     "proofs/unwind.py": "32a3776e1dc467554076bb342ba4a5e803f30f04c4e36f3f2c6f0532e97fd0d5",
     "src/pair.rs": "49cc3830e9c5e76b51d73498581c80ac66b4c3fec109b44ab9c2e3e4be19cfd4",
     "src/pair_entry.rs": "c9bce718e651e022fc08241f6876a0d6b9071df9439a30fb1ef3133347cb1f34",
@@ -1121,7 +1130,7 @@
     "proofs/element_count.py": "e52f30ceacaf94b6235fad45ae6530bb5dbfa0dbb6f36b02324d64b1a324d2ad",
     "src/enum_exceptions.rs": "96db8b5d5aeab4876f73fc4de19651ef1b857a0c469edab1e159ae1f58d63417",
     "proofs/unary.py": "c42d2b73db2b9d4bae88576e02071f3b10e0392aa59751a37c093553c994e39a",
-    "proofs/global_index.rs": "55e783d6ee5511f74ddac62e369611cfa15199e3fda21c5165fbe38a3450932e"
+    "proofs/global_index.rs": "c685a98ffa1e884f663d31748943d049b5ae4da5674f7fbf825cd57505f67bf9"
   },
   "not_proven": [
     "Universal correctness of arbitrary LLVM input, parsing, code generation or lowering.",

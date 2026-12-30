@@ -783,6 +783,7 @@ impl Decoder<'_, '_> {
                     return Err("vector arithmetic type mismatch".into());
                 }
                 let mut kind = op;
+                let mut input = shape;
                 if op == "call" {
                     let name = c.name('@')?;
                     let (base, suffix) =
@@ -790,7 +791,20 @@ impl Decoder<'_, '_> {
                     kind = base
                         .strip_prefix("llvm.")
                         .ok_or("expected LLVM intrinsic")?;
-                    if !matches!(
+                    c.expect("(")?;
+                    input = c.shape()?;
+                    if self.signatures.contains_key(name) {
+                        return Err("vector intrinsic name collision".into());
+                    }
+                    if matches!(kind, "scmp" | "ucmp") {
+                        if w < 2
+                            || input.float
+                            || input.n != n
+                            || suffix != format!("{n}i{w}.v{n}i{}", input.w)
+                        {
+                            return Err("invalid vector comparison signature".into());
+                        }
+                    } else if !matches!(
                         kind,
                         "abs"
                             | "ctlz"
@@ -809,16 +823,12 @@ impl Decoder<'_, '_> {
                             | "umin"
                             | "umax"
                     ) || suffix != format!("{n}i{w}")
-                        || self.signatures.contains_key(name)
+                        || input != shape
                     {
                         return Err("unsupported vector intrinsic".into());
                     }
-                    c.expect("(")?;
-                    if c.shape()? != shape {
-                        return Err("vector argument type mismatch".into());
-                    }
                 }
-                let left = self.vector_operand(&mut c, shape)?;
+                let left = self.vector_operand(&mut c, input)?;
                 if matches!(
                     kind,
                     "abs" | "ctlz" | "cttz" | "ctpop" | "bswap" | "bitreverse"
@@ -869,10 +879,10 @@ impl Decoder<'_, '_> {
                     }
                 } else {
                     c.expect(",")?;
-                    if op == "call" && c.shape()? != shape {
+                    if op == "call" && c.shape()? != input {
                         return Err("vector argument type mismatch".into());
                     }
-                    let right = self.vector_operand(&mut c, shape)?;
+                    let right = self.vector_operand(&mut c, input)?;
                     let counts = if matches!(kind, "fshl" | "fshr") {
                         c.expect(",")?;
                         if c.shape()? != shape {
@@ -894,6 +904,9 @@ impl Decoder<'_, '_> {
                         let inst = match &counts {
                             Some(shifts) => {
                                 self.funnel(tmp, w, kind == "fshl", [x, y, concrete(shifts[i])?])?
+                            }
+                            None if matches!(kind, "scmp" | "ucmp") => {
+                                self.compare_lane(tmp, w, input.w, kind == "scmp", [x, y])?
                             }
                             None if matches!(kind, "sadd.sat" | "ssub.sat") => {
                                 self.signed_sat(tmp, w, kind == "sadd.sat", x, y)?

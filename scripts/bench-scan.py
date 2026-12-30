@@ -1,0 +1,144 @@
+"""Compare pinned musl memcmp to two generated region views on Linux."""
+from hashlib import sha256
+from pathlib import Path
+import resource
+from statistics import median
+import subprocess
+import sys
+import tempfile
+
+C = r"""
+#include <stdint.h>
+#include <stdio.h>
+#include <inttypes.h>
+#include <stddef.h>
+int musl_memcmp(const void *,const void *,size_t);
+int main(void) {
+    unsigned char bytes[8192];
+    for (unsigned i=0; i<4096; ++i) bytes[i]=bytes[i+4096]=(unsigned char)(i*113+7);
+    uint32_t total=0;
+    for (unsigned i=0; i<8192; ++i) {
+        unsigned n=4096-(total&255);
+        bytes[4096+n-1]^=(i&1);
+        total=total*31u+musl_memcmp(bytes,bytes+4096,n)+i;
+        bytes[4096+n-1]^=(i&1);
+    }
+    printf("%" PRIu32 "\n",total);
+}
+"""
+RUST = """
+fn main() {
+    use RegionArg::{Offset,Scalar};
+    let mut bytes: Vec<u8>=(0..8192u32).map(|i|(i*113+7) as u8).collect();
+    let mut total=0u32;
+    for i in 0..8192u32 {
+        let n=4096-(total&255) as usize;
+        bytes[4096+n-1]^=(i&1) as u8;
+        let args=[Offset(0),Offset(4096),Scalar(n as u64)];
+        let value=run_with_region("musl_memcmp",std::hint::black_box(&mut bytes),&args,100000).unwrap();
+        total=total.wrapping_mul(31).wrapping_add(value as u32).wrapping_add(i);
+        bytes[4096+n-1]^=(i&1) as u8;
+    }
+    println!("{total}");
+}
+"""
+
+CASES = r"""fn main() {
+    use RegionArg::{Offset,Scalar};
+    let mode: u32=std::env::args().nth(1).unwrap().parse().unwrap();
+    let mut bytes=vec![73u8;8256];
+    let mut total=7u32;
+    let mut state=12345u32;
+    let count=match mode {0..=2=>450000,3=>14000,_=>6000};
+    for _ in 0..count {
+        state=state.wrapping_mul(1664525).wrapping_add(1013904223);
+        let r=(state>>8) as usize;
+        let a=1+(r>>12)%28;
+        let b=match mode {4=>a, 5=>a+1,_=>a+4096};
+        let n=match mode {0=>r%16,1=>17+r%47,2=>4096,3=>17+r%4080,_=>4096};
+        let k=match mode {0..=1=>r%(n+1),2=>(r>>5)%16,3=>r%n,4=>n,_=>n-1};
+        if k<n {bytes[b+k]^=1;}
+        let args=[Offset(a as u64),Offset(b as u64),Scalar(n as u64)];
+        let result=run_with_region("musl_memcmp",std::hint::black_box(&mut bytes),&args,100000).unwrap() as u32;
+        let expected=if k<n {1} else {0};
+        assert_eq!(result,expected);
+        total=total.wrapping_mul(31).wrapping_add(result).wrapping_add(state);
+        if k<n {bytes[b+k]^=1;}
+    }
+    println!("{total}");
+}
+"""
+
+
+def exercise(root, names):
+    cases = ["short", "medium", "early", "random", "same", "overlap"]
+    samples = [{k: [] for k in names} for _ in cases]
+    checks = [set() for _ in cases]
+    for rnd in range(15):
+        for j in range(len(cases)):
+            mode = (rnd + j) % len(cases)
+            for k in names:
+                start = cpu()
+                checks[mode].add(subprocess.check_output([root / k, str(mode)], timeout=120))
+                samples[mode][k].append((cpu() - start) * 1000)
+        names.append(names.pop(0))
+    for case, check, values in zip(cases, checks, samples):
+        if len(check) != 1:
+            sys.exit(f"{case} checksum mismatch")
+        print(case, check.pop().decode().strip())
+        for k, v in values.items():
+            print(k, "CPU ms min/median/max", *(round(x, 3) for x in (min(v), median(v), max(v))))
+
+
+def cpu():
+    r = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return r.ru_utime + r.ru_stime
+
+
+args = sys.argv[1:]
+mixed = args[:1] == ["--cases"]
+if mixed:
+    args = args[1:]
+if len(args) < 3 or (not mixed and len(args) != 3):
+    sys.exit("usage: bench-scan.py [--cases] MEMCMP_C BASELINE [ALTERNATIVES...] CANDIDATE")
+source, *compilers = [Path(x).resolve() for x in args]
+if sha256(source.read_bytes()).hexdigest() != "826b1b5e84d3c0fb68be827c051f6dc0d67da17ee3a444e94be0e5360586916f":
+    sys.exit("expected the musl memcmp.c revision in scripts/compat-regions.sh")
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    (root / "driver.c").write_text(C)
+    subprocess.run(["clang", "-O3", "-fno-builtin", "-Dmemcmp=musl_memcmp",
+                    "-S", "-emit-llvm", source, "-o", "input.ll"], cwd=root, check=True)
+    if mixed:
+        names = ["base", *(f"alt{i}" for i in range(len(compilers)-2)), "defer"]
+    else:
+        names = ["native", "baseline", "candidate"]
+        subprocess.run(["clang", "-O3", "-fno-builtin", "-fuse-ld=mold", "input.ll",
+                        "driver.c", "-o", "native"], cwd=root, check=True)
+    for compiler, name in zip(compilers, names if mixed else names[1:]):
+        code = subprocess.check_output([compiler, "emit", "input.ll", "--opt"], cwd=root, text=True)
+        if name in ("defer", "candidate") and ".zip(s1)" not in code:
+            sys.exit("expected a two-stream loop")
+        filename = name + ("_mix.rs" if mixed else ".rs")
+        (root / filename).write_text(code + (CASES if mixed else RUST))
+        print(name, "generated bytes", len(code.encode()), flush=True)
+        subprocess.run(["rustc", "--edition=2024", "-O", "-Dwarnings", "-C",
+                        "link-arg=-fuse-ld=mold", filename, "-o", name], cwd=root, check=True)
+    if mixed:
+        subprocess.run(["size", *names], cwd=root, check=True)
+        exercise(root, names)
+        sys.exit(0)
+    samples = {name: [] for name in names}
+    answers = set()
+    for _ in range(9):
+        for name in names:
+            start = cpu()
+            answers.add(subprocess.check_output([root / name], timeout=120))
+            samples[name].append(cpu() - start)
+        names.append(names.pop(0))
+    if len(answers) != 1:
+        sys.exit("checksum mismatch")
+    print("checksum", answers.pop().decode().strip())
+    for name, values in samples.items():
+        print(name, "CPU ms min/median/max",
+              *(round(1000*x, 3) for x in (min(values), median(values), max(values))))

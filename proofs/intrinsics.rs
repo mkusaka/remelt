@@ -259,7 +259,92 @@ fn comparisons() {
     assert_eq!(checked, 16128);
 }
 
+fn comparison_routes() {
+    use std::fmt::Write;
+    let mut checked = 0;
+    for w in [1u32, 8, 16, 32, 64] {
+        for out in [8u32, 16, 32, 64] {
+            for (op, pred) in [("scmp", "slt"), ("ucmp", "ult")] {
+                for n in 1..=16 {
+                    let params = (0..2 * n)
+                        .map(|i| format!("i{w} %a{i}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let mut ir = format!("define i{out} @f({params}) {{\n");
+                    let input = format!("<{n} x i{w}>");
+                    let output = format!("<{n} x i{out}>");
+                    for side in 0..2 {
+                        let mut prev = "zeroinitializer".to_string();
+                        for lane in 0..n {
+                            let k = side * n + lane;
+                            writeln!(
+                                ir,
+                                "%v{k} = insertelement {input} {prev}, i{w} %a{k}, i32 {lane}"
+                            )
+                            .unwrap();
+                            prev = format!("%v{k}");
+                        }
+                    }
+                    writeln!(ir,"%y = call {output} @llvm.{op}.v{n}i{out}.v{n}i{w}({input} %v{}, {input} %v{})",n-1,2*n-1).unwrap();
+                    for lane in 0..n {
+                        let text = format!(
+                            "{ir}%r = extractelement {output} %y, i32 {lane}\nret i{out} %r\n}}"
+                        );
+                        let mut m = parser::parse(&text).unwrap();
+                        for optimized in [false, true] {
+                            if optimized {
+                                opt::promote(&mut m);
+                                opt::narrow_unsigned(&mut m);
+                                opt::fold(&mut m);
+                            }
+                            let f = &m.functions[0];
+                            assert_eq!(f.args, vec![w; 2 * n]);
+                            assert_eq!(f.ret, out);
+                            assert_eq!(f.blocks.len(), 1);
+                            let mut terms = vec![None; f.regs];
+                            let mut seen = 0;
+                            for inst in &f.blocks[0] {
+                                let (dst, term) = match inst {
+                                    Cmp(d, name, bits, Reg(a), Reg(b)) => {
+                                        assert_eq!(*bits, w);
+                                        assert!(*a < n && *b == n + *a);
+                                        assert!(name == pred || name == "ne");
+                                        (*d, (*a, name.as_str()))
+                                    }
+                                    Select(d, Reg(c), Imm(neg), Reg(ne)) => {
+                                        assert_eq!(*neg, u64::MAX >> (64 - out));
+                                        let (i, tag) = terms[*c].unwrap();
+                                        assert_eq!(tag, pred);
+                                        assert_eq!(terms[*ne], Some((i, "ne")));
+                                        seen += 1;
+                                        (*d, (i, "result"))
+                                    }
+                                    Cast(d, name, bits, Reg(src), dest) if name == "bitcast" => {
+                                        assert_eq!((*bits, *dest), (out, out));
+                                        (*d, terms[*src].unwrap())
+                                    }
+                                    Nop | Ret(Some(Reg(_))) => continue,
+                                    _ => panic!("unexpected comparison lowering {inst:?}"),
+                                };
+                                assert!(dst >= 2 * n && terms[dst].replace(term).is_none());
+                            }
+                            assert_eq!(seen, n);
+                            let Some(Ret(Some(Reg(r)))) = f.blocks[0].last() else {
+                                panic!("missing return")
+                            };
+                            assert_eq!(terms[*r], Some((lane, "result")));
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(checked, 10880);
+}
+
 fn main() {
+    comparison_routes();
     unary_routes();
     println!("(set-logic QF_BV)");
     comparisons();

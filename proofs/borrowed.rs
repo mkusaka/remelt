@@ -99,5 +99,57 @@ proof fn read_window(off:int, len:int, offsets:Seq<int>, high:int, delta:int)
     let j = choose|i:int| 0 <= i < offsets.len() && offsets[i] == high;
     assert(offsets[j] == high);
 }
+
+// A zipped, affordable prefix stops strictly before the last iteration.
+// The guard uses the available whole chunks, not the requested count,
+// which can exceed the allocation or be too large to multiply by cost.
+proof fn scan_iteration(off:int, len:int, n:int, prefix:int, k:int, head:int, latch:int, fuel:int)
+    requires 0 <= off, off+prefix <= len <= 16777216,
+        0 < prefix < n <= u64::MAX, 0 <= k < prefix,
+        1 <= head <= 65, 1 <= latch <= 64,
+        prefix*(head+latch) <= fuel <= u64::MAX,
+    ensures
+        0 <= off+k < len,
+        off+k+1 <= len && off+k+1 <= i32::MAX,
+        4294967296+off+k+1 < 8589934592,
+        1 <= n-k-1 <= u64::MAX,
+        0 < k*(head+latch)+head <= (k+1)*(head+latch) <= prefix*(head+latch),
+        prefix*(head+latch) <= 2164260864,
+        0 <= fuel-(k+1)*(head+latch) == fuel-k*(head+latch)-head-latch,
+{
+    let cost = head + latch;
+    assert(0 <= k*cost && (k+1)*cost <= prefix*cost <= 2164260864) by(nonlinear_arith)
+        requires 0 <= k < prefix <= 16777216, 1 <= cost <= 129;
+    assert((k+1)*cost == k*cost+cost) by(nonlinear_arith);
+}
+
+// Each boolean is a total, independent lane predicate. An unsuccessful
+// speculative chunk commits no state, leaving that chunk to scalar code.
+spec fn scalar_scan(go: Seq<bool>, off:int, n:int, fuel:int, cost:int) -> (int,int,int)
+    decreases go.len()
+{
+    if go.len() == 0 || !go[0] || n <= 1 || fuel < cost { (off,n,fuel) }
+    else { scalar_scan(go.drop_first(),off+1,n-1,fuel-cost,cost) }
+}
+
+proof fn scan_prefix(go: Seq<bool>, off:int, n:int, fuel:int, cost:int)
+    requires go.len() < n, 0 < cost, go.len()*cost <= fuel,
+        forall|i:int| 0 <= i < go.len() ==> #[trigger] go[i],
+    ensures scalar_scan(go,off,n,fuel,cost) ==
+        (off+go.len(),n-go.len(),fuel-go.len()*cost),
+    decreases go.len()
+{
+    if go.len() > 0 {
+        let tail = go.drop_first();
+        assert(go[0]);
+        assert forall|i:int| 0 <= i < tail.len() implies #[trigger] tail[i] by {
+            assert(go[i+1]);
+        }
+        assert(go.len()*cost == tail.len()*cost+cost) by(nonlinear_arith)
+            requires go.len() == tail.len()+1;
+        assert(tail.len()*cost >= 0) by(nonlinear_arith) requires cost > 0;
+        scan_prefix(tail,off+1,n-1,fuel-cost,cost);
+    }
+}
 }
 fn main() {}

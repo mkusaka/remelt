@@ -92,8 +92,27 @@ holds at most 16 MiB. The highest byte accessed determines whether the
 whole read succeeds. `read_window` proves that bound for sparse and
 unordered offsets, including offsets beyond the last load in source order.
 
-[Verus](../proofs/borrowed.rs) checked six model functions with
-nine verified obligations. The
+For a two-block loop, the emitter can test 16 iterations at a time.
+The first block reads one to four byte streams. Its continuation
+predicate may use only constants and total operations on those bytes.
+The second block advances each pointer by one and decrements a 64-bit
+counter. These are the only loop-carried values. The emitter places
+the grouped check on the single
+external edge into the loop, after assigning its PHIs. The backedge
+resumes scalar execution without repeating a failed check on each byte.
+Counts below 64 stay scalar. After checking the slices and the budget
+for 16 iterations, the view evaluates the first 16 lanes in order,
+stopping at the first failing predicate. Later chunks advance only when
+all lanes continue. The view deducts fuel only for iterations that can
+skip both blocks. The stopping iteration and final iteration run in
+the original order, preserving exit PHIs and the charge for early return.
+`scan_iteration` proves the bounds on offsets, counters and fuel.
+`scan_prefix` proves by induction that a fully continuing prefix leaves
+the same pointers, count and fuel as successive scalar iterations. These
+proofs assume independent lane predicates and the validated recurrence.
+
+[Verus](../proofs/borrowed.rs) checked eight model functions with
+16 verified obligations. The
 `stream_range` and `stream_charge` proofs cover address and lane bounds,
 the final counter comparison, the charge product and the residual budget
 at each prefix. The remaining three cover the
@@ -228,3 +247,65 @@ previous 128-register limit had excluded the 254-register function from
 the borrowed path. These figures include both the eligibility change
 and coalescing byte loads. Variation on the shared host was substantial.
 They apply to the checksum routine alone, outside the compression pipeline.
+
+## Early exits in musl
+
+Run `python3 scripts/bench-scan.py MEMCMP_C BASELINE CANDIDATE`
+with the pinned musl source from [the region test](../scripts/compat-regions.sh).
+Clang 19.1.7 emits one IR file with `-O3 -fno-builtin` and a renamed
+symbol. Clang compiles it at `-O3` for the native reference. Both remelt
+binaries use `--opt` and Ohm 1.100.0-18 compiles the generated code at
+`-O`. The region calls get 100,000 fuel units each.
+
+These measurements used the initial version with the check in the loop.
+Nine processes per mode rotated order. Each process ran 8,192 comparisons
+in one 8 KiB region. The previous checksum selects a length between 3,841
+and 4,096. Equal ranges alternate with a difference in the final byte.
+All processes returned checksum 352190464.
+
+| CPU milliseconds per process | Minimum | Median | Maximum |
+| --- | ---: | ---: | ---: |
+| Clang compiling musl | 39.059 | 85.771 | 125.782 |
+| Scalar view | 84.443 | 115.606 | 272.554 |
+| Grouped view | 4.455 | 9.579 | 34.889 |
+
+The shared host produced considerable timing variation. This comparison
+measures the scalar musl source and long matching prefixes. System libc
+implementations may use architecture-specific instructions. Small spans
+and differences near the start provide fewer opportunities to skip work.
+
+### Short spans, early mismatches and aliasing
+
+Run `python3 scripts/bench-scan.py --cases MEMCMP_C BASELINE CANDIDATE`.
+Optional intermediate compilers go between the baseline and candidate.
+All versions use the same musl IR. The first range starts at offsets
+1 through 28 in an 8,256-byte allocation. The second starts 4,096 bytes
+later except in the aliasing cases. A deterministic pseudorandom sequence
+controls offsets, lengths and mismatch positions. Each call checks its
+result against the expected byte difference before accumulating a
+checksum. All checksums agreed for each workload.
+
+The scalar version emitted 37,878 bytes of Rust and the final version
+38,529 bytes, an increase of 651 bytes. GNU `size` reported 322,477 and
+323,418 bytes of text respectively, including the same driver and runtime.
+
+Each column gives median process CPU milliseconds for 15 runs with
+rotating case and compiler order. The intermediate versions checked
+only on loop entry. They grouped the first chunk immediately above
+16 bytes or starting at 64 bytes. The final version also starts at
+64 bytes and evaluates the first chunk one lane at a time.
+
+| Workload | Calls | Scalar | Above 16 | At least 64 | Final |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0–15 bytes | 450,000 | 29.975 | 26.335 | 35.160 | 29.488 |
+| 17–63 bytes | 450,000 | 46.740 | 47.211 | 65.198 | 51.889 |
+| 4,096 bytes, mismatch at 0–15 | 450,000 | 27.000 | 41.608 | 45.041 | 24.765 |
+| 17–4,096 bytes, random mismatch | 14,000 | 31.373 | 7.552 | 6.665 | 7.096 |
+| 4,096 bytes, identical pointers | 6,000 | 61.769 | 5.341 | 7.589 | 5.339 |
+| 4,096 bytes, one-byte overlap shift | 6,000 | 53.691 | 6.207 | 8.476 | 6.864 |
+
+The final version avoided repeated chunk probes after an early mismatch.
+For 17–63 bytes its median was still 11% above the scalar baseline.
+The ranges overlapped substantially on the shared host, from 21.168
+through 94.353 ms for scalar and 31.575 through 91.659 ms for final.
+No speedup is assumed for these short inputs.

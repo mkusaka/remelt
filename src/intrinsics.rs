@@ -101,12 +101,23 @@ impl Decoder<'_, '_> {
             c.next()?;
         }
         c.end()?;
-        let [a, b] = args;
+        let dst = self.define(dst, ret)?;
+        self.compare_lane(dst, ret.integer()?, bits, signed, args)
+    }
+
+    pub(super) fn compare_lane(
+        &mut self,
+        dst: usize,
+        out: u32,
+        bits: u32,
+        signed: bool,
+        [a, b]: [Val; 2],
+    ) -> Parsed<Inst> {
         let predicate = if signed { "slt" } else { "ult" };
         let lt = self.scalar_temp(|r| Inst::Cmp(r, predicate.into(), bits, a, b))?;
         let ne = self.scalar_temp(|r| Inst::Cmp(r, "ne".into(), bits, a, b))?;
-        let negative = Val::Imm(crate::runtime::mask(ret.integer()?));
-        Ok(Inst::Select(self.define(dst, ret)?, lt, negative, ne))
+        let negative = Val::Imm(crate::runtime::mask(out));
+        Ok(Inst::Select(dst, lt, negative, ne))
     }
 
     pub(super) fn integer_intrinsic(
