@@ -6,6 +6,9 @@ use remelt::{
 };
 use std::{fmt::Write, fs, path::Path};
 
+#[path = "abi_host.rs"]
+mod host;
+
 const BUILD: &str = include_str!("build_abi.py");
 
 fn types(s: AbiScalar) -> (&'static str, &'static str) {
@@ -30,6 +33,16 @@ pub fn emit(dir: &Path, ir: &str, module: &Module, mut rust: String) -> Result<(
     let mut header = String::from(
         "#ifndef REMELT_H\n#define REMELT_H\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n\
          enum { REMELT_OK = 0, REMELT_OUT_OF_FUEL = 1, REMELT_TRAP = 2 };\n",
+    );
+    let mut host_header = String::from(
+        r#"#ifndef REMELT_HOST_H
+#define REMELT_HOST_H
+#include "remelt.h"
+#include <stddef.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+"#,
     );
     let mut symbols = String::new();
     let mut native = String::from(
@@ -63,6 +76,13 @@ pub fn emit(dir: &Path, ir: &str, module: &Module, mut rust: String) -> Result<(
     {
         rust.push_str(include_str!("abi_buffer.rs"));
         header.push_str(BUFFER_HEADER);
+        host_header.push_str(host::HEADER);
+        rust.push_str(include_str!("abi_spans.rs"));
+        if rust.contains("fn region_entry(") {
+            rust.push_str(include_str!("abi_span_pure.rs"));
+        } else {
+            rust.push_str(include_str!("abi_span_machine.rs"));
+        }
         for op in ["new", "write", "read", "free", "size", "store", "load"] {
             writeln!(symbols, "{op} remelt_buffer_{op}").unwrap();
         }
@@ -130,7 +150,7 @@ fn remelt_region_pointer(offset: u64) -> RegionArg {
                 write!(bits, "a{j}{to_bits} as u64,").unwrap();
             }
         }
-        let name = sig.name;
+        let name = &sig.name;
         let mut fields = String::new();
         let mut c_fields = String::new();
         let mut output = String::new();
@@ -157,6 +177,9 @@ fn remelt_region_pointer(offset: u64) -> RegionArg {
             ),
             [0] if buffers.contains(&i) => format!(
                 r#"remelt_stage(id, |bytes| Some(buffer_{i}(bytes,&[{bits}],fuel))).unwrap_or(Err("invalid buffer"))"#
+            ),
+            [position] if buffers.contains(&i) => format!(
+                r#"remelt_stage(id, |bytes| Some(buffer_at_{i}::<{position}>(bytes,&[{bits}],fuel))).unwrap_or(Err("invalid buffer"))"#
             ),
             [position] => format!(
                 r#"remelt_stage(id, |bytes| Some(run_with_buffer_at::<{position}>({name:?},bytes,&[{bits}],fuel))).unwrap_or_else(|| Err("invalid buffer".into()))"#
@@ -187,6 +210,7 @@ pub extern "C" fn remelt_bridge_{i}_export({params})->RemeltResult{i}{{
         ).unwrap();
         writeln!(symbols, "{i} {prefix}_{name}").unwrap();
         if !sig.pointers.is_empty() {
+            host::emit(&mut rust, &mut host_header, i, &sig);
             if rust.len() > 32 * 1024 * 1024 {
                 return Err("C ABI output too large".into());
             }
@@ -244,10 +268,12 @@ pub extern "C" fn remelt_bridge_{i}_native({native_params})->{r}{{
     sessions.push_str("#ifdef __cplusplus\n}\n#endif\n#endif\n");
     native.push_str("#ifdef __cplusplus\n}\n#endif\n#endif\n");
     aliases.push_str("#endif\n");
+    host_header.push_str("#ifdef __cplusplus\n}\n#endif\n#endif\n");
     fs::create_dir(dir).map_err(|_| "cannot create C ABI output (choose a new directory)")?;
     for (file, text) in [
         ("lib.rs", rust.as_str()),
         ("remelt.h", header.as_str()),
+        ("remelt_host.h", host_header.as_str()),
         ("remelt_native.h", native.as_str()),
         ("remelt_sessions.h", sessions.as_str()),
         ("remelt_aliases.h", aliases.as_str()),

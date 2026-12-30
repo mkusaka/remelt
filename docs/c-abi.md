@@ -152,13 +152,89 @@ One pointer argument and a scalar or void return use the buffer API below.
 Two or more pointer arguments, or a pointer return with at least one
 pointer argument, use the shared region API. Pointer returns without a
 pointer argument and non-default address spaces are skipped.
-Use `exports.txt` to review the complete list. Emission fails when there
+Use `exports.txt` for the primary symbols and the generated headers for
+additional entry points. Emission fails when there
 are no eligible functions. Synthesized helpers are never appended to it.
 
 This interface does not preserve the original exported symbol names, native
 pointer layouts, callbacks, cross-thread shared state or variadic ABI. It does not allow
 an LLVM module to call arbitrary host functions. The [input restrictions](frontend.md)
 and [security policy](../SECURITY.md) still apply.
+
+## Calling with bounded C arrays
+
+Include `remelt_host.h` from a newly generated package. The archive
+builder exports the wire calls in the default build. A C or C++ caller
+uses `remelt_host_call_NAME(fuel, ...)`. The parameter order is the
+original order. Replace each pointer with one of the following descriptors.
+
+| Constructor | Meaning |
+| --- | --- |
+| `remelt_input(base, length, offset)` | An initialized input array. A changed output byte traps the call. |
+| `remelt_inout(base, length, offset)` | An initialized array that may be updated on success. |
+| `remelt_null()` | A guest null pointer. |
+
+Lengths and offsets are in bytes. The caller must supply live storage
+of the stated size, writable for in/out arrays. C cannot infer or validate
+the accessible extent of a non-null address. Use ordinary array storage
+with exclusive access for the duration of the call. These helpers are
+not async-signal-safe. The C object must not contain host addresses that
+the guest expects to dereference. No host pointers cross into Rust.
+
+For a translated `uint8_t *shift_bytes(uint8_t *, const uint8_t *, uint64_t)`
+that returns the destination of a memmove, a caller can use
+
+```c
+#include "remelt_host.h"
+int example(void) {
+    uint8_t bytes[] = {1, 2, 3, 4};
+    struct remelt_host_pointer r = remelt_host_call_shift_bytes(
+        1000, remelt_inout(bytes, sizeof bytes, 1),
+        remelt_inout(bytes, sizeof bytes, 0), 3);
+    return r.status || r.value != bytes + 1 ||
+           bytes[0] != 1 || bytes[1] != 1 || bytes[2] != 2 || bytes[3] != 3;
+}
+```
+
+For aliasing arguments describe the same base, length and access mode
+with different offsets. Do not describe overlapping subarrays as
+separate objects. The wrapper rejects observed overlaps and inconsistent
+descriptors. It uses the Linux flat address model for this check. Two
+independent arrays become separate guest allocations. A guest cannot
+reach the next allocation by incrementing the offset of the first.
+One-past offsets may be formed but cannot be dereferenced. Use a
+non-null base for a non-null empty array. The interface preserves alias
+relationships within one object, not placement or ordering across
+different objects.
+
+Scalar and void calls return the usual checked result. Pointer calls
+return `struct remelt_host_pointer` containing a status and a
+`const uint8_t *value`. Only null or an address through one-past a
+supplied array is accepted. Compare the result with the caller's array
+addresses. The returned pointer has the caller's original lifetime.
+An invalid result, uninitialized output byte, input-only final content
+change, guest trap or exhausted guest budget prevents all output copies.
+Input-only validation checks final content. It does not prohibit temporary
+guest writes that are restored before return.
+
+The wrapper acquires the thread's single staging handle for the duration
+of the call and releases it on every return path. A live handle causes
+a trap without disturbing the existing data. The combined distinct
+extent limit is 16 MiB and guest initialization and stack allocations
+also need memory. Each distinct byte costs one input and one output
+fuel unit. C-side copying is outside fuel. Host adapters start with
+fresh guest state. The lower-level handle API below remains available
+for repeated operations on one staged region.
+
+`remelt_span_call_NAME` is the internal by-value bridge used by the
+inline wrappers. Its wire representation is not a public C prototype
+for the original function. Two separate arrays need different guest
+IDs even in small leaf functions, so this package uses the general
+memory implementation for memory-bearing modules. Register-only
+programs keep virtual tokens and the same validation and transfer
+charges. Use the [native differential test](../tests/abi.rs) to exercise
+argument positions, multiple allocations, aliases, null, one-past
+and rejected transfers with both Clang optimization levels.
 
 ## Checked byte buffers
 

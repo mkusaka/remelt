@@ -45,7 +45,7 @@ A matching digest alone proves no property.
 The [result checker](../scripts/check-proof-results.py) also compares
 the per-unit Verus counts and the names and totals from Kani logs to
 the inventory. This revision expects 231 obligations in 31 units and
-50 Kani harnesses in 56 executions. Three lane proofs run in both
+52 Kani harnesses in 58 executions. Three lane proofs run in both
 emission modes and the [parity proof](compat-compiler-rt.md) runs four times. CI requires successful exits and matching logs.
 The parser depends on the pinned tool versions. Review changes to
 summary formats before accepting new evidence.

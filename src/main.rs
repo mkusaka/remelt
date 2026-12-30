@@ -290,7 +290,11 @@ fn cli() -> Result<(), String> {
             println!("{expected}");
         }
         _ => {
-            let source = codegen::generate(&module)?;
+            let source = if output_format == "c-abi" {
+                codegen::generate_for_spans(&module)?
+            } else {
+                codegen::generate(&module)?
+            };
             if let Some(out) = output {
                 if compare {
                     check_output(Path::new(&out), &source)?;

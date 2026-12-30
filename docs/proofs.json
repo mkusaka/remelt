@@ -150,6 +150,16 @@
           "name": "checked_buffer_words",
           "scope": "Eight-byte buffer with arbitrary u64 value and offset and u8 transfer width. Check little-endian words, rejected transfers and untouched bytes.",
           "unwind": 12
+        },
+        {
+          "name": "checked_span_alias_and_extent",
+          "scope": "Generated host ABI layout with one two-byte mutable allocation, an arbitrary second wire descriptor and zero through 255 additional bytes. Accept exactly null, a matching alias or the next independent allocation with checked offset and extent. Excludes C pointers and host memory.",
+          "unwind": 12
+        },
+        {
+          "name": "checked_span_pointer_result",
+          "scope": "Pointer returns for two groups of arbitrary u32 lengths and an arbitrary returned word. Accept null and addresses through one-past each group. Verify the returned token is unchanged.",
+          "unwind": null
         }
       ]
     },
@@ -851,7 +861,7 @@
       "tool": "Z3 4.16.0",
       "source": "proofs/validate.py",
       "kind": "translation_validation",
-      "scope": "Compare typed LLVM acyclic integer graphs with optimized rustc fixed-entry consumers for all defined inputs at maximum fuel. Require nonempty source domain and reject unsupported syntax."
+      "scope": "Check closed integer graphs against optimized rustc fixed entries, including bounded loops with a separate proof that no valid path exceeds the limit. Require nonempty source domain at maximum fuel."
     }
   ],
   "reviewed_sources": {
@@ -862,11 +872,11 @@
     "src/buffer.rs": "9ed9c8461339929ed867416e1b8c02cd0d0251ac60c03c0109e37750c70e4943",
     "src/buffer_position.rs": "0a67260cb596576a8c8f868d5ef511edee50c7b23bdb62b93dc7bc4a491dbbdc",
     "src/cleanup.rs": "83962d558b118842d8f57d5839bc8b9ae14651629ccb1a50331cbbb7ca311e2b",
-    "src/codegen.rs": "f98ef8be872b6999370e2f033f99fc9da4e3e1c1e6c6c15dfda2aef38f94e37f",
+    "src/codegen.rs": "24f1b3596e13d234118ca3b54e0397c7f402e0212128c8b3b76c12ed5bef778d",
     "src/counted.rs": "f8692dabbfdad1661ecc8910fed00d724b23c323221c82aed2aec5faa9c77135",
     "src/dag.rs": "d1e9a03d54661528fab9eab6bd41797aa6d3ae094cfccbc0ceb1f58b56872b00",
     "src/dominance.rs": "db12e57a2764e8913b2a93f3d9afe5ea130974900fdcb799588932ebdbaa735c",
-    "src/driver/abi.rs": "107b1aaeeb80a2472e1e54c75c397d4191d307d8995c52e4651d43474d98287c",
+    "src/driver/abi.rs": "a48c2e111c1e274ae47ba2a517201493c439c5819fa451a10e828e735ba6f2c3",
     "src/driver/abi_atomic.rs": "4f382f929b5abcd3fa4eee84cccd1fb825bae6e762ca947039330e366421c23b",
     "src/driver/abi_buffer.rs": "fcdacf792a9f024b720210e4a567ef6811c12982c4dac21af162180a3b43d530",
     "src/driver/abi_handle.rs": "56427de256b25bcef8f610556185ef6aac6ee0eb2612e42bb00eeb43b7a44903",
@@ -882,7 +892,7 @@
     "src/leaf_index.rs": "cd5e7419be53feab3faaa04c19746aa83d91d938c261458a287733524e8d4d90",
     "src/lib.rs": "9401f126b3064d6a8b0af18c89999a4540ecf432a7c2a555fbda1b3c97226dde",
     "src/libc.rs": "60a2eeb3c7a0bc7f5015c16fbe974b9962dc58c391c162582a7ced3236ce4a39",
-    "src/main.rs": "8fba2e60669c306e27049f1a2e76588ead7f9e7d8a49b98333b8ee232894ad64",
+    "src/main.rs": "69ed7c89379349b9ea81506be05a3d39340b74e373683547af349fe4ea170884",
     "src/opt.rs": "581e7713f3f0f1fd9d14f872a8fdcb38b5325db305509bba72cd0cc77d6e65e0",
     "src/parser.rs": "5e07c1d682166d9ebe3f11f8b9492a1fd3203b5a69bbecf15334083923463e46",
     "src/poison.rs": "966133bced55777714fac07c57b375aae4bf1e51133f3dff5e6e5a15b2da933e",
@@ -894,7 +904,7 @@
     "src/variadic.rs": "b161823f571a3258b25da25886876a17a4a4518df52ded9586b1ba145638bc85",
     "src/vector.rs": "f7da38efb1ebee6720abf5b975b24e36cdbb7f4e8b870214646ce819a338223a",
     "src/libc.ll": "d732b21500ee0c4a5a737b7aaa076c3651c9077a94ee89176483f95deabfc48d",
-    "src/driver/build_abi.py": "0db44d16fcf9b99c33c8635a1474080cf2c7b1083882ca515c2959d57f2c17d5",
+    "src/driver/build_abi.py": "260b27ef1bddca4d34a68fb0eea5426080dc2dbc4574bd276239f3d2570a205f",
     "proofs/atomic.rs": "169c00cfb4161470b940c8e6abd4d4fdf8c182cde363523a9de2e7f41d7225ab",
     "proofs/borrowed.rs": "652ebf5f154789d398d86c56ddd8fd61d7cc34e820b0e3531622c8ca13509218",
     "proofs/byte_scan.rs": "188869fc95661dd5bd1fc05759009406b66a2b23cdebcaec22b7fafe215ddafd",
@@ -936,7 +946,7 @@
     "proofs/runtime.py": "561cd5820f01ec04628302de715be036dd6c0f6afd7ce0d6bb56b6970a5b6bdd",
     "proofs/scalar.py": "191576332c99febcffab9a7dc79c6e923e3db87cfa4ccfe8896282c5d6b98757",
     "proofs/variadic.py": "fca3d93073900ed67d4b86224cce991d9e2208e7213e462ffbd6b3399840b487",
-    "scripts/prove-abi.sh": "fc3a083cfaa467fd5225d143a8c8e1616f3c1c4f0585df466c68afcf94088544",
+    "scripts/prove-abi.sh": "3cfa0ae35aa1b4757fa620ff4e7b64b967abe6c7e8c790de2555ff683aba40df",
     "scripts/prove-arithmetic.sh": "37c649365aab78a2fdcee7cbc5f23a3f7581626e438091cc7d68e7ae62d76e3d",
     "scripts/prove-atomic.sh": "38d9ef3d905da7c5e0a96e4dd9ee16c3c81ffc319bda4f353037c651cb745ff4",
     "scripts/prove-buffer.sh": "c4f0ffc0ba6ca4b7cc97242e537646f593c654a33b5a54c5049bc972aee81ecf",
@@ -959,7 +969,11 @@
     "scripts/prove-symbolic.sh": "ca74341e691df3765709c87fde67d346e38c81b1d5302fcdae4db178f14701b1",
     "scripts/prove-vector.sh": "82d5b952c823c80a5376f2166b498eb96318b54fb9323d848c2d7f070e78f937",
     "src/callbr.rs": "77245fb9d6dc78e5d055b7ec4a8f6d983bd03924d3bf772c764c1fbaf5f30f55",
-    "proofs/validate.py": "85d6ed96dbe02b374666b0f2f5dedcb866848ec47b12bfb38caef4c460c4176e"
+    "proofs/validate.py": "115f5e9535bc5c5af009c58dd4b2acb8515f93487635ad5ac42f5e770a97cdfb",
+    "src/driver/abi_spans.rs": "63fb43b272debc4e39fc558ba1cb9eb51c665342ad23d5b87f2f30cdeba823d9",
+    "src/driver/abi_span_pure.rs": "66c02cae0ba5a17e60b8f6b9b71ba403a591c994779e56fb3ad4b379a1844cf4",
+    "src/driver/abi_span_machine.rs": "969a0e5537ef3c9b1018910e3f0a946b9df401dbdc0469cd3aba644f633b7814",
+    "src/driver/abi_host.rs": "f327d435879dda8efad559a543a8fd1d78b632316de844b449e4da5a7d78b3d2"
   },
   "not_proven": [
     "Universal correctness of arbitrary LLVM input, parsing, code generation or lowering.",

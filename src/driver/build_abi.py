@@ -32,6 +32,8 @@ def main():
         if not match or (match[1], "export") in exports or match[2] in exports.values():
             sys.exit("Invalid C export list")
         exports[match[1], "export"] = match[2]
+        if match[2].startswith(("remelt_buffer_call_", "remelt_region_call_")):
+            exports[match[1], "span"] = "remelt_span_call_" + match[2].split("_call_", 1)[1]
         if args.native and match[2].startswith("remelt_call_"):
             exports[match[1], "native"] = match[2].replace("remelt_call_", "remelt_native_", 1)
         if args.sessions and match[2].startswith("remelt_call_"):
@@ -57,7 +59,7 @@ def main():
         ], check=True)
         mapping = {}
         for symbol in symbols(archive):
-            m = re.fullmatch(r"_R\w+remelt_bridge_([0-9]+|new|write|read|free|size|store|load|open|close)_(export|native|session)(?:B\w+)?", symbol)
+            m = re.fullmatch(r"_R\w+remelt_bridge_([0-9]+|new|write|read|free|size|store|load|open|close)_(export|native|session|span)(?:B\w+)?", symbol)
             if m:
                 if m.groups() not in exports or m.groups() in mapping:
                     sys.exit("Unexpected or duplicate Rust bridge symbol")
@@ -68,7 +70,7 @@ def main():
         names.write_text("".join(f"{mapping[i]} {name}\n" for i, name in exports.items()))
         result = Path(work) / "result.a"
         subprocess.run(["objcopy", f"--redefine-syms={names}", archive, result], check=True)
-        if sorted(s for s in symbols(result) if s.startswith(("remelt_call_", "remelt_native_", "remelt_buffer_", "remelt_region_", "remelt_session_"))) != sorted(exports.values()):
+        if sorted(s for s in symbols(result) if s.startswith(("remelt_call_", "remelt_native_", "remelt_buffer_", "remelt_region_", "remelt_session_", "remelt_span_"))) != sorted(exports.values()):
             sys.exit("C symbol list does not match the generated header")
         os.link(result, "libremelt.a")
 

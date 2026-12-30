@@ -124,6 +124,73 @@ static void *other_thread(void *unused) {
 #endif
     return 0;
 }
+#include "remelt_host.h"
+#include <string.h>
+uint8_t scatter(uint8_t *, uint8_t, const uint8_t *, const uint8_t *);
+uint8_t *shift_bytes(uint8_t *, const uint8_t *, uint64_t);
+static void check_host(void) {
+    uint8_t a[9] = { 0, 1, 2, 3, 4, 5, 6, 7, 8 };
+    uint8_t expected[9];
+    const uint8_t b[9] = { 10, 20, 30, 40, 50, 60, 70, 80, 90 };
+    struct remelt_span x = remelt_inout(a, sizeof a, 0);
+    struct remelt_span y = remelt_input(b, sizeof b, 0);
+    struct remelt_span end = remelt_input(b, sizeof b, sizeof b);
+    assert(remelt_host_call_middle(1000, 2, y, 3).value == 2*257u + 10 + 3);
+    assert(remelt_host_call_last(1000, 51, 9, x).status == REMELT_OK);
+    assert(a[0] == 42);
+    assert(remelt_host_call_last(1000, 1, 0, y).status == REMELT_TRAP);
+    assert(remelt_host_call_middle(1000, 2, end, 3).status == REMELT_TRAP);
+    assert(remelt_host_call_middle(1000, 2, remelt_null(), 3).status == REMELT_TRAP);
+    assert(remelt_host_call_nullable(1000, remelt_null(), end, 123).value == 123);
+    assert(remelt_host_call_direction(1000, x, 1.5f, x).value == 1.5f);
+    assert(remelt_host_call_direction(1000, x, 1.5f, y).value == -1.5f);
+    assert(remelt_host_call_pass_through(1000, end).value == b + sizeof b);
+    struct remelt_host_pointer none = remelt_host_call_pass_through(1000, remelt_null());
+    assert(none.status == REMELT_OK && none.value == NULL);
+    assert(remelt_host_call_pass_through(1000, remelt_inout(a, 0, 0)).value == a);
+    assert(remelt_host_call_pass_through(1000, remelt_input(b, 9, 10)).status == REMELT_TRAP);
+    assert(remelt_host_call_pass_through(1000, remelt_input(NULL, 1, 0)).status == REMELT_TRAP);
+    assert(remelt_host_call_pass_through(1000, remelt_input(b, UINT64_MAX, 0)).status == REMELT_TRAP);
+    assert(remelt_host_call_direction(1000, x, 1.5f, remelt_input(a, 9, 1)).status == REMELT_TRAP);
+    assert(remelt_host_call_direction(1000, x, 1.5f, remelt_inout(a, 8, 1)).status == REMELT_TRAP);
+    assert(remelt_host_call_direction(1000, x, 1.5f, remelt_inout(a+1, 8, 1)).status == REMELT_TRAP);
+
+    memcpy(expected, a, sizeof a);
+    for (unsigned i=0; i<256; ++i) {
+        struct remelt_span p = remelt_inout(a, sizeof a, i % 9);
+        struct remelt_result_scatter s = remelt_host_call_scatter(1000, p, i, y, p);
+        uint8_t v = scatter(expected + i%9, i, b, expected + i%9);
+        assert(s.status == REMELT_OK && s.value == v);
+        assert(memcmp(expected, a, sizeof a) == 0);
+    }
+    for (unsigned i=0; i<9; ++i) {
+        struct remelt_span p = remelt_inout(a, sizeof a, i);
+        struct remelt_host_pointer r = remelt_host_call_shift_bytes(1000, p, x, 9-i);
+        assert(shift_bytes(expected + i, expected, 9-i) == expected + i);
+        assert(r.status == REMELT_OK && r.value == a+i);
+        assert(memcmp(expected, a, sizeof a) == 0);
+    }
+    struct remelt_host_pointer copied = remelt_host_call_shift_bytes(1000, x, y, 9);
+    assert(copied.status == REMELT_OK && copied.value == a && !memcmp(a, b, 9));
+    /* The first output write must roll back if another allocation traps. */
+    assert(remelt_host_call_scatter(1000, x, 77, y, end).status == REMELT_TRAP);
+    assert(remelt_host_call_scatter(0, x, 77, y, x).status == REMELT_OUT_OF_FUEL);
+    assert(remelt_host_call_foreign_result(1000, x).status == REMELT_TRAP);
+    /* Independent ranges must not become one linearly accessible array. */
+    assert(remelt_host_call_shift_bytes(1000, x, y, 10).status == REMELT_TRAP);
+    assert(!memcmp(a, b, 9));
+    uint64_t occupied = remelt_buffer_new(4);
+    assert(occupied && remelt_host_call_scatter(1000, x, 77, y, x).status == REMELT_TRAP);
+    assert(remelt_buffer_size(occupied) == 4);
+    /* Wire calls independently reject forged group numbers, aliases and extents. */
+    struct remelt_wire_span first = {UINT64_C(1) << 32, 4};
+    struct remelt_wire_span invalid = {UINT64_C(2) << 32, 4};
+    assert(remelt_span_call_pass_through(1000, occupied, invalid).status == REMELT_TRAP);
+    invalid.token = first.token;
+    invalid.extent = 3;
+    assert(remelt_span_call_direction(1000, occupied, first, 1.5f, invalid).status == REMELT_TRAP);
+    assert(remelt_buffer_free(occupied) == REMELT_OK);
+}
 static void check_regions(void) {
     uint64_t id = remelt_buffer_new(4);
     uint8_t data[] = { 9, 10, 11, 12 };
@@ -218,6 +285,7 @@ static void check_copies(void) {
     assert(remelt_buffer_copy_out(id, 0, NULL, 0) == REMELT_TRAP);
 }
 int main(void) {
+    check_host();
     check_regions();
     check_copies();
     assert(remelt_buffer_new(UINT64_MAX) == 0);
@@ -335,6 +403,32 @@ int main(void) {
             assert!(!declarations.contains("scatter"));
         }
         assert!(!text.contains("#[unsafe"));
+        fs::write(
+            root.join("include.cpp"),
+            r#"#include "package/remelt_host.h"
+int main() {
+    uint8_t bytes[] = {1, 2};
+    auto span = remelt_inout(bytes, sizeof bytes, 0);
+    auto result = remelt_host_call_pass_through(100, span);
+    return result.status || result.value != bytes;
+}
+"#,
+        )
+        .unwrap();
+        ok(
+            root,
+            "clang",
+            &[
+                "-x",
+                "c++",
+                "-std=c++17",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-fsyntax-only",
+                "include.cpp",
+            ],
+        );
         let define = if level == "-O2" {
             ok(
                 root,
@@ -514,6 +608,12 @@ fn main() {
     let handle = remelt_bridge_new_export(2);
     let actual = remelt_bridge_0_export(100,20,handle,9);
     assert_eq!((actual.status,actual.value),(0,expected));
+    let span = RemeltWireSpan { token: (1u64 << 32) + 2, extent: 2 };
+    let positioned = remelt_bridge_0_span(100,handle,20,span,9);
+    assert_eq!((positioned.status,positioned.value),(0,expected + 2));
+    let invalid = RemeltWireSpan { token: span.token + 1, ..span };
+    assert_eq!(remelt_bridge_0_span(100,handle,20,invalid,9).status,2);
+    assert_eq!(remelt_bridge_0_span(1,handle,20,span,9).status,1);
     assert_eq!(remelt_bridge_free_export(handle),0);
 }
 "#,

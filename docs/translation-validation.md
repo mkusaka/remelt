@@ -8,6 +8,7 @@ is an ordinary, unedited LLVM assembly module.
 clang -O2 -S -emit-llvm probe.c -o probe.ll
 python3 -B proofs/validate.py target/debug/remelt z3 probe.ll
 python3 -B proofs/validate.py target/debug/remelt z3 probe.ll --function choose
+python3 -B proofs/validate.py target/debug/remelt z3 loop.ll --max-blocks 20
 ```
 
 A successful default invocation checks every definition, in source order,
@@ -28,9 +29,10 @@ u64 vector. The checker requires at least one defined input for each entry.
    the reference with LLVM. Run Remelt twice on the unmodified snapshot.
 2. For each mode and selected function, check its generated name constant.
    Compile the generated Rust and a fixed-arity consumer with rustc at
-   optimization level 3. Pass `u64::MAX` as fuel and unwrap the result.
-   Reject a consumer with residual memory accesses, panic calls, unknown
-   calls, loops or any unrecognized instruction.
+   optimization level 3. Pass `u64::MAX` as fuel and encode a successful
+   return as a zero-extended u128. Encode traps as 2^64 so no valid value
+   can mask a trap. Reject a consumer with residual memory accesses,
+   panic calls, unknown calls or any unrecognized instruction.
 3. Independently parse the typed reference and consumer LLVM graphs. Build
    a bit-vector formula using edge predicates for branches and simultaneous
    PHI selection. Track poison through arithmetic, casts, comparisons and
@@ -41,9 +43,22 @@ u64 vector. The checker requires at least one defined input for each entry.
    target result. Require SAT followed by UNSAT. A timeout, unsupported
    form or unexpected answer fails validation.
 
+## Loops and proof of coverage
+
+By default the verifier processes acyclic graphs in topological order.
+For cyclic graphs supply `--max-blocks N` with N from 1 through 256. This
+counts all visited basic blocks, including entry and return. The verifier
+tracks separate path environments and reads PHI operands simultaneously
+from each predecessor snapshot. It requires an additional UNSAT answer
+before the domain and equivalence checks. No live source path may pass
+the bound. No target path for a defined source input may pass it either.
+This proves coverage for that input module and limit. Increasing N can
+help if the optimized consumer uses more blocks than the source.
+Exploration above 2,048 block visits per graph fails without a result.
+
 ## Scope and trust
 
-The accepted graphs are closed, acyclic and use scalar integer arguments
+The accepted graphs are closed and use scalar integer arguments
 and returns of widths 1 through 64. Supported operations include arithmetic,
 bitwise logic, shifts, division, remainder, integer extensions and truncation,
 comparisons, min/max, select, branches and PHI nodes. The checker handles
@@ -60,7 +75,9 @@ calling conventions, memory effects or unwinding. Keep the independent
 native differential tests and bounded fuel checks.
 
 The no-file invocation used by CI checks a composed arithmetic function and
-a branching function with a PHI, recompiles a deliberately changed arithmetic
+a branching function with a PHI and a counted loop. It recompiles a deliberately changed arithmetic
 emission and requires a counterexample for each mode. The controls also check
 that a stricter target with latent poison is rejected and that poison in an
-unselected arm does not invalidate the chosen value.
+unselected arm does not invalidate the chosen value. An intentionally
+insufficient loop bound must yield a live path even when comparing a
+graph with itself.

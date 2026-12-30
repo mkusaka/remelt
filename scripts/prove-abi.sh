@@ -33,6 +33,53 @@ IR
 cat >> generated/lib.rs <<'RS'
 
 #[kani::proof]
+#[kani::unwind(12)]
+fn checked_span_alias_and_extent() {
+    // The initial allocation is mutable, two bytes long and starts at offset 0.
+    let first = RemeltWireSpan { token: 1u64 << 32, extent: 2 };
+    let token: u64 = kani::any();
+    let extent: u64 = kani::any();
+    let second = RemeltWireSpan { token, extent };
+    let extra: u8 = kani::any();
+    let size = 2 + usize::from(extra);
+    let ranges = remelt_span_layout(&[first, second], size);
+    let null = token == 0 && extent == 0;
+    let alias = (1u64 << 32..=(1u64 << 32) + 2).contains(&token) && extent == 2;
+    let independent = (2u64 << 32..=(2u64 << 32) + u64::from(extra)).contains(&token)
+        && (extent == u64::from(extra) || extent == (1u64 << 63) + u64::from(extra));
+    assert_eq!(ranges.is_ok(), (extra == 0 && (null || alias)) || independent);
+    if let Ok(groups) = ranges {
+        assert_eq!(groups.len(), if independent { 2 } else { 1 });
+        assert_eq!(groups[0].start, 0);
+        assert_eq!(groups[0].end, 2);
+        assert!(!groups[0].input_only);
+        if independent {
+            assert_eq!(groups[1].start, 2);
+            assert_eq!(groups[1].end, size);
+            assert_eq!(groups[1].input_only, extent >= 1u64 << 63);
+        }
+    }
+}
+
+#[kani::proof]
+fn checked_span_pointer_result() {
+    let value: u64 = kani::any();
+    let first: u32 = kani::any();
+    let second: u32 = kani::any();
+    let a = first as usize;
+    let b = second as usize;
+    let groups = [
+        RemeltSpanLayout { start: 0, end: a, input_only: true },
+        RemeltSpanLayout { start: a, end: a + b, input_only: false },
+    ];
+    let translated = remelt_span_result(value, &groups);
+    let allowed = value == 0
+        || (1u64 << 32..=(1u64 << 32) + u64::from(first)).contains(&value)
+        || (2u64 << 32..=(2u64 << 32) + u64::from(second)).contains(&value);
+    assert_eq!(translated.ok(), allowed.then_some(value));
+}
+
+#[kani::proof]
 fn abi_null_sentinel() {
     let offset: u64 = kani::any();
     let size: u64 = kani::any();

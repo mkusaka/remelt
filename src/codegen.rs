@@ -222,6 +222,15 @@ fn call_region<const POINTER:bool>(name:&str,bytes:&mut [u8],args:&[RegionArg],f
 
 /// Generate a self-contained Rust library from a validated module.
 pub fn generate(module: &Module) -> Result<String, String> {
+    generate_inner(module, true)
+}
+
+/// External spans need independent allocation IDs even for small leaf frames.
+pub fn generate_for_spans(module: &Module) -> Result<String, String> {
+    generate_inner(module, false)
+}
+
+fn generate_inner(module: &Module, allow_leaf: bool) -> Result<String, String> {
     let mut s = String::from(
         "#![forbid(unsafe_code)]\n#![allow(dead_code, unused_mut, unused_variables, unused_assignments)]\n",
     );
@@ -297,7 +306,11 @@ pub fn run_with_buffer_at<const POS: usize>(_: &str, _: &mut [u8], _: &[u64], _:
         s.push_str(PURE_DAG_API);
         return finish_pure(s, runtime);
     }
-    let leaf = leaf_layout(module);
+    let leaf = if allow_leaf {
+        leaf_layout(module)
+    } else {
+        None
+    };
     if let Some((slots, _)) = leaf {
         let (prefix, _) = runtime
             .split_once("pub(crate) struct Machine")
