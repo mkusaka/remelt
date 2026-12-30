@@ -312,3 +312,36 @@ The [runtime mutation job on 0b89316](https://github.com/mkusaka/remelt/actions/
 tested 540 changes. Tests caught all 330 buildable mutants, 210 did not
 compile, and none timed out. This score applies only to the configured
 runtime filter with the equivalent changes documented above.
+
+## LLVM assembly frontend timing
+
+Build two Linux release binaries with the same Ohm and mold versions.
+For the input, use the digest-checked LZ4 v1.10.0 sources listed in
+[the compatibility script](../scripts/compat-lz4.sh). In the LZ4 source
+directory compile with Clang 19 using
+`clang -O2 -S -emit-llvm lz4.c -o bench.ll`. From the repository run
+`python3 -B scripts/bench-frontend.py BASELINE CANDIDATE INPUT.ll --pairs 40`.
+It validates the assembly, warms up each binary, alternates invocation
+order, compares every generated source digest and reports process CPU
+and wall time separately. Peak RSS is the largest individual sample.
+
+The local comparison isolated the parser changes against 4680040.
+The new cursor reuses successful lookahead and avoids creating errors
+for routine end-of-line probes. Ordinary C input skips two line scans
+when neither exception ABI marker is present. The input had 994,813
+bytes, 24,729 lines and 53 definitions. Both emitted the same 1,317,495
+bytes with SHA-256
+`00b819b42b44370aa877d42b9311c89bb9a1e2c1bbf5c67e1a1cd037efcf77bd`.
+
+| Operation | Build | Median CPU ms | Median wall ms | Peak RSS KiB |
+| --- | --- | ---: | ---: | ---: |
+| check | Baseline | 109.743 | 136.379 | 14,080 |
+| check | Updated | 100.846 | 136.661 | 14,080 |
+| emit --opt | Baseline | 167.672 | 205.991 | 15,360 |
+| emit --opt | Updated | 109.209 | 179.136 | 15,360 |
+
+A separate 12-pair run had median CPU times of 140.395 and 105.559 ms
+for check, 143.219 and 142.183 ms for emission. Its emission wall time
+rose from 163.435 to 176.738 ms. These shared-host samples do not show
+a consistent wall-time improvement. The check measures one complete
+translation unit and excludes compiling or running the resulting Rust.

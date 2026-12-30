@@ -4,6 +4,8 @@ use crate::*;
 mod aggregate;
 #[path = "atomic.rs"]
 mod atomic;
+#[path = "pair.rs"]
+mod pair;
 #[path = "vector.rs"]
 mod vector;
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,9 +22,14 @@ struct Cursor<'a>(&'a str);
 
 impl<'a> Cursor<'a> {
     fn next(&mut self) -> Parsed<&'a str> {
+        self.scan().ok_or_else(|| "unexpected end of line".into())
+    }
+
+    // Failed lookahead at end of line is common and needs no diagnostic.
+    fn scan(&mut self) -> Option<&'a str> {
         let s = self.0.trim_start();
         if s.is_empty() {
-            return Err("unexpected end of line".into());
+            return None;
         }
         let len = match s.find(|ch: char| ch.is_whitespace() || ",()[]=:{}".contains(ch)) {
             Some(0) => 1,
@@ -30,15 +37,15 @@ impl<'a> Cursor<'a> {
             None => s.len(),
         };
         self.0 = &s[len..];
-        Ok(&s[..len])
+        Some(&s[..len])
     }
-    fn peek(self) -> Option<&'a str> {
-        let mut lookahead = self;
-        lookahead.next().ok()
+    fn peek(mut self) -> Option<&'a str> {
+        self.scan()
     }
     fn take(&mut self, token: &str) -> bool {
-        if self.peek() == Some(token) {
-            let _ = self.next();
+        let mut lookahead = *self;
+        if lookahead.scan() == Some(token) {
+            *self = lookahead;
             true
         } else {
             false
@@ -514,6 +521,7 @@ impl Cursor<'_> {
 include!("record_abi.rs");
 
 struct Signature<'a> {
+    pair: Option<[Ty; 2]>,
     passing: Vec<Option<RecordPassing<'a>>>,
     variadic: bool,
     fast: bool,
@@ -548,7 +556,20 @@ fn header(line: &str) -> Parsed<Signature<'_>> {
         fast |= c.next()? == "fastcc";
     }
     c.attributes()?;
-    let ret = c.ret_ty()?;
+    let pair = if c.take("{") {
+        let a = c.ty()?;
+        c.expect(",")?;
+        let b = c.ty()?;
+        c.expect("}")?;
+        Some([a, b])
+    } else {
+        None
+    };
+    let ret = if pair.is_some() {
+        Ty::Void
+    } else {
+        c.ret_ty()?
+    };
     let name = c.name('@')?;
     c.expect("(")?;
     let mut args = Vec::new();
@@ -576,7 +597,22 @@ fn header(line: &str) -> Parsed<Signature<'_>> {
     if !c.0.trim_end().ends_with('{') || c.0.contains('}') {
         return Err("expected opening brace on definition line".into());
     }
+    if pair.is_some() {
+        if fast
+            || variadic
+            || args.len() >= 256
+            || passing
+                .iter()
+                .any(|a| matches!(a, Some(RecordPassing::ReturnSlot(_))))
+        {
+            return Err("unsupported pair return convention".into());
+        }
+        // The empty name cannot collide with an LLVM argument or label.
+        args.insert(0, ("", Ty::Ptr));
+        passing.insert(0, None);
+    }
     Ok(Signature {
+        pair,
         passing,
         variadic,
         name,
@@ -904,6 +940,7 @@ struct Use {
 }
 
 struct Decoder<'a, 'b> {
+    pair_slot: Option<usize>,
     byval: BTreeMap<usize, usize>,
     records: BTreeMap<usize, aggregate::Record>,
     vectors: BTreeMap<usize, vector::Vector>,
@@ -1315,7 +1352,7 @@ impl Decoder<'_, '_> {
             return self.vector_inst(op, c, dst);
         }
         if matches!(op, "insertvalue" | "extractvalue")
-            || (matches!(op, "call" | "phi") && c.peek() == Some("{"))
+            || (matches!(op, "call" | "phi" | "load" | "store" | "ret") && c.peek() == Some("{"))
         {
             return self.aggregate_inst(op, c, dst);
         }
@@ -1364,16 +1401,34 @@ impl Decoder<'_, '_> {
             }
             "add" | "sub" | "mul" | "sdiv" | "udiv" | "srem" | "urem" | "and" | "or" | "xor"
             | "shl" | "ashr" | "lshr" => {
+                let total = matches!(op, "add" | "sub" | "mul" | "and" | "or" | "xor")
+                    && !matches!(c.peek(), Some("nuw" | "nsw" | "exact" | "disjoint"));
                 while matches!(c.peek(), Some("nuw" | "nsw" | "exact" | "disjoint")) {
                     c.next()?;
                 }
                 if c.0.trim_start().starts_with('<') {
                     return self.vector_inst(op, c, dst);
                 }
-                let (t, x) = self.typed(&mut c)?;
+                let t = c.ty()?;
+                let w = t.integer()?;
+                let x = if total {
+                    self.merge_operand(&mut c, t)?
+                } else {
+                    self.value(&mut c, t)?
+                };
                 c.expect(",")?;
-                let y = self.value(&mut c, t)?;
-                Inst::Bin(self.define(dst, t)?, op.into(), t.integer()?, x, y)
+                let y = if total {
+                    self.merge_operand(&mut c, t)?
+                } else {
+                    self.value(&mut c, t)?
+                };
+                let d = self.define(dst, t)?;
+                if x == Val::Poison || y == Val::Poison {
+                    // Reuse the same payload and flag lowering as a poison select.
+                    Inst::Select(d, Val::Imm(1), Val::Poison, Val::Imm(0))
+                } else {
+                    Inst::Bin(d, op.into(), w, x, y)
+                }
             }
             "fneg" => {
                 let (t, x) = self.typed(&mut c)?;
@@ -1673,6 +1728,7 @@ impl Decoder<'_, '_> {
                     let mut targets = vec![];
                     for &(id, sig) in self.signatures.values() {
                         if !sig.variadic
+                            && sig.pair.is_none()
                             && sig.passing == passing
                             && sig.fast == fast
                             && sig.ret == ret
@@ -1897,7 +1953,7 @@ impl Decoder<'_, '_> {
                 if sig.variadic {
                     return Err("expected explicit variadic signature".into());
                 }
-                if sig.ret != ret {
+                if sig.pair.is_some() || sig.ret != ret {
                     return Err("call result type mismatch".into());
                 }
                 c.expect("(")?;
@@ -1927,7 +1983,7 @@ impl Decoder<'_, '_> {
             }
             "ret" => {
                 let t = c.ret_ty()?;
-                if t != self.body.sig.ret {
+                if self.body.sig.pair.is_some() || t != self.body.sig.ret {
                     return Err("return type mismatch".into());
                 }
                 Inst::Ret(if t == Ty::Void {
@@ -2095,7 +2151,7 @@ impl Decoder<'_, '_> {
 
 impl Decoder<'_, '_> {
     fn decode(mut self) -> Parsed<Function> {
-        let entry = self.record_prologue()?;
+        let mut entry = self.record_prologue()?;
         let mut blocks = Vec::new();
         let mut edges = vec![vec![]; self.body.blocks.len()];
         let mut preds = vec![Vec::new(); self.body.blocks.len()];
@@ -2211,6 +2267,13 @@ impl Decoder<'_, '_> {
             }
         }
         let sig = &self.body.sig;
+        if let Some(slot) = self.pair_slot {
+            *self.expansion_budget = self
+                .expansion_budget
+                .checked_sub(1)
+                .ok_or("scalar expansion budget exceeded")?;
+            entry.push(Inst::Alloca(slot, 16));
+        }
         blocks[0].splice(0..0, entry);
         let regs = lower_switches(&mut blocks, self.defs.len(), switches)?;
         Ok(Function {
@@ -2242,18 +2305,21 @@ pub fn parse(input: &str) -> Parsed<Module> {
     if input.contains('\x01') {
         return Err("reserved internal opcode".into());
     }
-    let normalized = if input.lines().any(|line| {
-        strip_comment(line)
-            .trim()
-            .ends_with("personality ptr @__CxxFrameHandler3 {")
-    }) {
+    let normalized = if input.contains("@__CxxFrameHandler3")
+        && input.lines().any(|line| {
+            strip_comment(line)
+                .trim()
+                .ends_with("personality ptr @__CxxFrameHandler3 {")
+        }) {
         std::borrow::Cow::Owned(msvc_edges(input)?)
-    } else if input.lines().any(|line| {
-        let s = strip_comment(line).trim();
-        (s.starts_with("define ") && s.ends_with("personality ptr @__gxx_personality_v0 {"))
-            || s.starts_with("declare void @__cxa_throw(")
-            || s.contains("call void @__cxa_throw(") && !s.contains('"')
-    }) {
+    } else if (input.contains("@__gxx_personality_v0") || input.contains("@__cxa_throw("))
+        && input.lines().any(|line| {
+            let s = strip_comment(line).trim();
+            (s.starts_with("define ") && s.ends_with("personality ptr @__gxx_personality_v0 {"))
+                || s.starts_with("declare void @__cxa_throw(")
+                || s.contains("call void @__cxa_throw(") && !s.contains('"')
+        })
+    {
         std::borrow::Cow::Owned(exception_edges(input)?)
     } else {
         normal_edges(input)?
@@ -2456,6 +2522,7 @@ pub fn parse(input: &str) -> Parsed<Module> {
         }
         functions.push(
             Decoder {
+                pair_slot: None,
                 byval: BTreeMap::new(),
                 lowered_prefix: Vec::new(),
                 expansion_budget: &mut expansion_budget,

@@ -25,10 +25,25 @@ __attribute__((noinline)) Triple shift(Triple a, double x) {
     a.y = a.z;
     return a;
 }
+typedef struct { int n; double x; } Pair;
+__attribute__((noinline)) Pair step(Pair p, int k) {
+    p.n += k;
+    p.x += k;
+    return p;
+}
+__attribute__((noinline)) Pair alternate(Pair p, int k) {
+    p.n -= k;
+    p.x -= k;
+    return p;
+}
 double probe(double x) {
     Triple a = {1.0, 2.0, 3.0};
     Triple b = shift(a, x);
-    return a.x + b.x + b.y;
+    Pair initial = { -7, 1.5 };
+    Pair first = step(initial, (int)x);
+    Pair (*op)(Pair, int) = x < 0 ? alternate : step;
+    Pair second = op(first, 3);
+    return a.x + b.x + b.y + first.n + second.x;
 }
 "#;
 
@@ -68,6 +83,7 @@ int main(void) {
         assert_eq!(expected.len(), 256 * 8);
         let text = fs::read_to_string(w.0.join("records.ll")).unwrap();
         assert!(text.contains("byval(") && text.contains("sret("));
+        assert!(text.contains("ret { i32, double }"));
         let mut m = parser::parse(&text).unwrap();
         let shift = m.functions.iter().find(|f| f.name == "shift").unwrap();
         assert!(matches!(shift.blocks[0][0], Inst::Alloca(_, 24)));
@@ -166,6 +182,9 @@ Triple shift(Triple, double);
 Triple combine(Triple, const double *, double *);
 struct Sample make_sample(unsigned long, double);
 double measure(struct Sample);
+typedef struct { int n; double x; } Pair;
+Pair step(Pair, int);
+double magnitude(Pair);
 #endif
 "#,
     )
@@ -184,6 +203,8 @@ struct Sample make_sample(unsigned long id, double x) {
     struct Sample s = {id, x, 1.5f, -3};
     return s;
 }
+Pair step(Pair p, int k) { p.n += k; p.x += k; return p; }
+double magnitude(Pair p) { return p.n + p.x; }
 double measure(struct Sample s) { return s.id + s.weight + s.value + s.delta; }
 "#,
     )
@@ -196,6 +217,10 @@ double measure(struct Sample s) { return s.id + s.weight + s.value + s.delta; }
 int main(void) {
     Triple v = { 1, 2, 3 };
     for (unsigned i=0; i<256; i++) {
+        Pair p = { (int)i - 150, i * 0.5 };
+        Pair q = step(p, -7);
+        assert(q.n == p.n - 7 && q.x == p.x - 7);
+        assert(magnitude(q) == q.n + q.x);
         Triple u = shift(v, i);
         assert(v.x == 1 && v.y == 2 && u.x == 1+i && u.y == 3 && u.z == 3);
         double extra = i;
@@ -211,7 +236,7 @@ int main(void) {
     .unwrap();
     fs::write(
         w.0.join("profile.json"),
-        r#"{"shift":{},"measure":{},"make_sample":{},"combine":{"bytes":{"1":8,"2":8}}}"#,
+        r#"{"step":{},"magnitude":{},"shift":{},"measure":{},"make_sample":{},"combine":{"bytes":{"1":8,"2":8}}}"#,
     )
     .unwrap();
     w.run(Command::new(&clang).args(["-std=c11", "-O2", "-c", "client.c", "-o", "client.o"]));
@@ -272,4 +297,136 @@ int main(void) {
         );
         w.run(&mut Command::new(w.0.join("bound")));
     }
+}
+
+#[test]
+fn register_pair_checks_type_and_reuses_call_storage() {
+    let ir = r#"
+target triple = "x86_64-pc-linux-gnu"
+define { double, i32 } @pair(i32 %v) {
+  %agg = insertvalue { double, i32 } { double 2.0, i32 0 }, i32 %v, 1
+  ret { double, i32 } %agg
+}
+define i32 @read(ptr %output) {
+  %first = call { double, i32 } @pair(i32 42)
+  %second = call { double, i32 } @pair(i32 13)
+  store { double, i32 } %first, ptr %output, align 8
+  %copy = load { double, i32 }, ptr %output, align 8
+  %a = extractvalue { double, i32 } %copy, 1
+  %b = extractvalue { double, i32 } %second, 1
+  %v = sub i32 %a, %b
+  ret i32 %v
+}
+"#;
+    let m = parser::parse(ir).unwrap();
+    let allocas = m.functions[1].blocks[0]
+        .iter()
+        .filter(|op| matches!(op, Inst::Alloca(_, 16)))
+        .count();
+    assert_eq!(allocas, 1);
+    let through_pointer = ir.replace(
+        "%second = call { double, i32 } @pair(i32 13)",
+        "%fn = select i1 true, ptr @pair, ptr @read\n  %second = call { double, i32 } %fn(i32 13)",
+    );
+    for (source, valid) in [
+        (through_pointer.clone(), true),
+        (through_pointer.replace("true", "false"), false),
+    ] {
+        let indirect = parser::parse(&source).unwrap();
+        let result = interpreter::run_with_buffer(&indirect, "read", &mut [0; 16], &[], 1000);
+        if valid {
+            assert_eq!(result, Ok(29));
+        } else {
+            assert!(result.is_err());
+        }
+    }
+    let ignored = ir.replace(
+        "  %second =",
+        "  call { double, i32 } @pair(i32 0)\n  %second =",
+    );
+    let discard = parser::parse(&ignored).unwrap();
+    assert_eq!(
+        interpreter::run_with_buffer(&discard, "read", &mut [0; 16], &[], 1000),
+        Ok(29)
+    );
+    let mut data = [0xcc; 16];
+    assert_eq!(
+        interpreter::run_with_buffer(&m, "read", &mut data, &[], 1000),
+        Ok(29)
+    );
+    assert_eq!(&data[..8], &2f64.to_le_bytes());
+    assert_eq!(&data[8..12], &42u32.to_le_bytes());
+    assert!(interpreter::run_with_buffer(&m, "read", &mut data[..11], &[], 1000).is_err());
+    for bad in [
+        ir.replace("ret { double, i32 } %agg", "ret void"),
+        ir.replace("call { double, i32 }", "call { i64, i32 }"),
+        ir.replace("i32 42", "i64 42"),
+        ir.replace("ret { double, i32 } %agg", "ret { double, i32 } poison"),
+        ir.replace("x86_64-pc-linux-gnu", "aarch64-pc-linux-gnu"),
+        ir.replace(
+            "%first = call { double, i32 } @pair(i32 42)",
+            "call void @pair(ptr %output, i32 42)",
+        ),
+    ] {
+        assert!(parser::parse(&bad).is_err());
+    }
+}
+
+#[test]
+fn clang_rejects_packed_integer_vector_and_spilled_register_substitutions() {
+    let w =
+        Scratch(env::temp_dir().join(format!("remelt-register-profile-{}", std::process::id())));
+    fs::create_dir(&w.0).unwrap();
+    let clang = env::var_os("CLANG").unwrap_or_else(|| "clang".into());
+    fs::write(
+        w.0.join("split.ll"),
+        r#"
+target triple = "x86_64-pc-linux-gnu"
+define i32 @packed(i32 %a, i32 %b) {
+  ret i32 %a
+}
+define float @lanes(float %a, float %b) {
+  ret float %a
+}
+define double @spilled(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e, i64 %f, i32 %g, double %h) {
+  ret double %h
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        w.0.join("api.h"),
+        r#"
+struct Packed { int x, y; };
+struct Lanes { float x, y; };
+struct Mixed { int x; double y; };
+int packed(struct Packed);
+float lanes(struct Lanes);
+double spilled(long, long, long, long, long, long, struct Mixed);
+"#,
+    )
+    .unwrap();
+    w.run(
+        Command::new(env!("CARGO_BIN_EXE_remelt"))
+            .args(["emit", "split.ll", "--emit", "c-abi", "-o", "package"]),
+    );
+    for name in ["packed", "lanes", "spilled"] {
+        fs::write(w.0.join("profile.json"), format!(r#"{{"{name}":{{}}}}"#)).unwrap();
+        for extra in [None, Some("--object")] {
+            let rejected = Command::new("python3")
+                .current_dir(&w.0)
+                .args(["package/bindings.py", "api.h", "profile.json", "--clang"])
+                .arg(&clang)
+                .args(extra)
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&rejected.stderr);
+            assert!(
+                !rejected.status.success() && stderr.contains("Clang calling convention differs"),
+                "{name}: {stderr}"
+            );
+        }
+    }
+    assert!(!w.0.join("package/remelt_bindings.o").exists());
+    assert!(!w.0.join("package/remelt_bindings.h").exists());
 }

@@ -18,7 +18,7 @@ carry forward to a new revision.
 
 - **Frontend.** The [instruction inventory](coverage.md) counts 65 opcodes
   with one or more supported forms. [Guest exception handling](exceptions.md) covers
-  integer throws, cleanup and resumption with restricted Itanium
+  scalar throws, cleanup and resumption with restricted Itanium
   and x64 MSVC handlers.
   Broader exception types and personalities still require separate validation.
   Track general poison, target layouts, vectors and pointer

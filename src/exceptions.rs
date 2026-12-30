@@ -1,9 +1,35 @@
-// Convert the closed, integer-only portion of the Itanium exception ABI.
+// A single type per linked module lets a typed catch and a catch-all
+// use the same selector. No target runtime RTTI or host objects are needed.
+fn exception_type(input: &str) -> Parsed<(&str, &'static str)> {
+    let mut declared = input.lines().filter_map(|line| {
+        let symbol = strip_comment(line)
+            .trim()
+            .strip_suffix(" = external constant ptr")?;
+        symbol.starts_with("@_ZTI").then_some(symbol)
+    });
+    // The MSVC normalizer uses an internal int throw and validates its
+    // own descriptor before reaching this pass.
+    let name = declared.next().unwrap_or("@_ZTIi");
+    if declared.next().is_some() {
+        return Err("multiple exception payload descriptors".into());
+    }
+    let allocation = match name {
+        "@_ZTIb" | "@_ZTIc" | "@_ZTIa" | "@_ZTIh" => "i64 1",
+        "@_ZTIs" | "@_ZTIt" => "i64 2",
+        "@_ZTIi" | "@_ZTIj" | "@_ZTIf" => "i64 4",
+        "@_ZTIl" | "@_ZTIm" | "@_ZTIx" | "@_ZTIy" | "@_ZTId" => "i64 8",
+        _ => return Err("unsupported exception payload descriptor".into()),
+    };
+    Ok((name, allocation))
+}
+
+// Convert the closed scalar portion of the Itanium exception ABI.
 // Private opcodes cannot be supplied by source text. Ordinary SSA, pointer,
 // call signature and control-flow checks run after normalization.
 fn exception_edges(input: &str) -> Parsed<String> {
     use std::fmt::Write;
     let fail = || "unsupported C++ exception layout".to_string();
+    let (descriptor, allocation) = exception_type(input)?;
     let mut out = String::with_capacity(input.len());
     let mut lines = input
         .lines()
@@ -26,7 +52,7 @@ fn exception_edges(input: &str) -> Parsed<String> {
         if s.len() > 65536 || count > MODULE_LINES * 2 || out.len() > 16 * 1024 * 1024 {
             return Err(fail());
         }
-        if s == "@_ZTIi = external constant ptr" {
+        if s.strip_suffix(" = external constant ptr") == Some(descriptor) {
             continue;
         }
         // A comdat group has no selection to perform inside a linked module.
@@ -97,7 +123,17 @@ fn exception_edges(input: &str) -> Parsed<String> {
                 // the current catch but the object survives until the
                 // next handler finishes handling the same exception.
                 rethrowing = true;
-                writeln!(out, "\x01invoke void @__cxa_throw(ptr %{object}, ptr @_ZTIi, ptr null) to label %{edges}\n{target}:").unwrap();
+                writeln!(
+                    out,
+                    "\x01invoke \x01throw ptr %{object} to label %{edges}\n{target}:"
+                )
+                .unwrap();
+            } else if invocation.starts_with("void @__cxa_throw(") {
+                if !lhs.is_empty() || active.is_some() {
+                    return Err(fail());
+                }
+                let object = throw_object(invocation, descriptor)?;
+                writeln!(out, "\x01invoke \x01throw ptr %{object} to label %{edges}").unwrap();
             } else {
                 if active.is_some() {
                     return Err(fail());
@@ -125,7 +161,8 @@ fn exception_edges(input: &str) -> Parsed<String> {
             }
             let selector = match clause {
                 "cleanup" => 0,
-                "catch ptr @_ZTIi" | "catch ptr null" => 1,
+                "catch ptr null" => 1,
+                typed if typed.strip_prefix("catch ptr ") == Some(descriptor) => 1,
                 _ => return Err(fail()),
             };
             writeln!(out, "{lhs} = \x01landing {selector}").unwrap();
@@ -135,12 +172,12 @@ fn exception_edges(input: &str) -> Parsed<String> {
             }
             writeln!(out, "\x01resume {pad}").unwrap();
         } else if call.starts_with("call ptr @__cxa_allocate_exception(") {
-            if exception_args(call)? != "i64 4" || lhs.is_empty() {
+            if exception_args(call)? != allocation || lhs.is_empty() {
                 return Err(fail());
             }
-            writeln!(out, "{lhs} = call ptr @malloc(i64 4)").unwrap();
+            writeln!(out, "{lhs} = call ptr @malloc({allocation})").unwrap();
         } else if call.starts_with("call void @__cxa_throw(") {
-            let object = throw_object(call)?;
+            let object = throw_object(call, descriptor)?;
             if lines.next() != Some("unreachable") || active.is_some() || !lhs.is_empty() {
                 return Err(fail());
             }
@@ -149,7 +186,7 @@ fn exception_edges(input: &str) -> Parsed<String> {
             let mut arg = Cursor(exception_args(call)?);
             arg.expect("ptr")?;
             arg.attributes()?;
-            arg.expect("@_ZTIi")?;
+            arg.expect(descriptor)?;
             arg.end()?;
             writeln!(out, "{lhs} = add i32 0, 1").unwrap();
         } else if call.starts_with("call ptr @__cxa_begin_catch(") {
@@ -178,13 +215,13 @@ fn exception_edges(input: &str) -> Parsed<String> {
     Ok(out)
 }
 
-fn throw_object(call: &str) -> Parsed<&str> {
+fn throw_object<'a>(call: &'a str, descriptor: &str) -> Parsed<&'a str> {
     let mut args = Cursor(exception_args(call)?);
     let object = exception_argument(&mut args)?;
     args.expect(",")?;
     args.expect("ptr")?;
     args.attributes()?;
-    args.expect("@_ZTIi")?;
+    args.expect(descriptor)?;
     args.expect(",")?;
     args.expect("ptr")?;
     args.expect("null")?;
@@ -230,16 +267,21 @@ impl Decoder<'_, '_> {
         if normal == unwind {
             return Err("duplicate invoke target".into());
         }
-        if head.starts_with("\x01invoke void @__cxa_throw(") {
-            let object = throw_object(head)?;
-            let object = self.value(&mut Cursor(&format!("%{object}")), Ty::Ptr)?;
+        if let Some(ptr) = head.strip_prefix("\x01invoke \x01throw ") {
+            let mut c = Cursor(ptr);
+            let object = self.pointer(&mut c)?;
+            c.end()?;
             return Ok(Inst::RaiseTo(object, normal, unwind));
         }
-        let Inst::Call(dst, id, values) = self.inst(&head.replacen("\x01invoke", "call", 1))?
-        else {
-            return Err("expected local direct call".into());
+        let call = self.inst(&head.replacen("\x01invoke", "call", 1))?;
+        let (dst, target, values) = match call {
+            Inst::Call(dst, id, values) => (dst, InvokeTarget::Local(id), values),
+            Inst::Indirect(dst, ptr, targets, values) => {
+                (dst, InvokeTarget::Callback(ptr, targets), values)
+            }
+            _ => return Err("expected local call or callback".into()),
         };
-        Ok(Inst::Invoke(dst, id, values, normal, unwind))
+        Ok(Inst::Invoke(dst, target, values, normal, unwind))
     }
 
     fn validate_handlers(

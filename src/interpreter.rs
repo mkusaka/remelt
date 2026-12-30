@@ -95,10 +95,18 @@ fn eval(module: &Module, id: usize, args: &[u64], m: &mut Machine, depth: usize)
                     if depth >= 63 {
                         return Err("call depth");
                     }
+                    let target = match target {
+                        crate::InvokeTarget::Local(id) => *id,
+                        crate::InvokeTarget::Callback(ptr, targets) => targets
+                            .iter()
+                            .copied()
+                            .find(|&id| crate::function_token(id) == r(ptr))
+                            .ok_or("invalid indirect target")?,
+                    };
                     let values: Vec<_> = args.iter().map(r).collect();
                     let boundary = m.mark();
                     prev = pc;
-                    pc = match eval(module, *target, &values, m, depth + 1) {
+                    pc = match eval(module, target, &values, m, depth + 1) {
                         Ok(value) => {
                             if let Some(dst) = d {
                                 regs[*dst] = value;

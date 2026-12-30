@@ -83,9 +83,11 @@ fn global_record(c: &mut Cursor<'_>, record: &Storage, budget: usize) -> Parsed<
         let Member::Scalar(ty) = field else {
             return Err("expected scalar global record field".into());
         };
-        if c.ty()? != *ty || *offset != data.len() {
-            return Err("global record type mismatch or padding".into());
+        if c.ty()? != *ty || *offset < data.len() || *offset > record.size {
+            return Err("global record field type or offset mismatch".into());
         }
+        // Choose zero for the target's unspecified interior padding bytes.
+        data.resize(*offset, 0);
         let bits = match *ty {
             Ty::Int(w @ (8 | 16 | 32 | 64)) => int_literal(c.next()?, w)?,
             Ty::Float(w) => {
@@ -99,8 +101,9 @@ fn global_record(c: &mut Cursor<'_>, record: &Storage, budget: usize) -> Parsed<
         data.extend_from_slice(&bits.to_le_bytes()[..ty.bytes()?]);
     }
     c.expect("}")?;
-    if data.is_empty() || data.len() != record.size {
-        return Err("empty or padded global record".into());
+    if data.is_empty() || data.len() > record.size {
+        return Err("empty or oversized global record".into());
     }
+    data.resize(record.size, 0);
     Ok(data)
 }

@@ -131,8 +131,27 @@ scalars and profiled data pointers. Index explicit pointers from zero
 in the original C prototype, excluding the hidden result slot.
 For example, `Triple combine(Triple, const double *, double *)` with
 one double per pointer uses `{"combine":{"bytes":{"1":8,"2":8}}}`.
-The pointers may overlap. Small structs returned in registers do not
-match these memory conventions.
+The pointers may overlap.
+
+## Two-field register results
+
+When Clang passes two numeric fields as separate scalar arguments or
+returns them as a literal LLVM pair, the generator can restore the
+C struct at the call boundary. For example, a C declaration
+`Pair step(Pair value, int delta)` with `typedef struct { int n; double x; } Pair;`
+takes the profile `{"step": {}}`. The generator checks each named
+field offset, the overall size and alignment. It reads split arguments
+by field and initializes the result span before use. Natural padding
+between and after fields is supported for this register form.
+
+Use the same trusted original declaration, target and ABI options as
+the translated module. Two LLVM scalar operands alone cannot distinguish
+a source struct from two scalar parameters. The generator separately
+asks Clang to lower references to the selected C declarations. It
+compares the resulting ABI with the actual LLVM signature before
+writing the header or object. This catches pairs that Clang packs into
+one integer or vector register and cases where earlier arguments force
+a record onto the stack. The check does not execute any C input.
 
 ## Scope
 

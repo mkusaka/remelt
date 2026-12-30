@@ -225,8 +225,24 @@ impl Decoder<'_, '_> {
         let types = c.field_types()?;
         let fields = if op == "phi" {
             self.record_phi(&mut c, &types)?
+        } else if op == "load" {
+            c.expect(",")?;
+            let base = self.pointer(&mut c)?;
+            c.memory_suffix()?;
+            self.load_pair(&types, base)?
+        } else if matches!(op, "ret" | "store") {
+            return self.write_pair(&mut c, &types, op == "ret");
         } else if op == "call" {
-            self.overflow_call(&mut c, &types)?
+            if c.0.trim_start().starts_with("@llvm.") {
+                self.overflow_call(&mut c, &types)?
+            } else {
+                let fields = self.call_pair(&mut c, &types)?;
+                if dst.is_none() {
+                    c.end()?;
+                    return Ok(self.lowered_prefix.pop().unwrap_or(Inst::Nop));
+                }
+                fields
+            }
         } else {
             let mut fields = self.record_operand(&mut c, &types)?;
             if op == "extractvalue" {

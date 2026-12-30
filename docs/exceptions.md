@@ -1,9 +1,28 @@
-# Integer exceptions in linked Clang C++ modules
+# Scalar exceptions in linked Clang C++ modules
 
-The supported Itanium ABI subset uses a four-byte guest allocation for each
-thrown `int`. A direct call to `__cxa_throw` names `@_ZTIi` and a null
-destructor. A throwing callee can be reached through ordinary calls and
-direct local `invoke` instructions. Invoking `__cxa_throw` directly transfers
+The supported Itanium ABI subset allows one scalar exception descriptor
+per linked module. Direct calls to `__cxa_throw` must use that descriptor
+and a null destructor. Remelt checks the requested guest allocation size
+and the descriptors used in typed catches and type-ID queries. For LP64
+Clang targets the accepted payloads are
+
+| Bytes | Type |
+| ---: | --- |
+| 1 | `bool`, `char`, `signed char`, `unsigned char` |
+| 2 | `short`, `unsigned short` |
+| 4 | `int`, `unsigned int`, `float` |
+| 8 | `long`, `unsigned long`, `long long`, `unsigned long long`, `double` |
+
+The [payload test](../tests/exception_types.rs) compiles each of these
+14 cases separately, then compares 128 inputs with a linked native driver
+and both execution engines before and after optimization. Each case can
+throw from a local invoke or from a callee.
+
+A throwing callee can be reached through ordinary calls and
+local `invoke` instructions. A callback invoke checks the same bounded
+set of matching signatures and guest function tokens as an ordinary
+indirect call. An invalid token traps before entering the callee and
+cannot reach the handler. Invoking `__cxa_throw` directly transfers
 control to the current frame’s unwind successor. On a normal return, the invoke result is
 defined on its normal edge only. The frontend checks this using a virtual
 edge in the dominance graph, including uses in phi nodes.
@@ -14,7 +33,7 @@ the first non-phi instruction in that block, which can only be entered on
 an unwind edge. Its `{ ptr, i32 }` value carries the object and a selector
 of zero for cleanup or one for the single supported catch type. A cleanup
 may update guest memory before `resume` propagates the object to the next
-handler. Matching `catch (int)` and `catch (...)` handlers use a same-block
+handler. Matching typed catches and `catch (...)` handlers use a same-block
 begin/end catch pair to read and release the object. A bare C++ `throw;`
 may instead call `__cxa_rethrow` by invoke, with a private cleanup
 immediately following the invoke. Its end-catch call leaves the guest
@@ -23,8 +42,8 @@ reports an error at the module boundary. Traps and execution limits bypass
 handlers. No host exception or Rust panic implements this control flow.
 
 This subset assumes well-defined compiler-generated ABI calls. It excludes
-other thrown types, object destructors on exception payloads, filters,
-arbitrary cross-block catch lifetimes, indirect invokes and nested Windows
+mixed payload types, object destructors on exception payloads, filters,
+arbitrary cross-block catch lifetimes, foreign callbacks and nested Windows
 funclets.
 The separate normal-edge-only path for nonthrowing C cleanup modules remains
 in place. See [the frontend](frontend.md) for other restrictions.
@@ -61,7 +80,7 @@ nonlocal catch bindings and arbitrary runtime type metadata remain outside this 
 On Linux, the exception test also compiles the same C++ source for MSVC
 at six optimization levels. Clang-CL mode uses `/EHs` with `/Od`, `/O1`, `/O2`
 and `/Ox` to permit exception propagation through the C linkage wrappers.
-Each configuration compares seven entry points in both engines to a
+Each configuration compares eight entry points in both engines to a
 native Linux build of that source. This cross-target comparison assumes the same
 defined integer behavior. The Windows x64 portability job runs the
 [contract test](../tests/contract.rs) on a dedicated funclet fixture

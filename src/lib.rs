@@ -25,6 +25,13 @@ pub enum Val {
     Imm(u64),
     Poison,
 }
+/// An invoke may only enter a defined function with the checked signature.
+#[derive(Debug, Clone)]
+pub enum InvokeTarget {
+    Local(usize),
+    Callback(Val, Vec<usize>),
+}
+
 #[derive(Debug, Clone)]
 pub enum Inst {
     Nop,
@@ -53,7 +60,7 @@ pub enum Inst {
     Gep(usize, Val, usize, u32, Val),
     Call(Option<usize>, usize, Vec<Val>),
     /// A local call with distinct normal and exceptional successors.
-    Invoke(Option<usize>, usize, Vec<Val>, usize, usize),
+    Invoke(Option<usize>, InvokeTarget, Vec<Val>, usize, usize),
     /// Consume the pending guest object at an exceptional destination.
     Landing(usize),
     /// Start or resume unwinding with a guest exception object.

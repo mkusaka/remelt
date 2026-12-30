@@ -203,7 +203,7 @@ Rust translation modes. All five inventory checks passed.
 A local direct `invoke` with an unreachable exceptional suffix adds
 one covered form. The [frontend](frontend.md) accepts a normal edge
 under the closed-world contract. No guest can raise a native exception.
-The [Itanium integer exception path](exceptions.md) additionally executes
+The [Itanium scalar exception path](exceptions.md) additionally executes
 `landingpad` and `resume`. The [shared probe](../tests/throws.ll) throws
 37, runs a cleanup that stores 5, then catches the exception and returns
 42. The same IR is linked against the native C++ runtime and compared

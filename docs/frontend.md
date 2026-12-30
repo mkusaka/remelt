@@ -19,7 +19,7 @@ execution model needs. It is not a general replacement for the LLVM verifier.
   signed and unsigned overflow pairs, and private compare-exchange results.
   [Fixed integer vectors](vectors.md) lower to scalar lanes. The ordinary
   function ABI uses scalar operands and scalar or void results. See also
-  [Clang record parameters](record-abi.md) for byval and sret conventions.
+  [Clang record parameters](record-abi.md) for byval, sret and two-field register results.
 - Pass scalar float and double values as their unsigned bit patterns. Decimal
   literals must be finite and include a decimal point. A float must narrow
   exactly from the parsed binary64 value. Hexadecimal constants use LLVM's
@@ -76,7 +76,7 @@ execution model needs. It is not a general replacement for the LLVM verifier.
   The intended scope is defined executions satisfying those promises.
   [Poison tracking](#explicit-phi-poison) is partial. General ABI interoperability
   and arbitrary pointer representations are outside this contract.
-- Explicit undef values outside scalar `freeze`, PHI and `select` inputs, volatile accesses and [unsupported atomic forms](atomics.md), inline
+- Explicit undef values outside the [documented scalar forms](#explicit-phi-poison), volatile accesses and [unsupported atomic forms](atomics.md), inline
   assembly outside the [branch templates](#asm-goto), external mutable storage, native callbacks, unreachable blocks and
   vector operations outside the [fixed integer subset](vectors.md) are among the unsupported inputs. Rejecting a module before
   emission keeps unsupported operations visible.
@@ -193,9 +193,9 @@ sequence inside the string is data. Trailing alignment and numbered metadata
 attachments are parsed separately. Address operands such as `ptr @weights`
 refer to guest storage by declaration order.
 
-A named record with exactly one i8, i16, i32 or i64 field can also be a
-constant. The explicit field type must equal the declared type and the entire
-record size must equal the field width in bytes. The record shares the same
+A flat named record of i8, i16, i32, i64, float or double fields can
+also be a constant. Every explicit field must match its declared type.
+Padding bytes are set to zero. The record shares the same
 decoded size budget as arrays. For example, `%Word = type { i32 }` permits
 `@one = private constant %Word { i32 1 }`. This does not permit general
 aggregate initializers or relocations.
@@ -331,7 +331,12 @@ An unchosen select arm does not trigger a check.
 A scalar freeze of a poison value chooses zero. The one-bit shadow follows
 PHIs, scalar selects, modular arithmetic, bitwise operations, min/max,
 unsigned saturating operations, scalar non-pointer comparisons and selected
-casts. A poisoned condition poisons the select result. The other arm has
+casts. Total scalar bit intrinsics, floating negation, binary floating
+arithmetic, integer-to-float conversion and floating width changes also
+carry the shadow. The unflagged scalar integer operations `add`, `sub`,
+`mul`, `and`, `or` and `xor` accept literal poison and undef operands.
+Literal poison propagates and undef chooses zero independently at each
+use. A poisoned condition poisons the select result. The other arm has
 no effect. A variable shift with an oversized count sets the shadow and
 substitutes a safe count for evaluation. This permits the speculative
 shift in optimized Lua to be discarded by a later select.
@@ -421,7 +426,7 @@ targets, incompatible equal-width types and exhaustion on return.
 
 ## C cleanup with non-throwing local calls
 
-For the Itanium C++ personality see [integer exceptions](exceptions.md).
+For the Itanium C++ personality see [scalar exceptions](exceptions.md).
 
 Clang C code using the cleanup attribute and `-fexceptions` may emit
 `invoke` before it sees a later definition of the callee. Remelt can

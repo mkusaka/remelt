@@ -37,7 +37,8 @@ def classify(text, aliases, records=None):
     text = " ".join(text.split())
     require(re.fullmatch(r"[A-Za-z_0-9 ]+\*?(?:restrict|const)?", text), f"bad type {text}")
     if records and text in records:
-        return text, records[text], False
+        word, fields = records[text]
+        return text, word, fields
     expanded = text
     seen = set()
     while True:
@@ -71,7 +72,10 @@ def load_header(tree, selected):
             words = [SCALARS.get(f["type"].get("desugaredQualType", f["type"]["qualType"])) for f in fields]
             if any(w in (None, "v", "i1") for w in words):
                 continue
-            layout = "r:" + ",".join(words)
+            names = [f.get("name", "") for f in fields]
+            if not all(NAME.fullmatch(n) for n in names):
+                continue
+            layout = ("r:" + ",".join(words), names)
             by_id[item["id"]] = layout
             if item.get("name"):
                 records["struct " + item["name"]] = layout
@@ -98,6 +102,49 @@ def load_header(tree, selected):
                 f"ambiguous prototypes for {name}")
         declarations[name] = signature
     return declarations
+
+
+def check_record_calls(flags, header, declared, signatures):
+    # Field widths alone cannot distinguish two scalar arguments from a
+    # pair packed into a single integer or vector register. Ask Clang for
+    # the effective external prototype without calling any user code.
+    selected = [name for name, types in declared.items()
+                if any(word.startswith("r:") for _, word, _ in types)]
+    if not selected:
+        return
+    source = "".join(f"__typeof__(&{name}) remelt_probe_{name} = &{name};\n"
+                     for name in selected)
+    ir = subprocess.check_output([
+        *flags, "-include", header, "-O0", "-S", "-emit-llvm", "-", "-o", "-",
+    ], input=source, text=True)
+    require(re.search(r'^target triple = "x86_64-[^"]*linux', ir, re.M),
+            "record adapters require x86-64 Linux Clang")
+    prototypes = {}
+    for row in ir.splitlines():
+        match = re.fullmatch(r"declare (.+?) @(\w+)\((.*)\)(?: [^()]*)?", row)
+        if match and match[2] in declared:
+            prototypes[match[2]] = (match[1], match[3])
+    scalars = {"ptr": "p", "void": "v", "float": "f32", "double": "f64",
+               **{word: word for word in INTEGER.values()}}
+    for name in selected:
+        error = f"Clang calling convention differs for {name}"
+        require(name in prototypes, error)
+        result, params = prototypes[name]
+        result = re.sub(r"^(?:(?:noundef|signext|zeroext) )+", "", result)
+        if result.startswith("{") and result.endswith("}"):
+            fields = [scalars.get(t.strip()) for t in result[1:-1].split(",")]
+            require(len(fields) == 2 and all(fields), error)
+            actual = ["v", "t:" + ",".join(fields)]
+        else:
+            require(result in scalars, error)
+            actual = [scalars[result]]
+        for arg in params.split(",") if params.strip() else ():
+            ty = arg.strip().split()[0]
+            require(ty in scalars, error)
+            passing = re.search(r"\b(sret|byval)\(", arg)
+            actual.append(passing[1][0] if passing else scalars[ty])
+        expected = [w[0] if w.startswith(("s:", "b:")) else w for w in signatures[name]]
+        require(actual == expected, error)
 
 
 def extent(expr, args):
@@ -194,10 +241,22 @@ static inline void remelt_bind_commit(const struct remelt_span *arg,
 def wrapper(name, types, ir, spec, external):
     (ret, kind, readonly), *args = types
     returned = kind.startswith("r:")
-    expected = ["v", "s:" + kind[2:]] if returned else [kind]
-    expected += ["b:" + ty[2:] if ty.startswith("r:") else ty for _, ty, _ in args]
+    pair_result = returned and len(ir) > 1 and ir[1].startswith("t:")
+    tag = "t:" if pair_result else "s:"
+    expected = ["v", tag + kind[2:]] if returned else [kind]
+    split = set()
+    for i, (_, ty, _) in enumerate(args):
+        if not ty.startswith("r:"):
+            expected.append(ty)
+            continue
+        fields = ty[2:].split(",")
+        if len(fields) == 2 and ir[len(expected):len(expected)+2] == fields:
+            expected.extend(fields)
+            split.add(i)
+        else:
+            expected.append("b:" + ty[2:])
     require(expected == ir, f"C and LLVM signatures differ for {name}")
-    records = any(t[1].startswith("r:") for t in types)
+    records = returned or any(word.startswith("b:") for word in expected)
     require(isinstance(spec, dict) and not spec.keys() - {"bytes", "fuel", "result"},
             f"unknown option for {name}")
     fuel = spec.get("fuel", 1000000)
@@ -216,12 +275,21 @@ def wrapper(name, types, ir, spec, external):
         lines[-1] = f"{ret} {name}({params}) {{"
     span_ids = {}
     values = [f"UINT64_C({fuel})"]
-    for text, word, _ in types:
+    for pos, (text, word, fields) in enumerate(types):
         if word.startswith("r:"):
             sizes = [int(w[1:]) // 8 for w in word[2:].split(",")]
-            lines.append(f'    _Static_assert(sizeof({text}) == {sum(sizes)} && _Alignof({text}) == {max(sizes)}, "record layout drift");')
+            end = 0
+            for field, size in zip(fields, sizes):
+                offset = (end + size - 1) // size * size
+                lines.append(f'    _Static_assert(offsetof({text}, {field}) == {offset}, "field offset drift");')
+                end = offset + size
+            size = (end + max(sizes) - 1) // max(sizes) * max(sizes)
+            require(size == sum(sizes) or (pos == 0 and pair_result) or pos - 1 in split,
+                    "padded memory records are unsupported")
+            lines.append(f'    _Static_assert(sizeof({text}) == {size} && _Alignof({text}) == {max(sizes)}, "record layout drift");')
     if returned:
-        lines.append(f"    {ret} answer = {{0}};")
+        lines.append(f"    {ret} answer;")
+        lines.append("    memset(&answer, 0, sizeof answer);")
         values.append("remelt_inout(&answer, sizeof answer, 0)")
     for i, (_, ty, const) in enumerate(args):
         if ty == "p":
@@ -230,6 +298,8 @@ def wrapper(name, types, ir, spec, external):
             lines.append(f"    struct remelt_span s{i} = a{i} ? {build}(a{i}, {n}, 0) : remelt_null();")
             span_ids[i] = len(span_ids)
             values.append(f"view[{span_ids[i]}]" if len(positions) > 1 else f"s{i}")
+        elif i in split:
+            values.extend(f"a{i}.{field}" for field in const)
         elif ty.startswith("r:"):
             values.append(f"remelt_input(&a{i}, sizeof a{i}, 0)")
         elif ty.startswith("i"):
@@ -301,8 +371,10 @@ def main():
              *("-I" + str(p.resolve(strict=True)) for p in options.includes)]
     tree = json.loads(subprocess.check_output([*flags, "-fsyntax-only", "-Xclang", "-ast-dump=json", header]))
     declared = load_header(tree, profile)
+    check_record_calls(flags, header, declared, signatures)
     out = ["#ifndef REMELT_BINDINGS_H", "#define REMELT_BINDINGS_H",
            f'#include "{header.name}"', '#include "remelt_host.h"', "#include <stdlib.h>",
+           "#include <stddef.h>", "#include <string.h>",
            '_Static_assert(sizeof(void *) == 8 && sizeof(long) == 8, "LP64 required");', ""]
     if any(signatures[name][1:].count("p") > 1 for name in profile):
         out.append(ALIAS_HELPERS)

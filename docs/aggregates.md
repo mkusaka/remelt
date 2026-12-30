@@ -17,8 +17,10 @@ expansion budget. The [exception test](../tests/exceptions.rs) exercises
 merged `{ ptr, i32 }` records from several landing pads in optimized code.
 
 This is an SSA representation with no byte layout. Named aggregates,
-nested fields, arrays, aggregate loads and stores, forward record references and
-general record parameters and returns remain unsupported. Records and
+nested fields, arrays, forward record references and general record
+parameters and returns remain unsupported. A separate
+[numeric pair lowering](record-abi.md#two-field-register-results)
+supports typed loads, stores, calls and returns on x86-64 Linux. Records and
 vectors share the module budget of 65,536 additional scalar instructions
 and the per-function limit of 16,384 registers.
 

@@ -21,10 +21,16 @@ def source():
     depth, = re.findall(r'if callers\.len\(\) >= (\d+) \{ return Err', code)
     require(interp, f'''Invoke(d, target, args, normal, exceptional) => {{
         if depth >= {depth} {{ return Err("call depth"); }}
+        let target = match target {{
+            crate::InvokeTarget::Local(id) => *id,
+            crate::InvokeTarget::Callback(ptr, targets) => targets
+                .iter().copied().find(|&id| crate::function_token(id) == r(ptr))
+                .ok_or("invalid indirect target")?,
+        }};
         let values: Vec<_> = args.iter().map(r).collect();
         let boundary = m.mark();
         prev = pc;
-        pc = match eval(module, *target, &values, m, depth + 1) {{''')
+        pc = match eval(module, target, &values, m, depth + 1) {{''')
     require(interp, '''Err("uncaught exception") if m.exception.is_some() => {
         m.restore(boundary);
         *exceptional
@@ -37,6 +43,7 @@ def source():
     require(code, '''fr.prev={block}; fr.handler=Some({exceptional});
         fr.pc=({id},{normal},0); fr.destination={dest:?}; callers.push(fr); fr=child;''')
     require(code, 'let mut child = Frame::new({target}, {}, m.mark());')
+    require(code, 'let mut child = Frame::new(id,count,m.mark());')
     require(code, 'let mut parent = parent; parent.handler = None;')
     require(code, '''Raise(v) => {
         writeln!(s,"m.exception = Some({});",expr(v)).unwrap();

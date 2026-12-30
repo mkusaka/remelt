@@ -53,6 +53,12 @@ fn invalid_handlers_are_rejected() {
     let ir = fixture();
     for (from, to) in [
         ("catch ptr null", "catch ptr @_ZTId"),
+        ("@_ZTIi", "@_ZTIe"),
+        ("@_ZTIi", "@_ZTIx"),
+        (
+            "@_ZTIi = external constant ptr",
+            "@_ZTIi = external constant ptr\n@_ZTIf = external constant ptr",
+        ),
         ("catch ptr null", "filter [0 x ptr] zeroinitializer"),
         ("ptr @_ZTIi, ptr null", "ptr @_ZTIi, ptr @relay"),
         ("ptr @_ZTIi, ptr null", "ptr @_ZTIl, ptr null"),
@@ -180,6 +186,13 @@ extern "C" int sum(int start) {
     }
     return n;
 }
+extern "C" __attribute__((noinline)) int via(int (*func)(int), int x) {
+    try { return func(x) + 4; }
+    catch (int value) { return value * 3; }
+}
+extern "C" int callback(int x) {
+    return via((x & 1) ? checked : leaf,x);
+}
 extern "C" int by_ref(int x) {
     try { return checked(x); }
     catch (int &value) { ++value; return value + 2; }
@@ -206,8 +219,9 @@ extern "C" int sum(int);
 extern "C" int once(int);
 extern "C" int by_ref(int);
 extern "C" int unnamed(int);
+extern "C" int callback(int);
 int main() {
-    for (int x=-128;x<128;x++) printf("%d %d %d %d %d %d %d\n",entry(x),any(x),local(x),sum(x),once(x),by_ref(x),unnamed(x));
+    for (int x=-128;x<128;x++) printf("%d %d %d %d %d %d %d %d\n",entry(x),any(x),local(x),sum(x),once(x),by_ref(x),unnamed(x),callback(x));
 }
 "#,
     )
@@ -277,6 +291,17 @@ int main() {
             assert!(ir.contains("landingpad") && ir.contains("resume "));
         }
         let mut module = parser::parse(&ir).unwrap_or_else(|e| panic!("{level}: {e}"));
+        assert!(ir.lines().any(|line| {
+            line.contains("invoke ")
+                && line
+                    .split('(')
+                    .next()
+                    .is_some_and(|head| head.contains("i32 %"))
+        }));
+        assert_eq!(
+            interpreter::run(&module, "via", &[0, 5], 2000),
+            Err("invalid indirect target".into())
+        );
         for optimized in [false, true] {
             if optimized {
                 opt::promote(&mut module);
@@ -290,14 +315,15 @@ int main() {
                 use std::fmt::Write;
                 writeln!(
                     expected,
-                    "{} {} {} {} {} {} {}",
+                    "{} {} {} {} {} {} {} {}",
                     call("entry"),
                     call("any"),
                     call("local"),
                     call("sum"),
                     call("once"),
                     call("by_ref"),
-                    call("unnamed")
+                    call("unnamed"),
+                    call("callback")
                 )
                 .unwrap();
             }
@@ -309,8 +335,9 @@ fn main() {
     let mut persistent=Instance::new();
     for x in -128i32..128 {
         let mut call=|name|persistent.run(name,&[x as u64],2000).unwrap() as i32;
-        println!("{} {} {} {} {} {} {}",call("entry"),call("any"),call("local"),call("sum"),call("once"),call("by_ref"),call("unnamed"));
+        println!("{} {} {} {} {} {} {} {}",call("entry"),call("any"),call("local"),call("sum"),call("once"),call("by_ref"),call("unnamed"),call("callback"));
     }
+    assert_eq!(run("via",&[0,5],2000),Err("invalid indirect target".into()));
     assert_eq!(run("leaf",&[u64::MAX],2000),Err("uncaught exception".into()));
     assert_eq!(run("entry",&[u64::MAX],1),Err("out of fuel".into()));
 }

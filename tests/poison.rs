@@ -5,6 +5,24 @@ use remelt::{codegen, interpreter, opt, parser};
 use std::{env, fmt::Write, fs, path::PathBuf, process::Command};
 
 const IR: &str = r#"
+define i8 @literal(i1 %take) {
+  %bad = add i8 poison, 1
+  %count = call i8 @llvm.ctpop.i8(i8 %bad)
+  %ok = sub i8 19, undef
+  %result = select i1 %take, i8 %count, i8 %ok
+  ret i8 %result
+}
+define i32 @float_chain(i1 %bad, i1 %use) {
+  %x = xor i32 7, poison
+  %y = select i1 %bad, i32 %x, i32 5
+  %a = sitofp i32 %y to double
+  %b = fneg double %a
+  %c = fadd double %b, 7.0
+  %d = fptrunc double %c to float
+  %e = bitcast float %d to i32
+  %result = select i1 %use, i32 %e, i32 23
+  ret i32 %result
+}
 define i8 @propagate(i1 %bad, i1 %keep) {
   %x = select i1 %bad, i8 poison, i8 7
   %sum = add i8 %x, 9
@@ -205,6 +223,11 @@ fn interpreted_and_compiled_poison_guards() {
     let mut module = parser::parse(IR).unwrap();
     let trap = Err("poison consumed");
     let cases: &[(&str, &[u64], Result<u64, &str>)] = &[
+        ("literal", &[1], trap),
+        ("literal", &[0], Ok(19)),
+        ("float_chain", &[0, 1], Ok(0x40000000)),
+        ("float_chain", &[1, 0], Ok(23)),
+        ("float_chain", &[1, 1], trap),
         ("propagate", &[0, 1], Ok(16)),
         ("propagate", &[1, 1], Ok(0)),
         ("propagate", &[1, 0], Ok(42)),

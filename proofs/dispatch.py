@@ -27,7 +27,7 @@ guard = "\n        ".join(arm + " if " + suffix for arm in patterns.split(" | ")
 literal = capture(
     "src/codegen.rs",
     r'^ +s\.push_str\(("if callers\.len\(\)[^\n]+")\);\n'
-    r' +if let Indirect\(_,ptr,targets,_\)=inst \{\n',
+    r' +if let Indirect\(_,ptr,targets,_\) \| Invoke\(_,crate::InvokeTarget::Callback\(ptr,targets\),_,_,_\)=inst \{\n',
 )
 emitted = json.loads(literal)
 if not re.fullmatch(r'if callers\.len\(\) [^{}\n]+ \{ return Err\("call depth"\); \}\n', emitted):

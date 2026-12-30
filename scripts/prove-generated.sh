@@ -406,6 +406,21 @@ caught:
 IR
 "$compiler" emit transfer.ll -o transfer.rs
 cat > contract.rs <<'RS'
+// Keep the exact error bytes while bounding each comparison loop.
+// The longest diagnostic has three six-byte chunks.
+fn check_error(result: Trap<u64>, expected: &str) {
+    let actual = result.unwrap_err().as_bytes();
+    assert_eq!(actual.len(), expected.len());
+    let expected = expected.as_bytes();
+    assert_eq!(&actual[..6], &expected[..6]);
+    if actual.len() > 12 {
+        assert_eq!(&actual[6..12], &expected[6..12]);
+        assert_eq!(&actual[12..], &expected[12..]);
+    } else {
+        assert_eq!(&actual[6..], &expected[6..]);
+    }
+}
+
 fn check_transfer(outer: bool, flag: bool, word: u64, budget: u64) {
     let entry = if outer { "outer" } else { "step" };
     let mut m = Machine::new(budget);
@@ -417,12 +432,12 @@ fn check_transfer(outer: bool, flag: bool, word: u64, budget: u64) {
         (true, true) => 18,
     };
     if budget < cost {
-        assert_eq!(result, Err("out of fuel"));
+        check_error(result, "out of fuel");
         return;
     }
     assert_eq!(m.fuel, budget - cost);
     if flag && !outer {
-        assert_eq!(result, Err("uncaught exception"));
+        check_error(result, "uncaught exception");
         assert_eq!(m.exception, Some(1 << 32));
         assert_eq!(m.live, 4);
     } else {
@@ -532,9 +547,14 @@ PY
 cat >> unwind.rs <<'RS'
 
 #[kani::proof]
-#[kani::unwind(24)]
+#[kani::unwind(8)]
 fn guest_exception_transfer() {
-    check_transfer(kani::any(), kani::any(), kani::any(), kani::any());
+    let word: u64 = kani::any();
+    let budget: u64 = kani::any();
+    check_transfer(false, false, word, budget);
+    check_transfer(false, true, word, budget);
+    check_transfer(true, false, word, budget);
+    check_transfer(true, true, word, budget);
 }
 RS
 RUSTFLAGS=--edition=2024 "$verifier" --output-format terse unwind.rs

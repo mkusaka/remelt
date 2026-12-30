@@ -1,7 +1,7 @@
 # SSA and control-flow proof boundary
 
 Run `verus proofs/ssa.rs` from the repository root. Verus
-`0.2026.12.27.fb52791` reported **10 verified, 0 errors** for
+`0.2026.12.27.fb52791` reported **14 verified, 0 errors** for
 [the model](../proofs/ssa.rs), including termination obligations. These are
 proofs over mathematical sequences, register files and normalized payloads.
 The production Rust code is outside the Verus translation unit.
@@ -81,3 +81,19 @@ Implementations must push exactly the recorded successors on first visit
 and none on revisits. The proof does not check the completeness of edge
 construction, subsequent instruction rewriting, host allocation or the
 final register limit.
+
+
+## Dynamic lanes and total unary operations
+
+The shadow model proves preservation for every total unary operation.
+It treats the output bits as a function of the operand bits and copies
+the input flag. The argument does not apply to operations that can trap.
+
+For dynamic extraction, induction on the prefix length shows that the
+select chain chooses exactly the indexed cell or poison if the index is
+outside the prefix or poisoned. For insertion, the inner select replaces
+one lane and the outer validity test poisons all lanes for an invalid
+index. The proof covers arbitrary other poisoned lanes. The implementation
+uses zero-extended unsigned indices and a maximum of sixteen lanes.
+The [lane tests](../tests/vectors.rs) separately exercise the generated
+scalar instruction sequence and its optimization.

@@ -128,6 +128,14 @@ pub fn abi_record_arguments(
     for line in lines().filter(|s| s.starts_with("define ")) {
         let sig = header(line)?;
         let mut args = BTreeMap::new();
+        if let Some(pair) = sig.pair {
+            let [a, b] = pair.map(|ty| match ty {
+                Ty::Int(w) => format!("i{w}"),
+                Ty::Float(w) => format!("f{w}"),
+                _ => "opaque".to_owned(),
+            });
+            args.insert(0, format!("t:{a},{b}"));
+        }
         for (i, passing) in sig.passing.iter().enumerate() {
             let (kind, name) = match passing {
                 Some(RecordPassing::ByValue(name)) => ("b", name),

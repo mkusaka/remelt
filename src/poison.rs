@@ -55,10 +55,23 @@ pub(crate) fn lower(blocks: &mut [Vec<Inst>], mut regs: usize) -> Result<usize, 
                         | "smax"
                         | "uadd.sat"
                         | "usub.sat"
+                        | "fadd"
+                        | "fsub"
+                        | "fmul"
+                        | "fdiv"
+                        | "frem"
                 ) =>
             {
                 link(*d, *a);
                 link(*d, *b);
+            }
+            Unary(d, op, _, a)
+                if matches!(
+                    op.as_str(),
+                    "fneg" | "abs" | "ctlz" | "cttz" | "ctpop" | "bswap" | "bitreverse"
+                ) =>
+            {
+                link(*d, *a)
             }
             Cmp(d, op, _, a, b) if !op.starts_with('p') => {
                 link(*d, *a);
@@ -67,7 +80,16 @@ pub(crate) fn lower(blocks: &mut [Vec<Inst>], mut regs: usize) -> Result<usize, 
             Cast(d, op, _, a, _)
                 if matches!(
                     op.as_str(),
-                    "trunc" | "zext" | "sext" | "bitcast" | "ptrtoint" | "inttoptr"
+                    "trunc"
+                        | "zext"
+                        | "sext"
+                        | "bitcast"
+                        | "ptrtoint"
+                        | "inttoptr"
+                        | "uitofp"
+                        | "sitofp"
+                        | "fptrunc"
+                        | "fpext"
                 ) =>
             {
                 link(*d, *a)
@@ -160,7 +182,7 @@ pub(crate) fn lower(blocks: &mut [Vec<Inst>], mut regs: usize) -> Result<usize, 
                         body.push(Bin(shadow, "or".into(), 1, flag(*a), flag(*b)));
                     }
                 }
-                Cast(d, _, _, a, _) if flags[*d] != Imm(0) => {
+                Unary(d, _, _, a) | Cast(d, _, _, a, _) if flags[*d] != Imm(0) => {
                     if let Reg(shadow) = flags[*d] {
                         body.push(Select(shadow, Imm(1), flag(*a), Imm(0)));
                     }
@@ -193,7 +215,8 @@ pub(crate) fn lower(blocks: &mut [Vec<Inst>], mut regs: usize) -> Result<usize, 
                 | Cast(_, _, _, a, _)
                 | Cond(a, _, _)
                 | Ret(Some(a)) => guard(*a),
-                Indirect(_, ptr, _, args) => {
+                Indirect(_, ptr, _, args)
+                | Invoke(_, crate::InvokeTarget::Callback(ptr, _), args, _, _) => {
                     guard(*ptr);
                     for arg in args {
                         guard(*arg)

@@ -552,8 +552,8 @@ impl Default for Instance { fn default()->Self { Self::new() } }
                     }
                     Call(dest, _, ref args) | Invoke(dest,_,ref args,_,_) | Indirect(dest,_,_,ref args) => {
                         let target=match inst {
-                            Call(_,id,_) | Invoke(_,id,_,_,_)=>*id,
-                            Indirect(_,_,targets,_)=>*targets.first().ok_or("empty indirect target list")?,
+                            Call(_,id,_) | Invoke(_,crate::InvokeTarget::Local(id),_,_,_)=>*id,
+                            Indirect(_,_,targets,_) | Invoke(_,crate::InvokeTarget::Callback(_,targets),_,_,_)=>*targets.first().ok_or("empty indirect target list")?,
                             _=>unreachable!(),
                         };
                         let callee = module.functions.get(target).ok_or("invalid callee")?;
@@ -562,7 +562,7 @@ impl Default for Instance { fn default()->Self { Self::new() } }
                         }
                         let resume = pos + 1;
                         s.push_str("if callers.len() >= 63 { return Err(\"call depth\"); }\n");
-                        if let Indirect(_,ptr,targets,_)=inst {
+                        if let Indirect(_,ptr,targets,_) | Invoke(_,crate::InvokeTarget::Callback(ptr,targets),_,_,_)=inst {
                             writeln!(s,"let (id,count)=match {} {{",expr(*ptr)).unwrap();
                             for &id in targets {
                                 let f=module.functions.get(id).ok_or("invalid indirect callee")?;

@@ -135,6 +135,51 @@ spec fn frozen(v: Cell) -> Cell {
     (if v.1 { 0u64 } else { v.0 }, false)
 }
 
+proof fn total_unary(a: Cell, op: spec_fn(u64) -> u64)
+    ensures abstract_value((op(a.0), a.1)) ==
+        match abstract_value(a) {
+            Some(x) => Some(op(x)),
+            None => None,
+        },
+{}
+
+spec fn condition(test: bool, index: Cell) -> Cell {
+    (if test { 1u64 } else { 0u64 }, index.1)
+}
+
+spec fn read_prefix(lanes: Seq<Cell>, index: Cell, n: int) -> Cell
+    decreases n,
+{
+    if n <= 0 { (0u64, true) }
+    else {
+        lowered_select(condition(index.0 as int == n-1, index),
+            lanes[n-1], read_prefix(lanes, index, n-1))
+    }
+}
+
+proof fn dynamic_extract(lanes: Seq<Cell>, index: Cell, n: int)
+    requires 0 <= n <= lanes.len(),
+    ensures abstract_value(read_prefix(lanes, index, n)) ==
+        if index.1 || index.0 as int >= n { None }
+        else { abstract_value(lanes[index.0 as int]) },
+    decreases n,
+{
+    if n > 0 { dynamic_extract(lanes, index, n-1); }
+}
+
+spec fn update_lane(lanes: Seq<Cell>, index: Cell, value: Cell, i: int) -> Cell {
+    let selected = lowered_select(condition(index.0 as int == i, index), value, lanes[i]);
+    lowered_select(condition((index.0 as int) < lanes.len(), index), selected, (0u64, true))
+}
+
+proof fn dynamic_insert(lanes: Seq<Cell>, index: Cell, value: Cell, i: int)
+    requires 0 <= i < lanes.len(),
+    ensures abstract_value(update_lane(lanes, index, value, i)) ==
+        if index.1 || index.0 as int >= lanes.len() { None }
+        else if index.0 as int == i { abstract_value(value) }
+        else { abstract_value(lanes[i]) },
+{}
+
 proof fn freeze_refines(v: Cell)
     ensures
         abstract_value(frozen(v)) == Some(abstract_value(v).unwrap_or(0u64)),
