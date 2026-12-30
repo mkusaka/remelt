@@ -70,9 +70,17 @@ impl Decoder<'_, '_> {
     }
 }
 
-fn global_record(c: &mut Cursor<'_>, record: &Storage, budget: usize) -> Parsed<Vec<u8>> {
+fn global_record(
+    c: &mut Cursor<'_>,
+    record: &Storage,
+    budget: usize,
+    env: &GlobalInit<'_, '_>,
+) -> Parsed<Vec<u8>> {
     if record.size > budget {
         return Err("global byte budget exceeded".into());
+    }
+    if c.take("zeroinitializer") {
+        return Ok(vec![0; record.size]);
     }
     let mut data = Vec::new();
     c.expect("{")?;
@@ -80,15 +88,29 @@ fn global_record(c: &mut Cursor<'_>, record: &Storage, budget: usize) -> Parsed<
         if i != 0 {
             c.expect(",")?;
         }
+        if *offset < data.len() || *offset > record.size {
+            return Err("global record field offset mismatch".into());
+        }
+        data.resize(*offset, 0);
+        if let Member::Named(name) = field {
+            if c.name('%')? != name {
+                return Err("global nested record type mismatch".into());
+            }
+            let nested = env
+                .types
+                .get(name.as_str())
+                .ok_or("unknown nested global record")?;
+            data.extend(global_record(c, nested, record.size - *offset, env)?);
+            continue;
+        }
         let Member::Scalar(ty) = field else {
             return Err("expected scalar global record field".into());
         };
-        if c.ty()? != *ty || *offset < data.len() || *offset > record.size {
+        if c.ty()? != *ty {
             return Err("global record field type or offset mismatch".into());
         }
-        // Choose zero for the target's unspecified interior padding bytes.
-        data.resize(*offset, 0);
         let bits = match *ty {
+            Ty::Ptr => env.pointer(c)?,
             Ty::Int(w @ (8 | 16 | 32 | 64)) => int_literal(c.next()?, w)?,
             Ty::Float(w) => {
                 let Val::Imm(bits) = float_constant(c.next()?, w)? else {
@@ -105,5 +127,45 @@ fn global_record(c: &mut Cursor<'_>, record: &Storage, budget: usize) -> Parsed<
         return Err("empty or oversized global record".into());
     }
     data.resize(record.size, 0);
+    Ok(data)
+}
+
+// The array stride includes the target's tail padding. Check the complete
+// decoded size before allocating storage or expanding a zero initializer.
+fn global_record_array(
+    c: &mut Cursor<'_>,
+    count: usize,
+    budget: usize,
+    env: &GlobalInit<'_, '_>,
+) -> Parsed<Vec<u8>> {
+    let name = c.name('%')?;
+    let record = env.types.get(name).ok_or("unknown global record type")?;
+    c.expect("]")?;
+    if count == 0 || record.size == 0 {
+        return Err("empty array of records".into());
+    }
+    let size = count
+        .checked_mul(record.size)
+        .filter(|n| *n <= budget)
+        .ok_or("global byte budget exceeded")?;
+    if c.take("zeroinitializer") {
+        return Ok(vec![0; size]);
+    }
+    c.expect("[")?;
+    let mut data = Vec::with_capacity(size);
+    for i in 0..count {
+        if i != 0 {
+            c.expect(",")?;
+        }
+        if c.name('%')? != name {
+            return Err("global record element type mismatch".into());
+        }
+        if c.take("zeroinitializer") {
+            data.resize(data.len() + record.size, 0);
+        } else {
+            data.extend(global_record(c, record, record.size, env)?);
+        }
+    }
+    c.expect("]")?;
     Ok(data)
 }

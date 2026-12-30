@@ -131,3 +131,5 @@ matched. For example, length 5552 returned 3537227023 in both builds.
 
 This exercises a checksum routine through a wrapper. It does not cover the
 zlib compression pipeline, the entire Adler API or LZ4 execution.
+
+For the separate linked-module experiments, see [zlib compression and expansion](zlib-roundtrip.md).

@@ -260,3 +260,14 @@ frame and allocates another byte. It requires the new slot to reject a
 read before initialization, both old IDs to be rejected and the new
 value to survive a write and read. The fixture uses the smallest
 nonempty guest width and an unwind bound of four.
+
+## Explicit zero initialization
+
+The runtime extractor also copies the assignment in the zero-malloc pass
+into a reduced instruction enum. Verus checks that the rewrite preserves
+the destination and size operand, leaves unrelated instructions alone,
+and that multiplication by one succeeds for every u64 size. Text checks
+track allocation flags in both engines and the initial byte value in the
+runtime. These checks do not prove that traversal visits every instruction,
+or that a program reading uninitialized bytes under the strict policy
+would have had the same behavior.

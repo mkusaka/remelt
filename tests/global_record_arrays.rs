@@ -1,0 +1,80 @@
+#![forbid(unsafe_code)]
+
+use remelt::{codegen, interpreter, parser};
+
+const TABLE: &str = r#"
+target datalayout = "e-p:64:64-i64:64"
+%code = type { i8, i8, i16 }
+%other = type { i8, i8, i16 }
+@codes = internal constant [3 x %code] [%code { i8 96, i8 7, i16 0 }, %code zeroinitializer, %code { i8 19, i8 5, i16 -2 }], align 16
+define i16 @lookup(i64 %i) {
+  %p = getelementptr inbounds [3 x %code], ptr @codes, i64 0, i64 %i, i32 2
+  %v = load i16, ptr %p, align 2
+  ret i16 %v
+}
+"#;
+
+#[test]
+fn record_constants_use_the_named_array_stride() {
+    let module = parser::parse(TABLE).unwrap();
+    assert_eq!(
+        module.globals[0],
+        [96, 7, 0, 0, 0, 0, 0, 0, 19, 5, 254, 255]
+    );
+    for (index, value) in [(0, 0), (1, 0), (2, 65534)] {
+        assert_eq!(
+            interpreter::run(&module, "lookup", &[index], 100),
+            Ok(value)
+        );
+    }
+    assert!(interpreter::run(&module, "lookup", &[3], 100).is_err());
+    codegen::generate(&module).unwrap();
+}
+
+#[test]
+fn record_arrays_keep_interior_and_tail_padding() {
+    let ir = r#"
+target datalayout = "e-p:64:64-i64:64"
+%row = type { i8, i32, i8 }
+@rows = private constant [2 x %row] [%row { i8 1, i32 2, i8 3 }, %row { i8 4, i32 5, i8 6 }]
+@blank = internal global [2 x %row] zeroinitializer
+define i32 @read() {
+  %p = getelementptr [2 x %row], ptr @rows, i64 0, i64 1, i32 1
+  %v = load i32, ptr %p
+  ret i32 %v
+}
+"#;
+    let m = parser::parse(ir).unwrap();
+    assert_eq!(
+        m.globals[0],
+        [
+            1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0, 5, 0, 0, 0, 6, 0, 0, 0
+        ]
+    );
+    assert_eq!(m.writable[0], [0; 24]);
+    assert_eq!(interpreter::run(&m, "read", &[], 100), Ok(5));
+}
+
+#[test]
+fn record_arrays_reject_bad_elements_and_sizes() {
+    for (from, to) in [
+        ("%code zeroinitializer", "%other zeroinitializer"),
+        ("%code zeroinitializer", "%code { i8 0, i8 0, i32 0 }"),
+        ("%code zeroinitializer, ", ""),
+        (
+            "%code zeroinitializer",
+            "%code zeroinitializer, %code zeroinitializer",
+        ),
+        ("[3 x %code]", "[3 x %unknown]"),
+    ] {
+        let bad = TABLE.replacen(from, to, 1);
+        assert!(parser::parse(&bad).unwrap_err().contains("global:"), "{to}");
+    }
+    for count in ["0", "262145", "18446744073709551615"] {
+        let ir = format!("@a = internal constant [{count} x %code] zeroinitializer\n{TABLE}");
+        assert!(
+            parser::parse(&ir).unwrap_err().contains("global:"),
+            "{count}"
+        );
+    }
+}

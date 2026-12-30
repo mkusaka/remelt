@@ -15,7 +15,7 @@ use std::{
     process::{Command, ExitCode, Stdio},
 };
 
-const HELP:&str="remelt [check|run|verify|emit] INPUT.ll|INPUT.bc [--link MODULE]... [--emit rust|crate|c-abi] [-o OUTPUT | --check-output FILE] [--opt] [--fuel N] [--buffer FILE [--buffer-index N] [--buffer-out NEW_FILE]] [-- FUNCTION [U64 ...]]
+const HELP:&str="remelt [check|run|verify|emit] INPUT.ll|INPUT.bc [--link MODULE]... [--emit rust|crate|c-abi] [-o OUTPUT | --check-output FILE] [--opt] [--zero-malloc] [--fuel N] [--buffer FILE [--buffer-index N] [--buffer-out NEW_FILE]] [-- FUNCTION [U64 ...]]
 Default command: emit. Generated Rust goes to stdout by default. Use -o to create a new file.
 Use --check-output FILE to compare generated Rust without writing.
 Crate and C ABI output require -o followed by a new directory name.
@@ -183,6 +183,7 @@ fn cli() -> Result<(), String> {
     let mut buffer_out = None;
     let mut buffer_index = None;
     let mut optimize = false;
+    let mut zero_malloc = false;
     let mut fuel = 1_000_000;
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -201,6 +202,7 @@ fn cli() -> Result<(), String> {
             }
             "--link" => paths.push(args.next().ok_or(HELP)?),
             "--opt" => optimize = true,
+            "--zero-malloc" => zero_malloc = true,
             "--buffer" if matches!(mode, "run" | "verify") && buffer.is_none() => {
                 buffer = Some(args.next().ok_or(HELP)?);
             }
@@ -239,6 +241,9 @@ fn cli() -> Result<(), String> {
     let index = buffer_index.unwrap_or(0);
     let ir = linked(&paths)?;
     let mut module = parser::parse(&ir)?;
+    if zero_malloc {
+        opt::zero_malloc(&mut module);
+    }
     if optimize && mode != "verify" {
         opt::promote(&mut module);
         opt::narrow_unsigned(&mut module);

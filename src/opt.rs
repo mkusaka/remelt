@@ -212,3 +212,21 @@ pub fn narrow_unsigned(module: &mut Module) -> usize {
     }
     changed
 }
+
+/// Choose a zero-filling allocator for malloc calls in a closed module.
+/// This is an explicit allocation policy, never implied by optimization.
+/// Stack allocation, lifetime checks and realloc growth remain unchanged.
+pub fn zero_malloc(module: &mut Module) -> usize {
+    let mut changes = 0;
+    for inst in module
+        .functions
+        .iter_mut()
+        .flat_map(|f| f.blocks.iter_mut().flatten())
+    {
+        if let Malloc(dst, size) = *inst {
+            *inst = Calloc(dst, Imm(1), size);
+            changes += 1;
+        }
+    }
+    changes
+}

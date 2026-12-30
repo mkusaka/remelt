@@ -12,6 +12,16 @@ result = "Ok(pack(ptr, offset as u32))"
 if body.count(result) != 1:
     raise SystemExit("Review signed offset packing")
 body = body.replace(result, "assert((offset as u32) as i32 == offset) by(bit_vector);\n    " + result)
+parser = Path("src/parser.rs").read_text()
+[step] = re.findall(
+    r"for dim in outer.iter_mut\(\).rev\(\) \{(.*?)\n                \}", parser, re.S
+)
+setup, separator, span = step.partition("stride = ")
+if not separator or " ".join(setup.split()) != 'c.expect("]")?; let count = *dim; *dim = stride;':
+    raise SystemExit("Review array stride order")
+if span != "gep_array_span(count, stride)?;":
+    raise SystemExit("Review array stride error propagation")
+[span_body] = re.findall(r"fn gep_array_span\(count: usize, stride: usize\) -> Result<usize, &'static str> \{(.*?)\n\}", parser, re.S)
 print("""
 #![forbid(unsafe_code)]
 use vstd::prelude::*;
@@ -42,6 +52,41 @@ fn calculate(ptr: u64, stride: usize, index: i64) -> (r: Trap<u64>)
                  -9223372036854775808 <= index <= 9223372036854775807;
     BODY
 }
+
+// Each inside-out parser step retains the old stride for one index and
+// uses the checked product when stepping across the entire enclosing array.
+fn array_span(count: usize, stride: usize) -> (r: Trap<usize>)
+    ensures r is Ok <==> count * stride <= 16777216,
+            r is Ok ==> r->Ok_0 == count * stride,
+{
+    SPAN
+}
+
+spec fn fits(offset: int) -> bool {
+    i32::MIN <= offset <= i32::MAX
+}
+
+spec fn row_offset(ptr: u64, count: usize, stride: usize, row: i64) -> int {
+    (ptr as i32) as int + (row as int) * (count * stride)
+}
+
+spec fn element_offset(ptr: u64, count: usize, stride: usize, row: i64, col: i64) -> int {
+    row_offset(ptr, count, stride, row) + col * stride
+}
+
+// Compose two extracted runtime steps. Both intermediate offsets must
+// fit even when a later index would cancel an earlier overflow.
+fn project_pair(ptr: u64, count: usize, stride: usize, row: i64, col: i64) -> (r: Trap<u64>)
+    ensures r is Ok <==> (count * stride <= 16777216
+        && fits(row_offset(ptr, count, stride, row))
+        && fits(element_offset(ptr, count, stride, row, col))),
+        r is Ok ==> r->Ok_0 >> 32 == ptr >> 32,
+        r is Ok ==> r->Ok_0 as i32 == element_offset(ptr, count, stride, row, col),
+{
+    let span = array_span(count, stride)?;
+    let start = if row == 0 { ptr } else { calculate(ptr, span, row)? };
+    calculate(start, stride, col)
+}
 }
 fn main() {}
-""".replace("PACK", pack.strip()).replace("BODY", body))
+""".replace("SPAN", span_body.strip()).replace("PACK", pack.strip()).replace("BODY", body))

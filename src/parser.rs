@@ -205,6 +205,15 @@ enum Member {
     Named(String),
 }
 
+// Extracted verbatim by the address proof.
+fn gep_array_span(count: usize, stride: usize) -> Result<usize, &'static str> {
+    let size = count.checked_mul(stride).ok_or("array too large")?;
+    if size > 16 * 1024 * 1024 {
+        return Err("array too large");
+    }
+    Ok(size)
+}
+
 impl Storage {
     fn empty_record() -> Self {
         Self {
@@ -801,7 +810,45 @@ fn block_address(c: &mut Cursor<'_>, code: &CodeIndex<'_, '_>) -> Parsed<u64> {
     Ok(block_token(*function, block))
 }
 
-fn constant_array(c: &mut Cursor<'_>, budget: usize, code: &CodeIndex<'_, '_>) -> Parsed<Vec<u8>> {
+struct GlobalInit<'a, 'b> {
+    types: &'b BTreeMap<&'a str, Storage>,
+    code: &'b CodeIndex<'a, 'b>,
+    symbols: &'b BTreeMap<&'a str, usize>,
+}
+
+impl GlobalInit<'_, '_> {
+    fn pointer(&self, c: &mut Cursor<'_>) -> Parsed<u64> {
+        if c.take("null") {
+            return Ok(0);
+        }
+        if c.peek() == Some("blockaddress") {
+            return block_address(c, self.code);
+        }
+        let name = c.name('@')?;
+        if let Some(id) = self.symbols.get(name) {
+            return Ok((0x8000_0000u64 + *id as u64) << 32);
+        }
+        let (id, _) = self.code.get(name).ok_or("unknown pointer initializer")?;
+        Ok(crate::function_token(*id))
+    }
+}
+
+fn integer_row(c: &mut Cursor<'_>) -> Parsed<(usize, Ty)> {
+    c.expect("[")?;
+    let n = c
+        .next()?
+        .parse::<usize>()
+        .map_err(|_| "invalid row length")?;
+    c.expect("x")?;
+    let ty = c.ty()?;
+    if n == 0 || !matches!(ty, Ty::Int(8 | 16 | 32 | 64)) {
+        return Err("expected nonempty integer row".into());
+    }
+    c.expect("]")?;
+    Ok((n, ty))
+}
+
+fn constant_array(c: &mut Cursor<'_>, budget: usize, env: &GlobalInit<'_, '_>) -> Parsed<Vec<u8>> {
     if !c.take("[") {
         return Err("expected array initializer".into());
     }
@@ -810,6 +857,36 @@ fn constant_array(c: &mut Cursor<'_>, budget: usize, code: &CodeIndex<'_, '_>) -
         .parse::<usize>()
         .map_err(|_| "invalid constant array length")?;
     c.expect("x")?;
+    if c.0.trim_start().starts_with('%') {
+        return global_record_array(c, count, budget, env);
+    }
+    if c.peek() == Some("[") {
+        let row = integer_row(c)?;
+        c.expect("]")?;
+        let size = row
+            .0
+            .checked_mul(row.1.bytes()?)
+            .and_then(|n| n.checked_mul(count))
+            .filter(|&n| n <= budget)
+            .ok_or("global byte budget exceeded")?;
+        if c.take("zeroinitializer") {
+            return Ok(vec![0; size]);
+        }
+        let mut data = Vec::with_capacity(size);
+        c.expect("[")?;
+        for i in 0..count {
+            if i > 0 {
+                c.expect(",")?;
+            }
+            let mut probe = *c;
+            if integer_row(&mut probe)? != row {
+                return Err("global row shape mismatch".into());
+            }
+            data.extend(constant_array(c, size - data.len(), env)?);
+        }
+        c.expect("]")?;
+        return Ok(data);
+    }
     let ty = c.ty()?;
     if !matches!(ty, Ty::Int(8 | 16 | 32 | 64) | Ty::Ptr) {
         return Err("unsupported constant element width".into());
@@ -837,15 +914,8 @@ fn constant_array(c: &mut Cursor<'_>, budget: usize, code: &CodeIndex<'_, '_>) -
             }
             let bits = if ty != Ty::Ptr {
                 int_literal(c.next()?, width)?
-            } else if c.take("null") {
-                0
-            } else if c.peek() == Some("blockaddress") {
-                block_address(c, code)?
             } else {
-                let (id, _) = code
-                    .get(c.name('@')?)
-                    .ok_or("unknown function in pointer array")?;
-                crate::function_token(*id)
+                env.pointer(c)?
             };
             data.extend_from_slice(&bits.to_le_bytes()[..bytes]);
         }
@@ -854,30 +924,31 @@ fn constant_array(c: &mut Cursor<'_>, budget: usize, code: &CodeIndex<'_, '_>) -
     Ok(data)
 }
 
-fn constant_global<'a>(
-    line: &'a str,
-    budget: usize,
-    types: &BTreeMap<&str, Storage>,
-    code: &CodeIndex<'_, '_>,
-) -> Parsed<(&'a str, Vec<u8>, bool)> {
+fn global_header(line: &str) -> Parsed<(&str, Cursor<'_>, bool)> {
     let mut c = Cursor(line);
     let name = c.name('@')?;
     c.expect("=")?;
-    if !c.take("private") && !c.take("internal") {
-        return Err("expected private or internal linkage".into());
+    let local = c.take("private") || c.take("internal");
+    if !local {
+        c.expect("dso_local")?;
     }
     if !c.take("unnamed_addr") {
         c.take("local_unnamed_addr");
     }
-    let writable = c.take("global");
+    let writable = local && c.take("global");
     if !writable {
         c.expect("constant")?;
     }
+    Ok((name, c, writable))
+}
+
+fn constant_global(mut c: Cursor<'_>, budget: usize, env: &GlobalInit<'_, '_>) -> Parsed<Vec<u8>> {
+    let types = env.types;
     let data = if c.0.trim_start().starts_with('%') {
         let record = types
             .get(c.name('%')?)
             .ok_or("unknown global record type")?;
-        global_record(&mut c, record, budget)?
+        global_record(&mut c, record, budget, env)?
     } else {
         if c.0.trim_start().starts_with('i') {
             let ty = c.ty()?;
@@ -896,7 +967,7 @@ fn constant_global<'a>(
             };
             bits.to_le_bytes()[..n].to_vec()
         } else {
-            constant_array(&mut c, budget, code)?
+            constant_array(&mut c, budget, env)?
         }
     };
     let mut aligned = false;
@@ -915,7 +986,7 @@ fn constant_global<'a>(
         }
     }
     c.end()?;
-    Ok((name, data, writable))
+    Ok(data)
 }
 
 fn strip_comment(line: &str) -> &str {
@@ -1002,6 +1073,25 @@ impl Decoder<'_, '_> {
                 line: self.line,
             });
             return Ok(Val::Reg(self.byval.get(&reg).copied().unwrap_or(reg)));
+        }
+        if ty == Ty::Ptr && c.take("getelementptr") {
+            // A constant byte displacement can be resolved before SSA
+            // evaluation, including in a PHI. No runtime instruction is added.
+            c.take("inbounds");
+            c.expect("(")?;
+            c.expect("i8")?;
+            c.expect(",")?;
+            c.expect("ptr")?;
+            let name = c.name('@')?;
+            let id = *self.globals.get(name).ok_or("unknown constant GEP base")?;
+            c.expect(",")?;
+            let width = c.ty()?.integer()?;
+            let index = int_literal(c.next()?, width)?;
+            c.expect(")")?;
+            let base = (0x8000_0000u64 + id as u64) << 32;
+            return crate::runtime::gep(base, 1, width, index)
+                .map(Val::Imm)
+                .map_err(String::from);
         }
         if ty == Ty::Ptr && c.peek() == Some("blockaddress") {
             return block_address(c, self.code).map(Val::Imm);
@@ -1678,18 +1768,64 @@ impl Decoder<'_, '_> {
                 while matches!(c.peek(), Some("inbounds" | "nuw" | "nusw")) {
                     c.next()?;
                 }
+                // Keep the innermost array intact so record layout and tail
+                // padding still come from the normal storage resolver.
+                let mut outer = Vec::new();
+                while c.peek() == Some("[") {
+                    let mut row = c;
+                    row.expect("[")?;
+                    let count = row
+                        .next()?
+                        .parse::<usize>()
+                        .map_err(|_| "invalid array length")?;
+                    row.expect("x")?;
+                    if row.peek() != Some("[") {
+                        break;
+                    }
+                    if outer.len() >= 15 {
+                        return Err("GEP array nesting limit".into());
+                    }
+                    outer.push(count);
+                    c = row;
+                }
                 let storage = c.resolve_storage(self.layout, self.types)?;
                 let mut stride = storage.size;
+                for dim in outer.iter_mut().rev() {
+                    c.expect("]")?;
+                    let count = *dim;
+                    *dim = stride;
+                    stride = gep_array_span(count, stride)?;
+                }
                 c.expect(",")?;
                 let (space, mut p) = self.memory_pointer(&mut c)?;
                 c.expect(",")?;
                 let (mut t, mut i) = self.typed(&mut c)?;
+                // A partial projection can stop at any dimension. Keep the
+                // signed width and offset checks of each index separate.
+                for row_size in outer {
+                    if !c.take(",") {
+                        break;
+                    }
+                    let width = t.integer()?;
+                    if i != Val::Imm(0) {
+                        let tmp = self.temp_reg()?;
+                        self.lowered_prefix
+                            .push(Inst::Gep(tmp, p, stride, width, i));
+                        p = Val::Reg(tmp);
+                    }
+                    stride = row_size;
+                    (t, i) = self.typed(&mut c)?;
+                }
                 if c.take(",") {
                     let base_width = t.integer()?;
+                    if i != Val::Imm(0) {
+                        // Step over whole arrays or padded records.
+                        let tmp = self.temp_reg()?;
+                        self.lowered_prefix
+                            .push(Inst::Gep(tmp, p, stride, base_width, i));
+                        p = Val::Reg(tmp);
+                    }
                     if let Some((elem, name)) = &storage.element {
-                        if i != Val::Imm(0) {
-                            return Err("expected zero array base index".into());
-                        }
                         stride = *elem;
                         (t, i) = self.typed(&mut c)?;
                         if let Some(name) = name
@@ -1706,14 +1842,6 @@ impl Decoder<'_, '_> {
                             (stride, t, i) = self.project(&mut c, record, &mut p)?;
                         }
                     } else {
-                        if i != Val::Imm(0) {
-                            // The first index steps over whole records, including
-                            // their tail padding, before any field projection.
-                            let tmp = self.temp_reg()?;
-                            self.lowered_prefix
-                                .push(Inst::Gep(tmp, p, stride, base_width, i));
-                            p = Val::Reg(tmp);
-                        }
                         (stride, t, i) = self.project(&mut c, &storage, &mut p)?;
                     }
                 }
@@ -2505,17 +2633,29 @@ pub fn parse(input: &str) -> Parsed<Module> {
         .map(|(id, body)| (body.sig.name, (id, &body.labels)))
         .collect();
     let mut writable = Vec::new();
+    // Index immutable and writable allocations separately in declaration
+    // order, so forward references materialize the same IDs as later loads.
+    let mut initializers = Vec::new();
+    let mut counts = [0usize; 2];
     for (n, line) in global_lines {
-        let (name, data, mutable) = constant_global(line, budget, &types, &code)
-            .map_err(|e| format!("line {n}: global: {e}"))?;
-        let index = if mutable {
-            0x4000_0000 + writable.len()
-        } else {
-            globals.len()
-        };
+        let (name, c, mutable) =
+            global_header(line).map_err(|e| format!("line {n}: global: {e}"))?;
+        let next = &mut counts[usize::from(mutable)];
+        let index = *next + if mutable { 0x4000_0000 } else { 0 };
+        *next += 1;
         if global_ids.insert(name, index).is_some() {
             return Err(format!("line {n}: duplicate global"));
         }
+        initializers.push((n, c, mutable));
+    }
+    let env = GlobalInit {
+        types: &types,
+        code: &code,
+        symbols: &global_ids,
+    };
+    for (n, c, mutable) in initializers {
+        let data =
+            constant_global(c, budget, &env).map_err(|e| format!("line {n}: global: {e}"))?;
         budget -= data.len();
         if mutable {
             writable.push(data)
@@ -2629,7 +2769,10 @@ define ptr @get() {
             "private constant [1 x i8] [i8 -129]",
             "private constant [1 x i7] [i7 1]",
             "private constant [1 x ptr] [ptr @unknown]",
-            "private constant [1 x [1 x i8]] zeroinitializer",
+            "dso_local global i8 7",
+            "private constant [1 x [2 x i8]] [[1 x i16] [i16 0]]",
+            "private constant [1 x [0 x i8]] zeroinitializer",
+            "private constant [2 x [18446744073709551615 x i32]] zeroinitializer",
             "private constant [1 x i32] zeroinitializer, align 3",
             "private constant [1 x i32] zeroinitializer, align 1, align 4",
             "private constant [1 x i8] zeroinitializer, !dbg !oops",

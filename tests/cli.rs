@@ -399,3 +399,57 @@ define i8 @probe(i8 %a, ptr %p, i8 %b) {
     assert_eq!(fs::read(dir.join("result")).unwrap(), [19]);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn zero_malloc_is_explicit_and_does_not_change_stack_reads() {
+    let dir = env::temp_dir().join(format!("remelt-init-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let ll = dir.join("choice.ll");
+    fs::write(
+        &ll,
+        r#"
+target triple = "x86_64-pc-linux-gnu"
+declare ptr @malloc(i64)
+declare void @free(ptr)
+define i32 @heap_read() {
+  %p = call ptr @malloc(i64 4)
+  %v = load i32, ptr %p
+  call void @free(ptr %p)
+  ret i32 %v
+}
+define i32 @stack_read() {
+  %p = alloca i32
+  %v = load i32, ptr %p
+  ret i32 %v
+}
+"#,
+    )
+    .unwrap();
+    let execute = |mode: &str, flags: &[&str], name: &str| {
+        Command::new(BIN)
+            .arg(mode)
+            .arg(&ll)
+            .args(flags)
+            .args(["--", name])
+            .output()
+            .unwrap()
+    };
+    for (flags, name) in [
+        (&[][..], "heap_read"),
+        (&["--opt"][..], "heap_read"),
+        (&["--zero-malloc"][..], "stack_read"),
+    ] {
+        let out = execute("run", flags, name);
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("uninitialized byte"),
+            "{out:?}"
+        );
+    }
+    let out = execute("run", &["--zero-malloc"], "heap_read");
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"0\n");
+    let out = execute("verify", &["--zero-malloc", "--opt"], "heap_read");
+    assert!(out.status.success(), "{out:?}");
+    fs::remove_dir_all(dir).unwrap();
+}

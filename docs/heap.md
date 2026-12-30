@@ -54,3 +54,20 @@ buffer. Restoring a frame drains only its stack index entries.
 The tests exercise interleaved frame restoration, heap release, pointer
 invalidation after resize, full-budget growth, cross-region copies, overlapping
 moves and allocation ID exhaustion.
+
+## Explicit zero initialization
+
+The CLI flag `--zero-malloc` and library function `opt::zero_malloc`
+select the same allocation policy. Each lowered malloc of n bytes
+uses a calloc of one element of size n. The transformation leaves the
+instruction count and the charged allocation size unchanged. It does
+not initialize stack slots, change realloc growth, extend lifetimes
+or suppress bounds checks. Running the transformation twice has the
+same effect as running it once. Optimization alone never enables it.
+
+This is a deliberate choice of initial bytes. A successful comparison
+under this policy gives no evidence that the code works for arbitrary
+initial contents. For example, zlib 1.3.1 can copy an unset match position
+before it has a usable match in deflate_slow. With the ordinary allocator,
+the interpreter reported an uninitialized read for a one-byte input
+at compression level 6.

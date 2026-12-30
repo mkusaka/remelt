@@ -554,11 +554,27 @@
     },
     {
       "tool": "Verus 0.2026.12.27.fb52791",
+      "kind": "model",
+      "source": "proofs/global_index.rs",
+      "contract": "docs/frontend.md",
+      "verified_obligations": 8,
+      "functions": [
+        "prefix_length",
+        "stable_slot",
+        "resolve_symbol",
+        "disjoint_names",
+        "partitions"
+      ]
+    },
+    {
+      "tool": "Verus 0.2026.12.27.fb52791",
       "kind": "extracted_expression_and_model",
       "source": "proofs/runtime.py",
       "contract": "docs/proof-memory.md",
-      "verified_obligations": 5,
+      "verified_obligations": 9,
       "functions": [
+        "rewrite",
+        "one_element",
         "new_id",
         "charge",
         "resize_resolved"
@@ -578,12 +594,14 @@
       "tool": "Verus 0.2026.12.27.fb52791",
       "kind": "extracted_expression_and_model",
       "source": "proofs/address.py",
-      "scope": "All signed indices after width interpretation. Check unit-stride addition and wide scaled offsets, exact signed bounds and preservation of allocation IDs.",
+      "scope": "All signed indices after width interpretation. Check unit-stride addition and wide scaled offsets, exact signed bounds and preservation of allocation IDs. Check the parser array span limit and compose signed row and column displacements, including zero-row elision.",
       "contract": "docs/formal-verification.md",
-      "verified_obligations": 5,
+      "verified_obligations": 7,
       "functions": [
         "pack",
-        "calculate"
+        "calculate",
+        "array_span",
+        "project_pair"
       ]
     },
     {
@@ -992,9 +1010,9 @@
     "src/leaf_index.rs": "cd5e7419be53feab3faaa04c19746aa83d91d938c261458a287733524e8d4d90",
     "src/lib.rs": "4f92140681cc2393396cfc55d5d57efcf095005245fc7a5339d113b56efe4325",
     "src/libc.rs": "af91f8443e0edb8d2a63e6f57e347ed6fc4113f18fa0a105fffbf353bdbd560a",
-    "src/main.rs": "69ed7c89379349b9ea81506be05a3d39340b74e373683547af349fe4ea170884",
-    "src/opt.rs": "59f872abf5b46b17a8ed1498785295aeb8db18d1bee23f35193b4c1537961368",
-    "src/parser.rs": "665227dd79a1025f4f8573cc5da8a369f68b525bc7ede330360265d7bfff5446",
+    "src/main.rs": "92b9df03455fcee29da01d6eb63195cec50179eb00222138d695db4e44f74c3f",
+    "src/opt.rs": "319d4bf498e60623d340f00d27efc33a3f35ec36db5a68d5e178f6ab142eeb75",
+    "src/parser.rs": "957782afd062416f60e177038b12ae99b4bc06a4280903541a536f71b2b25124",
     "src/poison.rs": "f59ef3bbccd22c24fa6f7de029311e6f4e0f5fb08806d2b7171e7ebf1371ecd7",
     "src/proofs.rs": "6d2b009a736cf2f6fad45798cb750cbc2cac8f3c9dcac1ef50b1032c4b4c5814",
     "src/properties.rs": "84d49dd491f5ee16306b4f1f6ffc0d4c0e0a4d520c44df44a2723b8b9604ebca",
@@ -1024,7 +1042,7 @@
     "proofs/ssa.rs": "c35d3c9f82f3ec05cbfe8601ce61c1ad4692f3c6ba08f4a04509b9d9ec38d211",
     "proofs/translation.rs": "4f61941c1338a4821310eb015d8863bb5c429168650885948f24412faa3963b0",
     "proofs/worklist.rs": "a37f49242bb8fb75c08aae33dc79ed23e0dc0390c706c2a803c420ce05aafedd",
-    "proofs/address.py": "9a58de570220e315451549449895d267b3a034ec159f879d52359c9fedcda002",
+    "proofs/address.py": "d0968d59aa9367090bfed933dc2061f36ef709c01c4c03faa406fa10d15ab7a9",
     "proofs/byte_steps.py": "a7c7d2d794217998e99791fba8fa4a21df508cb47d65f0dfccbf055365353840",
     "proofs/controls.py": "e8ff1619c853c02c7caa4e948f0537f123a286978f8867d59dd66a71f009f7c6",
     "proofs/conversions.py": "51ff9b91a42e01227b91a82910ed9a3698f1b074da421fc9ad5ea86f96714ba0",
@@ -1043,7 +1061,7 @@
     "proofs/position.py": "5a0453ceadfc4a3db14f59d00e994842ab123625a600a06f987c19ded6172d64",
     "proofs/recursive.py": "7aeeee43a35359a7882f6843e5733585eb8e28d3fc27da52405903a95ce20022",
     "proofs/roundtrip.py": "9188dd520cd55fa1cd6460db48594de078489fe4c48dc3787fc1c87a51a581ea",
-    "proofs/runtime.py": "c4d31882b43b008a2876bf911df2400d51f854c33b04bdc106c1d6c304d0f359",
+    "proofs/runtime.py": "1187c76125ef1862414e7be7621037e677c75173678058517be4036a77eba4a0",
     "proofs/scalar.py": "75fe2a93b2b170111a1504932cd1563687cedc87de935a0ca09c40de5370dfa5",
     "proofs/variadic.py": "fca3d93073900ed67d4b86224cce991d9e2208e7213e462ffbd6b3399840b487",
     "scripts/prove-abi.sh": "a68fa11141fe9d9064bcbe1a4115403ddffb507b413e5843a7e9578db899fe4c",
@@ -1082,7 +1100,7 @@
     "src/libc-order.ll": "00627399009f9e91ada85eaee39058f347a356b14f9ea570450b098c9c69fa27",
     "proofs/order.py": "d15cd781b51dedd1c4edb9670d501a39753df066201e3eed2cba0b9e005ce66a",
     "proofs/heapsort.py": "e019eab38c8430f51a47cd63e22d196d9c84bed8220e6dc0737e38d4469b8c07",
-    "src/record_abi.rs": "cf46dcef2d5ac03f5c1f549fc4fcb9644995401966e9b4972cc893a5555c1602",
+    "src/record_abi.rs": "4c2c7dc6e6d691e1e21eb5ecd683637572394659a72466e10a1c2b5d141c53c7",
     "proofs/unwind.py": "32a3776e1dc467554076bb342ba4a5e803f30f04c4e36f3f2c6f0532e97fd0d5",
     "src/pair.rs": "49cc3830e9c5e76b51d73498581c80ac66b4c3fec109b44ab9c2e3e4be19cfd4",
     "src/pair_entry.rs": "c9bce718e651e022fc08241f6876a0d6b9071df9439a30fb1ef3133347cb1f34",
@@ -1090,7 +1108,8 @@
     "proofs/integer_records.py": "da01b70f39a56c5bff38a7be8c3dda17d285e747bef1842f34fbed1ea898e897",
     "proofs/element_count.py": "e52f30ceacaf94b6235fad45ae6530bb5dbfa0dbb6f36b02324d64b1a324d2ad",
     "src/enum_exceptions.rs": "96db8b5d5aeab4876f73fc4de19651ef1b857a0c469edab1e159ae1f58d63417",
-    "proofs/unary.py": "c42d2b73db2b9d4bae88576e02071f3b10e0392aa59751a37c093553c994e39a"
+    "proofs/unary.py": "c42d2b73db2b9d4bae88576e02071f3b10e0392aa59751a37c093553c994e39a",
+    "proofs/global_index.rs": "55e783d6ee5511f74ddac62e369611cfa15199e3fda21c5165fbe38a3450932e"
   },
   "not_proven": [
     "Universal correctness of arbitrary LLVM input, parsing, code generation or lowering.",

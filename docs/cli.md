@@ -28,6 +28,11 @@ remelt emit examples/triangular.ll --emit c-abi -o generated-c
   direct scalar calls that abort the host on traps. Both options can be
   combined. Choose a new directory before changing the build options.
 
+Use `--zero-malloc` to select a [zero-filling allocator](heap.md)
+for the entire module in run, verify and emit modes. This changes
+the initialization contract. Omit it when testing for reads of
+uninitialized malloc storage.
+
 Use `--opt` to enable private slot promotion, unsigned narrowing and constant folding. To resolve
 direct calls across files, repeat `--link MODULE` in input order, for example
 `remelt check caller.ll --link callee.bc`. Linking invokes `llvm-link`. A single

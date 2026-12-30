@@ -136,6 +136,7 @@ Use `remelt verify INPUT --opt -- FUNCTION ARG` for one concrete differential ch
 - [LLVM compiler-rt parity](docs/compat-compiler-rt.md)
 - [Guest heap and lifetime rules](docs/heap.md)
 - [zlib and LZ4 compatibility](docs/library-gaps.md)
+- [zlib compression and expansion](docs/zlib-roundtrip.md)
 - [Extracted LZ4 sizing routines](docs/lz4.md)
 - [musl decimal parsing](docs/atoi.md)
 - [Security boundary](SECURITY.md)

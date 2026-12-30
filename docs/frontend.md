@@ -179,11 +179,19 @@ integers across the register boundary at all six optimization levels.
 
 ## Module globals
 
-The module can contain 1,024 private or internal global definitions totaling
+The module can contain 1,024 global definitions totaling
 at most 1 MiB of decoded bytes. The budget includes `zeroinitializer` arrays.
+Private and internal definitions can be immutable or writable. A
+`dso_local constant` definition also works when its address resolves
+inside the linked guest. It does not create a native export.
+
 Supported array elements are i8, i16, i32, i64 and opaque pointers,
 with little-endian storage. Pointer arrays permit null, local function
-symbols and block addresses, including zero initialization. Other
+symbols, module data symbols and block addresses. Forward references
+are resolved by assigning IDs before decoding any initializer. Constant
+byte GEPs from a global base use the same signed offset check as
+runtime GEPs. Two-dimensional integer tables accept complete typed
+rows or zero initialization. Other
 relocations and nested pointer arrays are outside this contract.
 Each initializer must match the declared length and element type exactly.
 
@@ -198,8 +206,9 @@ sequence inside the string is data. Trailing alignment and numbered metadata
 attachments are parsed separately. Address operands such as `ptr @weights`
 refer to guest storage by declaration order.
 
-A flat named record of i8, i16, i32, i64, float or double fields can
-also be a constant. Every explicit field must match its declared type.
+Named records can contain i8, i16, i32, i64, float, double, pointers and
+nested named records. Arrays of records use the padded storage size as
+their stride. Every explicit field must match its declared type.
 Padding bytes are set to zero. The record shares the same
 decoded size budget as arrays. For example, `%Word = type { i32 }` permits
 `@one = private constant %Word { i32 1 }`. This does not permit general
@@ -479,3 +488,9 @@ then emits a comparison and conditional branch. These consume two units
 of fuel together. [The native test](../tests/clang.rs) includes empty,
 taken and conditional cases at six optimization levels, along with
 rejections for changed operands, clobbers, instructions and targets.
+
+[Global index model](../proofs/global_index.rs) checks that filtering by
+mutability preserves declaration order and that a forward lookup resolves
+to the same slot as initialization. The partition lemmas assume unique
+names and bounded counts and offsets. Token parsing, name interning and
+the Rust map implementation remain outside the model.

@@ -66,11 +66,51 @@ def resize():
 
 
 [limit] = [line for line in source.splitlines() if line.startswith("const MEMORY_LIMIT:")]
+def allocation_policy():
+    transform = Path("src/opt.rs").read_text().split("pub fn zero_malloc(",1)[1]
+    stmt, = re.findall(r"        if let Malloc\(dst, size\) = \*inst \{(.*?)\n        \}", transform, re.S)
+    if "changes += 1;" not in stmt:
+        raise ValueError("review malloc count")
+    for path, fragment in [
+        ("src/interpreter.rs", 'r(n).checked_mul(r(size)).ok_or("allocation overflow")?,true,'),
+        ("src/codegen.rs", 'm.heap_alloc({}.checked_mul({}).ok_or("allocation overflow")?,true)?;'),
+        ("src/runtime.rs", 'bytes: vec![zero.then_some(0); n],'),
+    ]:
+        if "".join(Path(path).read_text().split()).count("".join(fragment.split())) != 1:
+            raise ValueError(f"review zero allocation in {path}")
+    return """
+#[derive(Clone, Copy)]
+enum Val { Imm(u64), Reg(usize) }
+#[derive(Clone, Copy)]
+enum Inst { Malloc(usize, Val), Calloc(usize,Val,Val), Other }
+use Val::*;
+use Inst::*;
+
+fn rewrite(inst: &mut Inst)
+    ensures
+        match *old(inst) {
+            Malloc(d, n) => *final(inst) == Calloc(d, Imm(1), n),
+            _ => *final(inst) == *old(inst),
+        },
+{
+    if let Malloc(dst, size) = *inst {
+""" + stmt.replace("changes += 1;", "") + """
+    }
+}
+
+fn one_element(n: u64) -> (out: Option<u64>)
+    ensures out == Some(n),
+{
+    1u64.checked_mul(n)
+}
+"""
+
 print("""
 #![forbid(unsafe_code)]
 use vstd::prelude::*;
 
 verus! {
+""" + allocation_policy() + """
 type Trap<T> = Result<T, &'static str>;
 """, constants[0], limit, """
 struct Machine { fuel: u64, next_id: u32, live: usize, allocation: u32, indexed: u32, exception_tag: u8 }
