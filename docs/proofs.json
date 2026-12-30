@@ -245,13 +245,18 @@
         },
         {
           "name": "borrowed_word_checks_address_and_budget",
-          "scope": "Generated i16 little-endian borrowed load on three arbitrary bytes, arbitrary u64 pointer, checked pointer result and fuel. Check ID, null, offset, both scalar positions, input, block and output charges.",
+          "scope": "Generated i16 little-endian borrowed load on three arbitrary bytes, arbitrary u64 pointer, checked pointer result and fuel. Check ID, null, offset, both scalar positions, input, block and output charges. Check the buffer in slot one with an arbitrary address in slot zero.",
           "unwind": 24
         },
         {
           "name": "variable_byte_division_and_remainder",
           "scope": "Generated udiv, urem, sdiv and srem on two i8 arguments in both emission modes. Any two u64 input words and u64 budget. Check low-byte results, signed overflow, zero divisors and fuel precedence.",
           "unwind": 32
+        },
+        {
+          "name": "floating_sign_payload_and_fuel",
+          "scope": "Generated f32 and f64 fabs and copysign in both emission modes. For arbitrary input words and fuel, check raw payloads, signed zeros, NaNs, and the two- and four-instruction fuel thresholds.",
+          "unwind": 16
         }
       ]
     },
@@ -808,7 +813,7 @@
       "tool": "Z3 4.16.0",
       "source": "proofs/scalar.py",
       "kind": "template",
-      "scope": "13632 scalar rules. Widths 1 through 64. Check exact emitted entries and symbolic Rust templates against native-width bit vectors."
+      "scope": "13760 scalar rules. Widths 1 through 64. Check exact emitted entries, unsigned saturation helper patterns and symbolic Rust templates against native-width bit vectors."
     },
     {
       "tool": "Z3 4.16.0",
@@ -851,7 +856,7 @@
     "src/cleanup.rs": "06e4b1b32bf64cb1c8d35f5510097fdc0bee1570ba9c1583618290fee7f60e0b",
     "src/codegen.rs": "f98ef8be872b6999370e2f033f99fc9da4e3e1c1e6c6c15dfda2aef38f94e37f",
     "src/counted.rs": "f8692dabbfdad1661ecc8910fed00d724b23c323221c82aed2aec5faa9c77135",
-    "src/dag.rs": "1c3a3d4d7c6ffc39ee0de41e85a3001696491cf295f1a688c01f09304f0ab57d",
+    "src/dag.rs": "d1e9a03d54661528fab9eab6bd41797aa6d3ae094cfccbc0ceb1f58b56872b00",
     "src/dominance.rs": "db12e57a2764e8913b2a93f3d9afe5ea130974900fdcb799588932ebdbaa735c",
     "src/driver/abi.rs": "107b1aaeeb80a2472e1e54c75c397d4191d307d8995c52e4651d43474d98287c",
     "src/driver/abi_atomic.rs": "4f382f929b5abcd3fa4eee84cccd1fb825bae6e762ca947039330e366421c23b",
@@ -871,7 +876,7 @@
     "src/libc.rs": "e024adbf2d99b7dd87f5e885868d81f4dc9a922c11264c431ce6ee0de75728ff",
     "src/main.rs": "8fba2e60669c306e27049f1a2e76588ead7f9e7d8a49b98333b8ee232894ad64",
     "src/opt.rs": "581e7713f3f0f1fd9d14f872a8fdcb38b5325db305509bba72cd0cc77d6e65e0",
-    "src/parser.rs": "5174ab5cc231a028765e38ed9e64d5ca94116f775fb31d1208a8d9e06fb49da4",
+    "src/parser.rs": "ad161c6e6cc2daa413143d6471134170c45a013d2c497a8ec83b65751320e0cf",
     "src/poison.rs": "966133bced55777714fac07c57b375aae4bf1e51133f3dff5e6e5a15b2da933e",
     "src/proofs.rs": "675d47adb882bcc8861a0dd69595e3a2b4935d640325fb2fcb87819eba2bde05",
     "src/properties.rs": "84d49dd491f5ee16306b4f1f6ffc0d4c0e0a4d520c44df44a2723b8b9604ebca",
@@ -921,7 +926,7 @@
     "proofs/recursive.py": "7aeeee43a35359a7882f6843e5733585eb8e28d3fc27da52405903a95ce20022",
     "proofs/roundtrip.py": "3a0f8258ca4b6505d1cce2d158f465317215c0071c8b63ee44671ec2911cf190",
     "proofs/runtime.py": "fead7d468f90c0f2dadf7dae198b0f0cd52dd919c72a303b35a9a5a0aa9c8fff",
-    "proofs/scalar.py": "bb8c76ee52a7bec54baed5eaa3ab61f9bae904b7aa8d5b246ca976a1bcadab5f",
+    "proofs/scalar.py": "191576332c99febcffab9a7dc79c6e923e3db87cfa4ccfe8896282c5d6b98757",
     "proofs/variadic.py": "fca3d93073900ed67d4b86224cce991d9e2208e7213e462ffbd6b3399840b487",
     "scripts/prove-abi.sh": "fc3a083cfaa467fd5225d143a8c8e1616f3c1c4f0585df466c68afcf94088544",
     "scripts/prove-arithmetic.sh": "37c649365aab78a2fdcee7cbc5f23a3f7581626e438091cc7d68e7ae62d76e3d",
@@ -932,7 +937,7 @@
     "scripts/prove-c-pair.sh": "8bb824f5a96f3c0746da8ccaa536fb3028276b83d9af7a4fb050afbbb6be955c",
     "scripts/prove-commit.sh": "cde496dd28bfcab7d081d6fc91789e7d973f331776d3de5a059247617aff4b32",
     "scripts/prove-fields.sh": "70e4b053d714c9370d6ec463518b43ec9b27b06260bbae6a7085a9b200a48c3d",
-    "scripts/prove-generated.sh": "fc798c62dd111d7813aba88a1106fac15bd57dab6a7a5e672d4a4b247e2f64d8",
+    "scripts/prove-generated.sh": "94e72eea74c11cd3b1138db43d12474160932827f929618ac6e11e68cc38c2d4",
     "scripts/prove-instance.sh": "fc9863e81c362d64baa3edd1118aa1527e84a2fa2ac67e428fe01f2bb0b3aaa5",
     "scripts/prove-interpreter.sh": "608bb527f291e670d1bd302fb2a3b65a2e2fa8d9f14039dbf3f3898fad5e091c",
     "scripts/prove-intrinsics.sh": "1e0ffc8fa794f2f11b0f6854bec4a311e36475594594eb26c91a1066450327c9",

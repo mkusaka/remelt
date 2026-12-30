@@ -125,6 +125,10 @@ long batch(unsigned char *buf, size_t n, size_t count) {
     for (size_t i=0; i<count; ++i) sum+=locate(buf,n,i);
     return sum;
 }
+long keyed(unsigned char key, unsigned char *buf, size_t n) {
+    unsigned char *p = bsearch(&key, buf, n, 1, compare);
+    return p ? p-buf : -1;
+}
 C
     clang -O2 -D__NO_INLINE__ -fno-builtin -S -emit-llvm probe.c -o input.ll
     llvm-as input.ll -o /dev/null
@@ -133,13 +137,16 @@ C
 #include <time.h>
 long locate(unsigned char *, size_t, unsigned char);
 long batch(unsigned char *, size_t, size_t);
+long keyed(unsigned char, unsigned char *, size_t);
 int main(int argc, char **argv) {
     unsigned char data[128];
     for (int i=0; i<128; ++i) data[i]=i*2;
     long sum=0;
     struct timespec start,end;
     clock_gettime(CLOCK_MONOTONIC, &start);
-    if (argc>1) {
+    if (argc>1 && argv[1][0]=='k') {
+        for (int i=0; i<256*4096; ++i) sum+=keyed(i,data,128);
+    } else if (argc>1) {
         for (int i=0; i<4096; ++i) sum+=batch(data,128,256);
     } else {
         for (int i=0; i<256*4096; ++i) sum+=locate(data,128,i);
@@ -173,9 +180,24 @@ fn main(){
     let mut data=[0u8;128];
     for i in 0..128 { data[i]=(i*2) as u8; }
     let mut sum=0i64;
-    let batched=std::env::args().nth(1).is_some();
+    let mode=std::env::args().nth(1);
+    let keyed=mode.as_deref()==Some("keyed");
+    if keyed {
+        assert_eq!(BUFFER_NAME_6,"keyed");
+        for key in 0..256u64 {
+            let args=[key,128];
+            let expected=if key%2==0 {key/2} else {u64::MAX};
+            assert_eq!(direct_positioned::<1>("keyed",&data,&args,100000),Some(Ok(expected)));
+            assert_eq!(search_key(&mut data,key),expected);
+        }
+        assert!(data.iter().enumerate().all(|(i,&b)| usize::from(b)==i*2));
+    }
     let start=std::time::Instant::now();
-    if batched {
+    if keyed {
+        for i in 0..256*1024 {
+            sum+=search_key(&mut data,i&255) as i64;
+        }
+    } else if mode.is_some() {
         for _ in 0..1024 {
             sum+=measure("batch",&mut data,&[128,256],1000000) as i64;
         }
@@ -186,6 +208,20 @@ fn main(){
     }
     println!("{} {}",sum*4,start.elapsed().as_nanos() as f64/(256.0*1024.0));
 }
+#[inline]
+fn search_key(bytes:&mut [u8],key:u64)->u64 {
+    let args=[key,128];
+    #[cfg(machine)]
+    let value=with_buffer(bytes,&args,100000,|m,all|{
+        position_buffer(all,1)?;
+        execute("keyed",all,m)
+    });
+    #[cfg(fixed)]
+    let value=buffer_at_6::<1>(bytes,&args,100000);
+    #[cfg(not(any(machine,fixed)))]
+    let value=run_with_buffer_at::<1>("keyed",bytes,&args,100000);
+    value.unwrap()
+}
 RS
     consumer=(rustc --edition=2024 -O -Funsafe-code -Dwarnings -C link-arg=-fuse-ld=mold timing.rs)
     "${consumer[@]}" -o translated
@@ -194,10 +230,10 @@ RS
     python3 - <<'PY'
 from statistics import median
 import subprocess
-samples = {(name, flag): [] for name in ("native", "machine", "translated", "fixed") for flag in ("single", "batch")}
+samples = {(name, flag): [] for name in ("native", "machine", "translated", "fixed") for flag in ("single", "batch", "keyed")}
 for i in range(9):
     for name, mode in list(samples)[::(-1)**i]:
-        cmd = ["./" + name] + ([] if mode == "single" else ["batch"])
+        cmd = ["./" + name] + ([] if mode == "single" else [mode])
         checksum, elapsed = subprocess.check_output(cmd, timeout=120).split()
         if int(checksum) != (sum(range(128))-128)*4096:
             raise SystemExit("unexpected binary search checksum")

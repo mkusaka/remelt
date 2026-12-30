@@ -1388,6 +1388,10 @@ impl Decoder<'_, '_> {
             }
             "fptoui" | "fptosi" | "uitofp" | "sitofp" | "fptrunc" | "fpext" | "bitcast"
             | "ptrtoint" | "inttoptr" => {
+                if op == "uitofp" {
+                    // As with zext, only defined inputs satisfying the promise are in scope.
+                    c.take("nneg");
+                }
                 let (from, x) = self.typed(&mut c)?;
                 c.expect("to")?;
                 let to = c.ty()?;

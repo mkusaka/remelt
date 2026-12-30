@@ -69,9 +69,51 @@ class Rule:
         return f"(distinct {expected} {masked(self.rust, self.output)})"
 
 
+def saturated(w):
+    # Compare the native result (carry/borrow at width w) to the emitted
+    # helper, which first saturates at 64 bits, then clamps to mask(w).
+    a, b = lo("x", w), lo("y", w)
+    p, q = masked("x", w), masked("y", w)
+    maximum = bv((1 << w) - 1, w)
+    limit = extend(maximum, 64 - w)
+    plus = f"(bvadd {a} {b})"
+    wide = f"(bvadd {extend(p, 1)} {extend(q, 1)})"
+    full = bv((1 << 64) - 1)
+    sat = f"(ite (bvugt {wide} {extend(full, 1)}) {full} {lo(wide, 64)})"
+    for op, spec, rust in (
+        ("uadd.sat", f"(ite (bvult {plus} {a}) {maximum} {plus})",
+         f"(ite (bvult {sat} {limit}) {sat} {limit})"),
+        ("usub.sat", f"(ite (bvult {a} {b}) {bv(0, w)} (bvsub {a} {b}))",
+         f"(ite (bvule {p} {q}) {bv(0)} (bvsub {p} {q}))"),
+    ):
+        target = f"@llvm.{op}.i{w}"
+        yield Rule(f"{op.replace('.', '_')}_{w}", (w, w), w,
+                   f"call i{w} {target}(i{w} %x0, i{w} %x1)",
+                   f'bin("{op}", {w}, r[0], r[1])?', spec, rust,
+                   f"declare i{w} {target}(i{w}, i{w})\n")
+
+
+def check_saturation_helper(source):
+    header = """pub(crate) fn bin(op: &str, w: u32, a: u64, b: u64) -> Trap<u64> {
+    let m = mask(w);
+    let (a, b) = (a & m, b & m);
+    let v = match op {
+"""
+    if source.count(header) != 1:
+        raise ValueError("unexpected binary helper")
+    body, end, _ = source.split(header, 1)[1].partition("\n}")
+    arms = [line.strip() for line in body.splitlines() if ".sat\"" in line]
+    if not end or not body.endswith("    };\n    Ok(v & m)") or arms != [
+        '"usub.sat" => a.saturating_sub(b),',
+        '"uadd.sat" => a.saturating_add(b).min(m),',
+    ]:
+        raise ValueError("unrecognized unsigned saturation implementation")
+
+
 def rules(w):
     a, b = lo("x", w), lo("y", w)
     p, q = masked("x", w), masked("y", w)
+    yield from saturated(w)
     for op, symbol in (("add", None), ("sub", None), ("mul", None),
                        ("and", "&"), ("or", "|"), ("xor", "^")):
         expr = f"(r[0] {symbol} r[1])" if symbol else f"r[0].wrapping_{op}(r[1])"
@@ -136,6 +178,8 @@ def rules(w):
 
 
 def validate_output(group, source):
+    if any(rule.name.startswith(("uadd_sat_", "usub_sat_")) for rule in group):
+        check_saturation_helper(source)
     for i, rule in enumerate(group):
         if source.count(rule.entry(i)) != 1:
             raise ValueError(f"unrecognized entry for {rule.name}")
@@ -181,7 +225,7 @@ def main():
                     validate_output(group,output)
                 groups.append(group)
     total = sum(map(len,groups))
-    if total != 13632:
+    if total != 13760:
         raise ValueError(f"incomplete inventory: {total}")
     prove(args.z3, groups)
     print(f"Verified {total} scalar templates, {2*total} emitted entries, {len(groups)} unsat groups")

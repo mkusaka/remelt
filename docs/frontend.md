@@ -67,7 +67,11 @@ execution model needs. It is not a general replacement for the LLVM verifier.
   Lifetime start and end markers validate their operands and lower to no-ops.
   Stack slots stay allocated until return. This assumes valid lifetime use.
   Declarations are informational. Metadata, source paths and attribute groups
-  are omitted. Common Clang flags such as `nsw` do not cause dynamic checks.
+  are omitted. Common Clang flags such as `nsw` and the `nneg` flag on
+  `zext` or `uitofp` do not cause dynamic checks. For example, LLVM 19
+  at `-O2` can turn `sitofp` after a mask that clears the sign bit into
+  `uitofp nneg`. The unsigned conversion is exact whenever the original
+  signed conversion is exact and otherwise rounds in the same way.
   The intended scope is defined executions satisfying those promises.
   [Poison tracking](#explicit-phi-poison) is partial. General ABI interoperability
   and arbitrary pointer representations are outside this contract.

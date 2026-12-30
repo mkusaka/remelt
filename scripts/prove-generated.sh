@@ -141,6 +141,20 @@ fn borrowed_word_checks_address_and_budget() {
     let ptr: u64 = kani::any();
     let fuel: u64 = kani::any();
     let result = direct_buffer("peek", &bytes, &[ptr], fuel).unwrap();
+    // Slot one receives the base, regardless of the unused first argument.
+    let positioned = direct_positioned::<1>("peek", &bytes, &[ptr], fuel).unwrap();
+    if fuel < 8 {
+        assert_eq!(positioned, Err("out of fuel"));
+    } else {
+        assert_eq!(positioned, Ok(u64::from(u16::from_le_bytes([bytes[0], bytes[1]]))));
+    }
+    // Position validation follows the input charge and precedes the load.
+    let invalid = direct_positioned::<2>("peek", &bytes, &[ptr], fuel).unwrap();
+    assert_eq!(invalid, Err(if fuel < 3 { "out of fuel" } else { "argument count" }));
+    // A non-leading token must leave the address in slot zero unchanged.
+    // The returned word is the base token on success, with identical traps.
+    let positioned = direct_positioned::<1>("after", &bytes, &[ptr], fuel);
+    assert_eq!(positioned, Some(result.map(|_| 1u64 << 32)));
     let args = [RegionArg::Offset(0), RegionArg::Scalar(ptr)];
     assert_eq!(direct_region::<false>("peek", &bytes, &args, fuel), Some(result));
     let ret: u64 = kani::any();
@@ -236,3 +250,59 @@ fn variable_byte_division_and_remainder() {
 }
 RS
 RUSTFLAGS=--edition=2024 "$verifier" --output-format terse division.rs
+
+cat > signs.ll <<'IR'
+declare float @llvm.fabs.f32(float)
+declare double @llvm.fabs.f64(double)
+declare float @llvm.copysign.f32(float, float)
+declare double @llvm.copysign.f64(double, double)
+define float @absolute32(float %x) {
+  %r = call float @llvm.fabs.f32(float %x)
+  ret float %r
+}
+define double @absolute64(double %x) {
+  %r = call double @llvm.fabs.f64(double %x)
+  ret double %r
+}
+define float @copy32(float %x, float %y) {
+  %r = call float @llvm.copysign.f32(float %x, float %y)
+  ret float %r
+}
+define double @copy64(double %x, double %y) {
+  %r = call double @llvm.copysign.f64(double %x, double %y)
+  ret double %r
+}
+IR
+"$compiler" emit signs.ll -o signs_plain.rs
+"$compiler" emit signs.ll --opt -o signs_opt.rs
+cat > signs.rs <<'RS'
+#![forbid(unsafe_code)]
+mod signs_plain;
+mod signs_opt;
+
+#[kani::proof]
+#[kani::unwind(16)]
+fn floating_sign_payload_and_fuel() {
+    let args: [u64; 2] = kani::any();
+    let [x, y] = args;
+    let fuel: u64 = kani::any();
+    // Use integer remainders and signed comparisons to specify raw sign
+    // replacement independently of the emitted bitwise operations.
+    let magnitude32 = u64::from(x as u32 % (1u32 << 31));
+    let magnitude64 = x % (1u64 << 63);
+    let copied32 = magnitude32 + if (y as i32) < 0 { 1u64 << 31 } else { 0 };
+    let copied64 = magnitude64 + if (y as i64) < 0 { 1u64 << 63 } else { 0 };
+    let expected = |value: u64, cost: u64| {
+        if fuel < cost { Err("out of fuel") } else { Ok(value) }
+    };
+    assert_eq!(signs_plain::entry_0(&[x], fuel), expected(magnitude32, 2));
+    assert_eq!(signs_opt::entry_0(&[x], fuel), expected(magnitude32, 2));
+    assert_eq!(signs_plain::entry_1(&[x], fuel), expected(magnitude64, 2));
+    assert_eq!(signs_opt::entry_1(&[x], fuel), expected(magnitude64, 2));
+    assert_eq!(signs_plain::entry_2(&args, fuel), expected(copied32, 4));
+    assert_eq!(signs_opt::entry_2(&args, fuel), expected(copied32, 4));
+    assert_eq!(signs_plain::entry_3(&args, fuel), expected(copied64, 4));
+    assert_eq!(signs_opt::entry_3(&args, fuel), expected(copied64, 4));
+}
+RS
+RUSTFLAGS=--edition=2024 "$verifier" --output-format terse signs.rs

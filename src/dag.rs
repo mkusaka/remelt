@@ -188,7 +188,8 @@ pub(super) fn emit(out: &mut String, module: &Module) -> Result<Backend, String>
         if plan.borrowed {
             let arity = f.args.len() - 1;
             writeln!(out, "pub const BUFFER_NAME_{id}:&str={:?};", f.name).unwrap();
-            writeln!(out, "#[inline] pub fn buffer_{id}(bytes:&[u8],args:&[u64;{arity}],fuel:u64)->Result<u64,&'static str>{{view_call(bytes,args,fuel,view{id})}}").unwrap();
+            writeln!(out, "#[inline] pub fn buffer_{id}(bytes:&[u8],args:&[u64;{arity}],fuel:u64)->Result<u64,&'static str>{{buffer_at_{id}::<0>(bytes,args,fuel)}}").unwrap();
+            writeln!(out, "#[inline] pub fn buffer_at_{id}<const POS:usize>(bytes:&[u8],args:&[u64;{arity}],fuel:u64)->Result<u64,&'static str>{{view_positioned::<POS,{}>(bytes,args,fuel,view{id})}}", f.args.len()).unwrap();
             if f.blocks.len() <= 16 && f.blocks.iter().map(Vec::len).sum::<usize>() <= 96 {
                 out.push_str("#[inline(always)]\n");
             }

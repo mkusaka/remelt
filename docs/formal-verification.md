@@ -45,7 +45,7 @@ A matching digest alone proves no property.
 The [result checker](../scripts/check-proof-results.py) also compares
 the per-unit Verus counts and the names and totals from Kani logs to
 the inventory. This revision expects 229 obligations in 31 units and
-49 Kani harnesses in 55 executions. Three lane proofs run in both
+50 Kani harnesses in 56 executions. Three lane proofs run in both
 emission modes and the [parity proof](compat-compiler-rt.md) runs four times. CI requires successful exits and matching logs.
 The parser depends on the pinned tool versions. Review changes to
 summary formats before accepting new evidence.
@@ -90,25 +90,32 @@ and depth rules to the production expressions.
 | --- | ---: |
 | Modular add, subtract, multiply and bitwise AND, OR, XOR | 384 |
 | Signed and unsigned min/max intrinsics | 256 |
+| Unsigned saturating addition and subtraction | 128 |
 | All integer comparison predicates | 640 |
 | Scalar integer select | 64 |
 | All legal width pairs for trunc, zext and sext | 6,048 |
 | Every valid constant count for shl, lshr and ashr | 6,240 |
 
-Each of the 13,632 functions is accepted by llvm-as. In both default and
+Each of the 13,760 functions is accepted by llvm-as. In both default and
 optimized emission the checker matches its complete entry text, including
 argument masks, register count, two-unit fuel threshold, result mask and
-dispatch route. It requires 27,264 matches. For each template a handwritten
+dispatch route. It requires 27,520 matches. For each template a handwritten
 SMT translation models the Rust 64-bit operations, masking and signed
 shifts. A separate native-width bit-vector expression models the
 corresponding LLVM operation. Both use the same opcode and width enumeration. The disjunction of differences in each of
-170 groups must be unsatisfiable for arbitrary incoming u64 words. The
+171 groups must be unsatisfiable for arbitrary incoming u64 words. The
 guard rejects both insufficient budgets before execution. This checks
 the named entry shapes with the documented semantics of Rust helpers.
 It does not quantify over arbitrary Rust syntax, arbitrary operand graphs,
 noncanonical LLVM text, arithmetic flags or multi-operation composition.
 This enumeration covers 14 primary opcode names and calls to the four
-integer min/max intrinsics. It excludes variable shifts, division,
+integer min/max intrinsics and two unsigned saturation intrinsics. The
+saturation checks match the generated binary helper input masks, both
+arithmetic arms and the output mask. They compare native-width carry and
+borrow with a 65-bit addition clamped to u64 then to the declared width,
+and with subtraction bounded below by zero. These checks rely on the
+standard Rust saturation methods and helper dispatch. The enumeration
+excludes variable shifts, division,
 remainder, pointer casts, vectors, aggregates and arbitrary calls.
 Some have narrower runtime or model checks below.
 
@@ -233,3 +240,12 @@ of the translator and emitted libraries.
 ```sh
 cargo test --locked --manifest-path verification/loom/Cargo.toml
 ```
+
+### Sign bits and positioned buffers
+
+The generated sign harness compares raw f32 and f64 results against
+integer remainder and signed comparisons in both emission modes. It
+checks every argument bit pattern and budget for these four functions,
+including zero and NaN payloads. The borrowed-load harness also moves
+the buffer token to argument one and requires identical traps for the
+same arbitrary load address, with the base token returned on success.

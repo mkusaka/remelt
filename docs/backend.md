@@ -142,9 +142,16 @@ allocation IDs and ranges and charges both transfers. Any possible store,
 allocation or guest call keeps the full buffer adapter. See
 [the proof scope and measurements](compat-search.md).
 
-An eligible entry also exports `BUFFER_NAME_N` and an inline `buffer_N`.
+An eligible entry also exports `BUFFER_NAME_N`, an inline `buffer_N`
+and its positional variant `buffer_at_N::<POS>`.
 N is its zero-based function index. The first argument is the immutable
 slice. The fixed-size second argument contains the remaining guest words.
+`buffer_N` inserts the guest pointer at slot zero. For a key, a pointer
+and a length, use `buffer_at_N::<1>(input, &[key, len], fuel)` with N
+replaced by the function index. An invalid position returns an argument
+count error after input fuel and memory checks. The caller must select
+the slot matching the guest signature. See the
+[positional search comparison](positioned-search.md).
 For an LLVM function with a pointer and one index, a caller can write
 
 ```rust

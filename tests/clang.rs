@@ -45,6 +45,7 @@ fn clang_native_interpreter_and_emitted_rust_agree() {
             for (unsigned i=0; i<(x & 15u); ++i) acc = step(acc,i);
             unsigned d = abs((int)(x & 65535u) - 32768);
             acc ^= (unsigned)signs((int)(x & 65535u) - 32768, (int)(x >> 16) - 32768);
+            acc ^= (unsigned)signs((int)(x & 32767u), (int)(x >> 16));
             return acc ^ __builtin_bswap32(x) ^ __builtin_popcount(x)
                 ^ __builtin_clz(x | 1u) ^ __builtin_ctz(x | 0x80000000u) ^ d;
         }

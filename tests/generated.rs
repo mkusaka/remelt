@@ -860,6 +860,10 @@ fn main(){
     check("alias",&vec![0;65536],0);
     fn positioned<const POS:usize>(data:&mut [u8],args:&[u64],fuel:u64) {
         let direct=direct_positioned::<POS>("middle",data,args,fuel).expect("positioned view");
+        if let Ok(pair) = <&[u64;2]>::try_from(args) {
+            assert_eq!(BUFFER_NAME_7,"middle");
+            assert_eq!(buffer_at_7::<POS>(data,pair,fuel),direct);
+        }
         let general=with_buffer(data,args,fuel,|m,all|{
             position_buffer(all,POS)?;
             execute("middle",all,m)

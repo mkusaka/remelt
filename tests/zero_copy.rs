@@ -47,6 +47,34 @@ pub fn named_byte(input:&mut [u8;128],index:u8)->u8 {
 }
 
 #[test]
+fn positional_lookup_erases_argument_reordering() {
+    let module = parse(
+        r#"
+define i8 @lookup(i64 %index, ptr %base) {
+  %p = getelementptr i8, ptr %base, i64 %index
+  %v = load i8, ptr %p
+  ret i8 %v
+}
+"#,
+    )
+    .unwrap();
+    let code = generate(&module).unwrap();
+    let body = optimized_consumer(
+        "indexed",
+        &code,
+        r#"
+#![forbid(unsafe_code)]
+#[inline(never)]
+pub fn indexed(input:&[u8;128],index:u8)->u8 {
+    borrowed::buffer_at_0::<1>(input,&[u64::from(index & 127)],259).unwrap_or(0) as u8
+}
+"#,
+    );
+    assert_eq!(body.matches(" load i8,").count(), 1, "{body}");
+    assert_eq!(body.matches(" load ").count(), 1, "{body}");
+}
+
+#[test]
 fn promoted_fields_erase_storage_and_dispatch() {
     let mut module = parse(include_str!("fields.ll")).unwrap();
     remelt::opt::fold(&mut module);
