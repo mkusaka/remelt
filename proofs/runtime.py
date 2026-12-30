@@ -74,7 +74,12 @@ def allocation_policy():
     for path, fragment in [
         ("src/interpreter.rs", 'r(n).checked_mul(r(size)).ok_or("allocation overflow")?,true,'),
         ("src/codegen.rs", 'm.heap_alloc({}.checked_mul({}).ok_or("allocation overflow")?,true)?;'),
-        ("src/runtime.rs", 'bytes: vec![zero.then_some(0); n],'),
+        ("src/runtime.rs", 'self.allocate(size, true, |n| vec![zero.then_some(0); n])'),
+        ("src/runtime.rs", 'self.allocate(size, false, |n| vec![None; n])'),
+        ("src/runtime.rs", 'self.allocate(input.len() as u64, false, |_| { input.iter().copied().map(Some).collect() })'),
+        ("src/runtime.rs", 'bytes: initialize(n),'),
+        ("src/leaf.rs", 'self.buffer = Some(input.iter().copied().map(Some).collect());'),
+        ("src/buffer.rs", 'machine.charge(size)?; let ptr = machine.alloc_buffer(bytes)?;'),
     ]:
         if "".join(Path(path).read_text().split()).count("".join(fragment.split())) != 1:
             raise ValueError(f"review zero allocation in {path}")

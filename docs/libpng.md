@@ -64,6 +64,14 @@ variant disables built-in ancillary chunk readers, progressive reading
 and quantization. It retains the application's unknown-chunk callback
 and uses the same 90 images and checks as the default read build.
 
+When memory is tight, set `REMELT_LOW_MEMORY=1` with Ohm and mold on
+Linux. The [shared comparison helper](../scripts/compare-guest.sh) uses
+unstable Rust options to compile generated code and link it in separate
+processes, with one backend job and a single linker thread. Panics abort
+the probe. The input, fuel and comparison checks are unchanged. This
+option applies to generated Rust only and can be combined with either
+libpng profile.
+
 The client installs an in-memory reader, an unknown-chunk callback and a
 row status callback. It reads the header, all passes and the end of each
 image before releasing the decoder. Every image contains one custom
@@ -85,3 +93,12 @@ output, verifies callback counts for nonempty passes and checks that input
 and trailing bytes stay untouched. Indexed images retain their original
 packed indices. Palette expansion, color conversion and error recovery
 are outside this comparison.
+
+Local Clang 19 testing of the small profile matched all 90 images in
+both interpreter configurations and both generated configurations.
+For the baseline generated probe, the compiler was killed at the archive
+step. The local run used llvm-ar to package its 59 completed object files
+and metadata, then linked the comparison client. The optimized generated
+probe completed with separate compilation and linking. This evidence is
+specific to the small profile and does not establish that an uninterrupted
+default build fits the same memory budget.

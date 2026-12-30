@@ -370,16 +370,10 @@ pub fn run_with_buffer_at<const POS: usize>(_: &str, _: &mut [u8], _: &[u64], _:
         s.push_str(include_str!("leaf_index.rs"));
         s.push_str(include_str!("leaf.rs"));
         s.push_str(&runtime[offset..]);
-        let (begin, end) = include_str!("buffer.rs")
-            .split_once("machine.alloc(size)?")
-            .ok_or("missing buffer allocation")?;
-        s.push_str(begin);
-        s.push_str("machine.alloc_buffer(size)?");
-        s.push_str(end);
     } else {
         s.push_str(runtime);
-        s.push_str(include_str!("buffer.rs"));
     }
+    s.push_str(include_str!("buffer.rs"));
     s.push_str(include_str!("session.rs"));
     s.push_str(
         r#"

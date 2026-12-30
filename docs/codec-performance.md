@@ -265,16 +265,11 @@ memory and outcomes at fuel boundaries, reject near matches and exercise
 the immutable-source guards. These are bounded fixtures and conditional
 lemmas. The implementation of the matcher is outside the induction.
 
-## Forward copy loops
+### LZ4 copy measurements
 
-The general backend batches complete prefix iterations of matched forward
-copies and retains the final scalar iteration for its live results and exit
-test. Guards check fuel, address ranges and overlap. When the destination
-follows the source within the copied range, the helper repeatedly copies
-from the growing prefix in disjoint chunks. The single-iteration transfer
-must fit within the gap. Scalar loads require an initialized seed. The
-intrinsic path transports initialization bits. A failed guard leaves the
-ordinary loop in control.
+The measured build preceded the immutable-source extension and the
+buffer import change below. Its inputs and outputs occupied one writable
+guest allocation.
 
 This LZ4 comparison reused the word-access executable above. The new Rust
 source differed only in the helper and ten call sites, four in compression
@@ -318,3 +313,35 @@ location of the first load for the same-address store if no intervening
 operation can change storage. The intervening load must still run before
 the store, including when it traps. Both directions also stage and commit
 the entire host region, even when the output is much shorter.
+
+## Importing initialized buffers
+
+The shared adapter now asks each machine to initialize the input from
+the caller's bytes in one pass. The general machine issues a stack
+allocation through its normal size, ID and live-byte checks. The leaf
+machine keeps the input in its existing separate buffer slot. Both
+machines own the copied bytes. The commit check and fuel policy are
+unchanged. This also removes a code-generator text substitution.
+
+Run `python3 -B scripts/bench-buffer-import.py` on Linux with Ohm and
+mold. It compiles the previous allocate-then-fill sequence and the new
+import method together with the actual runtime. A trial stages 64 MiB
+in batches of the indicated size. The machine escapes to a compiler
+barrier and the last byte contributes to a checked sum. Measurements
+include process startup, allocation, charging, import, the final byte
+load and deallocation. They exclude guest execution and copy-back.
+Each run uses one warmup and nine measured trials per mode in alternating
+order on one logical CPU.
+
+| Batch | Run | Allocate then fill, median CPU ms | Direct import, median CPU ms |
+| --- | --- | ---: | ---: |
+| 4 KiB | 1 | 9.510 | 7.868 |
+| 4 KiB | 2 | 48.908 | 19.727 |
+| 64 KiB | 1 | 12.954 | 8.224 |
+| 64 KiB | 2 | 56.996 | 48.461 |
+| 1 MiB | 1 | 19.617 | 35.651 |
+| 1 MiB | 2 | 45.187 | 35.652 |
+
+CPU time varied substantially on this shared host. The 1 MiB comparison
+reversed direction on replay. These observations do not establish a
+consistent speedup or an end-to-end library performance bound.

@@ -2,7 +2,7 @@
 # Sourced by compatibility clients in an isolated build directory.
 run_comparisons() {
 local mode source_file
-local -a args
+local -a args flags
 for mode in "${modes[@]}"; do
 source_file="probe${mode//-/}.rs"
 args=()
@@ -29,7 +29,18 @@ else
     args=()
 fi
 cat compare.rs >> "$source_file"
-rustc --edition=2024 -Dwarnings -C link-arg=-fuse-ld=mold "${args[@]}" "$source_file" -o probe
+flags=(--edition=2024 -Dwarnings -C link-arg=-fuse-ld=mold)
+if [[ ${REMELT_LOW_MEMORY:-0} == 1 && $mode != --interpret ]]; then
+    # Release compiler memory before running the linker on large translations.
+    flags+=(-Cpanic=abort -Clink-arg=-Wl,--threads=1)
+    rustc -Zno-link -Zunstable-options -Zthreads=1 --jobs-backend=1 \
+        -Zmir-opt-level=0 -Zmir-strip-debuginfo=all-locals \
+        -Ccodegen-units=128 -Cembed-bitcode=no "${flags[@]}" "$source_file" -o probe
+    rustc -Zlink-only "${flags[@]}" probe.rlink -o probe
+    rm -f probe.rlink
+else
+    rustc "${flags[@]}" "${args[@]}" "$source_file" -o probe
+fi
 ./probe
 done
 }

@@ -12,14 +12,7 @@ fn with_buffer(
     let mut machine = Machine::new(fuel);
     let size = bytes.len() as u64;
     machine.charge(size)?;
-    let ptr = machine.alloc(size)?;
-    for (slot, &b) in machine
-        .access(ptr, bytes.len())?
-        .iter_mut()
-        .zip(bytes.iter())
-    {
-        *slot = Some(b);
-    }
+    let ptr = machine.alloc_buffer(bytes)?;
     let result = buffer_arguments::<16>(ptr, args, |all| execute(&mut machine, all))?;
     machine.charge(size)?;
     let output = machine.access(ptr, bytes.len())?;

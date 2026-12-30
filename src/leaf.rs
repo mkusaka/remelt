@@ -29,13 +29,12 @@ impl Machine {
         self.fuel = self.fuel.checked_sub(n).ok_or("out of fuel")?;
         Ok(())
     }
-    fn alloc_buffer(&mut self, size: u64) -> Trap<u64> {
-        let n = usize::try_from(size).map_err(|_| "allocation size")?;
-        if n > MEMORY_LIMIT {
+    fn alloc_buffer(&mut self, input: &[u8]) -> Trap<u64> {
+        if input.len() > MEMORY_LIMIT {
             return Err("memory limit");
         }
         self.next_id = 1;
-        self.buffer = Some(vec![None; n]);
+        self.buffer = Some(input.iter().copied().map(Some).collect());
         Ok(1u64 << 32)
     }
     pub(crate) fn alloc(&mut self, size: u64) -> Trap<u64> {

@@ -389,3 +389,28 @@ fn unaligned_word_paths_preserve_byte_order_and_error_priority() {
         }
     }
 }
+
+#[test]
+fn buffer_initialization_matches_alloc_then_store() {
+    for size in [0, 1, 2, 7, 8, 15, 16, 127, 128, 255, 256, 4097] {
+        let mut direct = Machine::new(8000);
+        let mut reference = Machine::new(8000);
+        let mut source: Vec<u8> = (0..size).map(|i| (i * 137) as u8).collect();
+        assert_eq!(direct.alloc(2), reference.alloc(2));
+        let start = direct.mark();
+        let p = direct.alloc_buffer(&source).unwrap();
+        assert_eq!(reference.alloc(size as u64), Ok(p));
+        for (i, &b) in source.iter().enumerate() {
+            reference.store(p + i as u64, 8, b as u64).unwrap();
+        }
+        source.fill(0);
+        assert_eq!(direct.access(p, size), reference.access(p, size));
+        assert_eq!(direct.mark(), reference.mark());
+        assert_eq!(direct.charge(8000), Ok(()));
+        assert_eq!(direct.charge(1), Err("out of fuel"));
+        direct.restore(start);
+        reference.restore(start);
+        assert!(direct.access(p, 0).is_err());
+        assert_eq!(direct.alloc(1), reference.alloc(1));
+    }
+}

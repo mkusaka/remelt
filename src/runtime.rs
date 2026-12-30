@@ -88,7 +88,12 @@ impl Machine {
         Ok(self.next_id + 1)
     }
 
-    fn allocate(&mut self, size: u64, heap: bool, zero: bool) -> Trap<u64> {
+    fn allocate(
+        &mut self,
+        size: u64,
+        heap: bool,
+        initialize: impl FnOnce(usize) -> Vec<Option<u8>>,
+    ) -> Trap<u64> {
         let n = usize::try_from(size).map_err(|_| "allocation size")?;
         self.check_allocation(n)?;
         let id = self.new_id()?;
@@ -106,17 +111,25 @@ impl Machine {
         self.storage.push(Allocation {
             id,
             exception_tag: 0,
-            bytes: vec![zero.then_some(0); n],
+            bytes: initialize(n),
         });
         Ok(u64::from(id) << 32)
     }
 
     pub(crate) fn alloc(&mut self, size: u64) -> Trap<u64> {
-        self.allocate(size, false, false)
+        self.allocate(size, false, |n| vec![None; n])
+    }
+
+    // Construct the initialized cells once, after the normal size and ID
+    // checks. The host slice is never exposed to guest execution.
+    pub(crate) fn alloc_buffer(&mut self, input: &[u8]) -> Trap<u64> {
+        self.allocate(input.len() as u64, false, |_| {
+            input.iter().copied().map(Some).collect()
+        })
     }
 
     pub(crate) fn heap_alloc(&mut self, size: u64, zero: bool) -> Trap<u64> {
-        self.allocate(size, true, zero)
+        self.allocate(size, true, |n| vec![zero.then_some(0); n])
     }
 
     pub(crate) fn tag_exception(&mut self, ptr: u64, tag: u8, bytes: u8) -> Trap<()> {
