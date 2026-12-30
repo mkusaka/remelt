@@ -103,11 +103,55 @@ def binary(formula, op, flags, left, right):
     return formula.word(w, bits, *valid)
 
 
+def in_range(bits, width, start, end):
+    # LLVM integer ranges are half-open circular intervals.
+    distance = f"(bvsub {bits} {bv(int(start), width)})"
+    span = bv(int(end) - int(start), width)
+    return f"(bvult {distance} {span})"
+
+
+def unary(formula, op, a, flag):
+    w, x = a.width, a.bits
+    valid = [a.valid]
+    require((flag is not None) == (op in ("ctlz", "cttz", "abs")), "wrong unary arity")
+
+    def part(i, n=1):
+        return f"((_ extract {i+n-1} {i}) {x})"
+
+    if op == "abs":
+        if flag == "true":
+            valid.append(f"(distinct {x} {bv(1 << (w-1), w)})")
+        bits = f"(ite (bvslt {x} {bv(0, w)}) (bvneg {x}) {x})"
+    elif op in ("bswap", "bitreverse"):
+        require(op != "bswap" or w % 16 == 0, "invalid byte swap width")
+        step = 8 if op == "bswap" else 1
+        bits = part(0, step)
+        for i in range(step, w, step):
+            bits = f"(concat {bits} {part(i, step)})"
+    elif op == "ctpop":
+        bits = bv(0, w)
+        for i in range(w):
+            bits = f"(bvadd {bits} {extend(part(i), w-1)})"
+    else:
+        require(op in ("ctlz", "cttz"), "unknown unary intrinsic")
+        if flag == "true":
+            valid.append(f"(distinct {x} {bv(0, w)})")
+        bits = bv(w, w)
+        # Each nearer set bit supersedes every earlier candidate.
+        for distance in reversed(range(w)):
+            i = distance if op == "cttz" else w-1-distance
+            bits = f"(ite (= {part(i)} #b1) {bv(distance, w)} {bits})"
+    return formula.word(w, bits, *valid)
+
+
 def incoming_pairs(text):
     w, args = match(r"phi " + TYPE + r" (.+)", text)
     pairs = [match(rf" *({VALUE}), %({NAME}) *", p)
              for p in args.removeprefix("[").removesuffix("]").split("], [")]
-    return w, pairs
+    unique = {}
+    for value, source in pairs:
+        require(unique.setdefault(source, value) == value, "inconsistent PHI predecessor")
+    return w, [(value, source) for source, value in unique.items()]
 
 
 class Block:
@@ -130,6 +174,25 @@ class Block:
             require(w == 1, "bad boolean")
             return Word(w, bv(int(value == "true"), 1))
         return Word(w, bv(int(value), w))
+
+    def intrinsic(self, text):
+        range_w, start, end, w, op, args = match(
+            rf"(?:tail )?call (?:range\(i(\d+) (-?\d+), (-?\d+)\) )?"
+            rf"{TYPE} @llvm\.([a-z]+)\.i\4\((.+)\)", text)
+        if op in ("umin", "umax", "smin", "smax"):
+            x, y = match(rf"i{w} ({VALUE}), i{w} ({VALUE})", args)
+            a, b = self.get(w, x), self.get(w, y)
+            rel = "lt" if op.endswith("min") else "gt"
+            word = self.pick(f"(bv{op[0]}{rel} {a.bits} {b.bits})", a, b,
+                             conjunction(a.valid, b.valid))
+        else:
+            x, flag = match(rf"i{w} ({VALUE})(?:, i1 (true|false))?", args)
+            word = unary(self.f, op, self.get(w, x), flag)
+        if range_w is None:
+            return word
+        require(range_w == w, "wrong intrinsic result range")
+        return self.f.word(word.width, word.bits, word.valid,
+                           in_range(word.bits, word.width, start, end))
 
     def instruction(self, text):
         if text.startswith("phi "):
@@ -175,13 +238,7 @@ class Block:
                     valid.append(f"(bvsge {a.bits} {bv(0, a.width)})")
             return self.f.word(n, bits, *valid)
         if text.startswith(("tail call ", "call ")):
-            w, op, x, y = match(
-                rf"(?:tail )?call {TYPE} @llvm\.([us]m(?:in|ax))\.i\1"
-                rf"\(i\1 ({VALUE}), i\1 ({VALUE})\)", text)
-            a, b = self.get(w, x), self.get(w, y)
-            rel = "lt" if op.endswith("min") else "gt"
-            return self.pick(f"(bv{op[0]}{rel} {a.bits} {b.bits})", a, b,
-                             conjunction(a.valid, b.valid))
+            return self.intrinsic(text)
         op, flags, w, x, y = match(rf"{OP} {FLAGS}{TYPE} ({VALUE}), ({VALUE})", text)
         a, b = self.get(w, x), self.get(w, y)
         if op in ("udiv", "sdiv", "urem", "srem"):
@@ -201,6 +258,80 @@ class Block:
                            valid, f"(ite {cond} {yes.valid} {no.valid})")
 
 
+@dataclass(frozen=True)
+class Transfer:
+    default: str
+    width: str = ""
+    key: str = ""
+    cases: tuple = ()
+
+    def destinations(self):
+        return {self.default, *(target for _, target in self.cases)}
+
+    def guards(self, block):
+        if not self.key:
+            yield self.default, block.active
+            return
+        arg = block.get(self.width, self.key)
+        predicates = defaultdict(list)
+        tests = []
+        for value, target in self.cases:
+            constant = block.get(self.width, value)
+            test = block.f.bind(f"(= {arg.bits} {constant.bits})")
+            predicates[target].append(test)
+            tests.append(test)
+        fallback = f"(not (or {' '.join(tests)}))" if tests else "true"
+        predicates[self.default].append(fallback)
+        for target, alternatives in predicates.items():
+            # A PHI sees the predecessor block, even when multiple labels
+            # in the same switch reach that successor.
+            selected = f"(or {' '.join(alternatives)})"
+            yield target, block.f.bind(conjunction(block.active, arg.valid, selected))
+
+
+def transfer(end):
+    if end.startswith("ret "):
+        return None
+    if end.startswith("br label "):
+        target, = match(rf"br label %({NAME})", end)
+        return Transfer(target)
+    if end.startswith("br i1 "):
+        key, yes, no = match(rf"br i1 ({VALUE}), label %({NAME}), label %({NAME})", end)
+        return Transfer(no, "1", key, (("true", yes),))
+    width, key, default, rest = match(
+        rf"switch {TYPE} ({VALUE}), label %({NAME}) \[(.*)\]", end)
+    cases = []
+    case = re.compile(rf" i{width} (-?\d+|true|false), label %({NAME})(?= |$)")
+    pos = 0
+    while pos < len(rest):
+        item = case.match(rest, pos)
+        require(item, "unsupported switch case")
+        cases.append(item.groups())
+        pos = item.end()
+    return Transfer(default, width, key, tuple(cases))
+
+
+def instructions(lines):
+    # LLVM renders each switch case on a separate line.
+    current = []
+    for raw in lines:
+        line = raw.partition(";")[0].strip()
+        line = re.sub(r", !llvm\.loop !\d+$", "", line)
+        if not line:
+            continue
+        if current:
+            if line == "]":
+                yield " ".join(current) + "]"
+                current = []
+            else:
+                current.append(line)
+        elif line.startswith("switch ") and line.endswith("["):
+            current.append(line)
+        else:
+            yield line
+    require(not current, "unterminated switch")
+
+
 def function(header, lines):
     # Only scalar inputs with unrestricted bit patterns. Do not silently
     # interpret a parameter range as an unconditional value.
@@ -214,11 +345,7 @@ def function(header, lines):
         params.append((int(width), reg))
     require(1 <= int(ret) <= 128, "unsupported result")
     blocks = {}
-    for raw in lines:
-        line = raw.partition(";")[0].strip()
-        line = re.sub(r", !llvm\.loop !\d+$", "", line)
-        if not line:
-            continue
+    for line in instructions(lines):
         if line.endswith(":"):
             (label,) = match(rf"({NAME}):", line)
             require(label not in blocks, "duplicate block")
@@ -242,30 +369,19 @@ def returned(block, end, ret, ranges):
     word = block.get(w, token)
     validity = [block.active, word.valid]
     for _, start, end in ranges:
-        # Half-open circular intervals use arithmetic at the result width.
-        distance = f"(bvsub {word.bits} {bv(int(start), ret)})"
-        span = bv(int(end) - int(start), ret)
-        validity.append(f"(bvult {distance} {span})")
+        validity.append(in_range(word.bits, ret, start, end))
     return extend(word.bits, 128-ret), conjunction(*validity)
 
 
 def graph(formula, fn):
     _, params, ret, blocks, ranges = fn
     env = {reg: Word(w, low(f"x{i}", w)) for i, (w, reg) in enumerate(params)}
-    outgoing = {}
+    outgoing = {b: transfer(body[-1]) for b, body in blocks.items()}
     predecessors = {b: set() for b in blocks}
-    for b, body in blocks.items():
-        end = body[-1]
-        if end.startswith("ret "):
-            outgoing[b] = ()
-        elif end.startswith("br label "):
-            outgoing[b] = match(rf"br label %({NAME})", end)
-        else:
-            _, *edges = match(rf"br i1 ({VALUE}), label %({NAME}), label %({NAME})", end)
-            require(edges[0] != edges[1], "parallel edges")
-            outgoing[b] = edges
-        for target in outgoing[b]:
-            predecessors[target].add(b)
+    for b, branch in outgoing.items():
+        if branch:
+            for target in branch.destinations():
+                predecessors[target].add(b)
     entry = next(iter(blocks))
     incoming = defaultdict(dict)
     defined, result = [], bv(0, 128)
@@ -279,13 +395,9 @@ def graph(formula, fn):
             require(reg not in env, "duplicate register")
             env[reg] = block.instruction(expr)
         end = blocks[b][-1]
-        targets = outgoing[b]
-        if len(targets) == 2:
-            cond = block.get(1, end.split()[2].rstrip(","))
-            for dst, predicate in zip(targets, [cond.test(), f"(not {cond.test()})"]):
-                incoming[dst][b] = formula.bind(conjunction(block.active, cond.valid, predicate))
-        elif targets:
-            incoming[targets[0]][b] = block.active
+        if outgoing[b]:
+            for target, guard in outgoing[b].guards(block):
+                incoming[target][b] = guard
         else:
             value, domain = returned(block, end, ret, ranges)
             defined.append(domain)
@@ -332,14 +444,8 @@ def execution(f, fn, limit):
             value, domain = returned(block, end, ret, ranges)
             defined.append(domain)
             result = f.bind(f"(ite {block.active} {value} {result})", 128)
-        elif end.startswith("br label "):
-            dst, = match(rf"br label %({NAME})", end)
-            pending.append((dst, b, env, block.active, remaining - 1))
         else:
-            reg, yes, no = match(rf"br i1 ({VALUE}), label %({NAME}), label %({NAME})", end)
-            cond = block.get(1, reg)
-            for dst, test in ((yes, cond.test()), (no, f"(not {cond.test()})")):
-                guard = f.bind(conjunction(block.active, cond.valid, test))
+            for dst, guard in transfer(end).guards(block):
                 pending.append((dst, b, env, guard, remaining - 1))
     require(defined, "no return within the block bound")
     done = f.bind("(or " + " ".join(defined) + ")")
@@ -481,6 +587,66 @@ end:
 """
 
 
+UNARY = """declare i16 @llvm.bswap.i16(i16)
+declare i8 @llvm.bitreverse.i8(i8)
+declare i8 @llvm.ctpop.i8(i8)
+declare i8 @llvm.ctlz.i8(i8, i1 immarg)
+declare i8 @llvm.cttz.i8(i8, i1 immarg)
+declare i8 @llvm.abs.i8(i8, i1 immarg)
+define i16 @bits(i8 %x, i8 %y) {
+  %a = call i8 @llvm.abs.i8(i8 %x, i1 true)
+  %p = call i8 @llvm.ctpop.i8(i8 %x)
+  %q = call i8 @llvm.ctlz.i8(i8 %y, i1 true)
+  %t = call i8 @llvm.cttz.i8(i8 %x, i1 false)
+  %r = call i8 @llvm.bitreverse.i8(i8 %y)
+  %b = add i8 %a, %p
+  %c = xor i8 %q, %t
+  %d = add i8 %b, %c
+  %e = xor i8 %d, %r
+  %w = zext i8 %e to i16
+  %v = call i16 @llvm.bswap.i16(i16 %w)
+  ret i16 %v
+}
+"""
+
+
+SWITCH = """define i64 @choose_case(i64 %x, i64 %y) {
+entry:
+  switch i64 %x, label %join [
+    i64 -3, label %left
+    i64 5, label %join
+    i64 17, label %left
+  ]
+left:
+  %a = xor i64 %y, 99
+  br label %join
+join:
+  %v = phi i64 [ %a, %left ], [ %y, %entry ], [ %y, %entry ]
+  ret i64 %v
+}
+"""
+
+
+def switch_controls(solver):
+    header, *body, _ = SWITCH.splitlines()
+    source = function(header, body)
+    # Compare the switch to a separate expression without a branch or PHI.
+    spec = function(header, [
+        "%a = icmp eq i64 %x, -3",
+        "%b = icmp eq i64 %x, 17",
+        "%either = or i1 %a, %b",
+        "%changed = xor i64 %y, 99",
+        "%result = select i1 %either, i64 %changed, i64 %y",
+        "ret i64 %result",
+    ])
+    wrong = function(header, [line.replace("i64 17,", "i64 18,") for line in body])
+    for limit in (0, 3):
+        prove(solver, source, spec, limit=limit)
+        prove(solver, spec, source, limit=limit)
+        prove(solver, spec, wrong, negative=True, limit=limit)
+    print("Switch guards and shared-successor PHIs checked")
+
+
 def controls(solver):
     # A wrong precondition can hide a result mismatch even when the expression
     # text looks identical. Check both directions and an unobserved poison.
@@ -493,6 +659,19 @@ def controls(solver):
     prove(solver, plain, strict, negative=True)
     prove(solver, strict, plain)
     prove(solver, plain, selected)
+    # The intrinsic flag and range must constrain definedness independently.
+
+    def leading(flag, attrs=""):
+        return function(header, [f"%r = call {attrs}i64 @llvm.ctlz.i64(i64 %x, i1 {flag})",
+                                 "ret i64 %r"])
+
+    total = leading("false")
+    strict = leading("true")
+    bounded = leading("false", "range(i64 0, 64) ")
+    prove(solver, total, strict, negative=True)
+    prove(solver, total, bounded, negative=True)
+    prove(solver, bounded, strict)
+    prove(solver, strict, bounded)
     print("Definedness controls passed")
     # With a three-block bound we can only see the first trip. Even two
     # identical graphs must fail coverage when their paths can run longer.
@@ -523,11 +702,18 @@ def main():
         else:
             require(not args.function, "pass input.ll with --function")
             controls(args.z3)
+            switch_controls(args.z3)
             # Straight-line and DAG entries can use different lowering paths.
             for i, body in enumerate(SMOKE.split("define ")[1:]):
                 fixture = work / "fixture.ll"
                 fixture.write_text("define " + body)
                 validate(args.remelt, args.z3, work, fixture, mutate=i == 0)
+            fixture = work / "switch.ll"
+            fixture.write_text(SWITCH)
+            validate(args.remelt, args.z3, work, fixture)
+            fixture = work / "unary.ll"
+            fixture.write_text(UNARY)
+            validate(args.remelt, args.z3, work, fixture)
             fixture = work / "loop.ll"
             fixture.write_text(LOOP)
             validate(args.remelt, args.z3, work, fixture, limit=20)

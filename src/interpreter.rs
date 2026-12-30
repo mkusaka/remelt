@@ -78,8 +78,13 @@ fn eval(module: &Module, id: usize, args: &[u64], m: &mut Machine, depth: usize)
                 Load(d, w, p) => regs[*d] = m.load(r(p), *w)?,
                 Store(w, v, p) => m.store(r(p), *w, r(v))?,
                 Gep(d, p, s, w, i) => regs[*d] = gep(r(p), *s, *w, r(i))?,
-                Landing(dst) => {
-                    regs[*dst] = m.exception.take().ok_or("missing exception")?;
+                ExceptionTag(v, tag, n) => m.tag_exception(r(v), *tag, *n)?,
+                Landing(dst, selector, mask, default) => {
+                    let Some((ptr, tag)) = m.enter_pad(*mask, *default)? else {
+                        return Err("uncaught exception");
+                    };
+                    regs[*dst] = ptr;
+                    regs[*selector] = tag;
                 }
                 RaiseTo(object, _, target) => {
                     m.exception = Some(r(object));

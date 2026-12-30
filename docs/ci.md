@@ -19,11 +19,11 @@ same commit. Earlier measurements below refer to their original revisions.
 | --- | --- | --- |
 | CI | Main, pull requests and manual runs | Stable Rust formatting, Clippy, nextest, doctests, release build and deterministic runtime mutations |
 | Extended verification | Main on selected runtime, code generation, harness, fuzz, compatibility script or extended workflow changes, Mondays at 03:17 UTC, and manual runs | Four verification jobs and the upstream suite |
-| Upstream compatibility | Every extended run, changes to its own workflow on main, manual or reusable runs | Three musl scripts, compiler-rt parity, LZ4 sizing and round trips, stack VM, jsmn, Lua VM shifts and zlib Adler-32 with Clang 19 and mold |
+| Upstream compatibility | Every extended run, changes to its own workflow on main, manual or reusable runs | Musl comparisons, [record returns and Emscripten search](compat-records.md), compiler-rt parity, LZ4 sizing and round trips, stack VM, jsmn, Lua VM shifts and zlib Adler-32 with Clang 19 and mold |
 | Kani | Extended | Mask, signed interpretation, byte extension, wrapping arithmetic, shifts, unary operations, fuel accounting and four-byte pointer offsets in the actual runtime |
 | Verus | Extended | Address packing, arithmetic, layout, memory, SSA, dominance, calls, store forwarding and trace simulation |
 | Z3 and structural validation | Extended Verus job | Integer templates, floating predicates, conversion acceptance, private atomic operations and LLVM round trips |
-| libFuzzer | Extended | Five minutes of UTF-8 parser and code generator inputs, seeded with loop, memory, layout, global, heap, poison, callback, aggregate and vector cases |
+| libFuzzer | Extended | Five minutes of UTF-8 parser and code generator inputs, seeded with loop, memory, layout, global, heap, poison, callback, aggregate, vector, stack checkpoint, record ABI and C++ exception cases |
 | cargo-mutants | Extended | Test sensitivity to changes in the shared runtime, including arithmetic and memory |
 
 The LLVM matrix, portability matrix, LLVM instruction drift and upstream

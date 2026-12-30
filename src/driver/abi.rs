@@ -230,7 +230,12 @@ pub extern "C" fn remelt_bridge_{i}_export({params})->RemeltResult{i}{{
         ).unwrap();
         writeln!(symbols, "{i} {prefix}_{name}").unwrap();
         if !sig.pointers.is_empty() {
-            host::emit(&mut rust, &mut host_header, i, &sig);
+            let pair = records
+                .get(name)
+                .and_then(|args| args.get(&0))
+                .filter(|kind| kind.starts_with("t:") && sig.pointers == [0])
+                .and_then(|_| remelt::codegen::pair_span_entry(module, i));
+            host::emit(&mut rust, &mut host_header, i, &sig, pair);
             if rust.len() > 32 * 1024 * 1024 {
                 return Err("C ABI output too large".into());
             }

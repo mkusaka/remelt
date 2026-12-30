@@ -53,11 +53,12 @@ fn invalid_handlers_are_rejected() {
     let ir = fixture();
     for (from, to) in [
         ("catch ptr null", "catch ptr @_ZTId"),
+        ("@_ZTIi = external constant ptr", ""),
         ("@_ZTIi", "@_ZTIe"),
         ("@_ZTIi", "@_ZTIx"),
         (
             "@_ZTIi = external constant ptr",
-            "@_ZTIi = external constant ptr\n@_ZTIf = external constant ptr",
+            "@_ZTIi = external constant ptr\n@_ZTIi = external constant ptr",
         ),
         ("catch ptr null", "filter [0 x ptr] zeroinitializer"),
         ("ptr @_ZTIi, ptr null", "ptr @_ZTIi, ptr @relay"),
@@ -385,6 +386,19 @@ release:
         );
     let m = parser::parse(&ir).unwrap();
     assert_eq!(interpreter::run(&m, "probe_resume", &[], 500), Ok(46));
+    let shared = ir.replace(
+        "  call void @__cxa_end_catch()\n  store i8 5",
+        "  br label %shared\nshared:\n  call void @__cxa_end_catch()\n  store i8 5",
+    );
+    assert_eq!(
+        interpreter::run(&parser::parse(&shared).unwrap(), "probe_resume", &[], 500),
+        Ok(46)
+    );
+    let unrelated = shared.replace(
+        "unexpected:\n  unreachable",
+        "unexpected:\n  br label %shared",
+    );
+    assert!(parser::parse(&unrelated).is_err());
     for (from, to) in [
         (
             "invoke void @__cxa_rethrow()",
@@ -407,5 +421,59 @@ release:
         let bad = ir.replace(from, to);
         assert_ne!(bad, ir);
         assert!(parser::parse(&bad).is_err(), "{to}");
+    }
+}
+
+#[test]
+fn rejects_mismatched_exception_slots_and_catch_lifetimes() {
+    let ir = fixture().replace(
+        "@_ZTIi = external constant ptr",
+        "@_ZTIi = external constant ptr\n@_ZTId = external constant ptr",
+    );
+    let bad = ir.replace(
+        "@__cxa_allocate_exception(i64 4)",
+        "@__cxa_allocate_exception(i64 8)",
+    );
+    assert_eq!(
+        interpreter::run(&parser::parse(&bad).unwrap(), "probe_resume", &[], 500),
+        Err("invalid exception payload".into())
+    );
+    let repeated = ir.replace("catch ptr null", "catch ptr @_ZTIi\n  catch ptr @_ZTIi");
+    let after_default = ir.replace("catch ptr null", "catch ptr null\n  catch ptr @_ZTIi");
+    for bad in [repeated, after_default] {
+        assert!(parser::parse(&bad).is_err());
+    }
+    let split = ir.replace(
+        "  call void @__cxa_end_catch()",
+        "  br label %release\nrelease:\n  call void @__cxa_end_catch()",
+    );
+    assert_eq!(
+        interpreter::run(&parser::parse(&split).unwrap(), "probe_resume", &[], 500),
+        Ok(42)
+    );
+    let unrelated = split.replace("bad:\n  ret i8 0", "bad:\n  br label %release");
+    assert!(
+        parser::parse(&unrelated)
+            .unwrap_err()
+            .contains("inconsistent catch lifetime")
+    );
+}
+
+#[test]
+fn missed_catches_only_run_the_cleanup_path() {
+    let ir = fixture().replace(
+        "@_ZTIi = external constant ptr",
+        "@_ZTIi = external constant ptr\n@_ZTId = external constant ptr",
+    );
+    for (clauses, value) in [
+        ("catch ptr @_ZTId", 37),
+        ("cleanup\n  catch ptr @_ZTId", 42),
+    ] {
+        let source = ir.replace("cleanup", clauses);
+        let module = parser::parse(&source).unwrap();
+        assert_eq!(
+            interpreter::run(&module, "probe_resume", &[], 500),
+            Ok(value)
+        );
     }
 }

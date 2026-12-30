@@ -428,8 +428,8 @@ fn check_transfer(outer: bool, flag: bool, word: u64, budget: u64) {
     let cost = match (outer, flag) {
         (false, false) => 2,
         (true, false) => 4,
-        (false, true) => 10,
-        (true, true) => 18,
+        (false, true) => 11,
+        (true, true) => 19,
     };
     if budget < cost {
         check_error(result, "out of fuel");
@@ -454,7 +454,7 @@ fn main() {
     for outer in [false, true] {
         for flag in [false, true] {
             for word in [0, 1, 1 << 31, 1 << 32, u64::MAX] {
-                for budget in (0..=19).chain([u64::MAX]) {
+                for budget in (0..=20).chain([u64::MAX]) {
                     check_transfer(outer, flag, word, budget);
                 }
             }
@@ -479,8 +479,8 @@ def section(start, end):
 frame = section("struct Frame {", "#[inline]")
 dispatch = section("fn execute(", "\n        }\n    }\n}\n") + "\n        }\n    }\n}\n"
 for old, new in [
-    ("regs: Vec<u64>", "regs: [u64; 9]"),
-    ("regs: vec![0; count]", "regs: { assert!(count <= 9); [0; 9] }"),
+    ("regs: Vec<u64>", "regs: [u64; 10]"),
+    ("regs: vec![0; count]", "regs: { assert!(count <= 10); [0; 10] }"),
 ]:
     if frame.count(old) != 1:
         raise SystemExit(f"Review frame projection at {old}")
@@ -495,6 +495,7 @@ for old, new in [
     dispatch = dispatch.replace(old, new)
 charge = section("pub(crate) fn charge(", "    fn check_allocation(")
 mask = section("pub(crate) fn mask(", "#[inline]")
+tags = section("pub(crate) fn tag_exception(", "    fn heap_index(")
 Path("unwind.rs").write_text("""
 #![forbid(unsafe_code)]
 type Trap<T> = Result<T, &'static str>;
@@ -504,11 +505,22 @@ impl Callers {
     fn push(&mut self, fr: Frame) { assert!(self.0.replace(fr).is_none()); }
     fn pop(&mut self) -> Option<Frame> { self.0.take() }
 }
+// Keep the production tag/selector code. Its sole payload is one
+// four-byte allocation, and the word value is modeled separately.
+struct Allocation { exception_tag: u8, bytes: [u8; 4] }
 struct Machine {
+    storage: [Allocation; 1],
     fuel: u64, live: usize, value: Option<u64>, exception: Option<u64>,
 }
 impl Machine {
-    fn new(fuel: u64) -> Self { Self { fuel, live: 0, value: None, exception: None } }
+    fn new(fuel: u64) -> Self {
+        Self { storage: [Allocation { exception_tag: 0, bytes: [0; 4] }],
+               fuel, live: 0, value: None, exception: None }
+    }
+    fn heap_index(&self, ptr: u64) -> Trap<usize> {
+        assert!(ptr == 1 << 32 && self.live == 4);
+        Ok(0)
+    }
     fn mark(&self) -> usize { 0 }
     fn restore(&mut self, mark: usize) { assert_eq!(mark, 0); }
     fn heap_alloc(&mut self, size: u64, zero: bool) -> Trap<u64> {
@@ -528,11 +540,13 @@ impl Machine {
     }
     fn heap_free(&mut self, p: u64) -> Trap<()> {
         assert!(p == 1 << 32 && self.live == 4);
+        assert_eq!(self.storage[0].exception_tag, 1);
+        self.storage[0].exception_tag = 0;
         self.live = 0;
         self.value = None;
         Ok(())
     }
-""" + charge + """
+""" + charge + tags + """
 }
 fn cast(op: &str, width: u32, value: u64, out: u32) -> Trap<u64> {
     assert!(op == "bitcast" && width == 64 && out == 64);

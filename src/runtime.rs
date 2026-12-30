@@ -22,6 +22,7 @@ pub(crate) struct Machine {
 
 struct Allocation {
     id: u32,
+    exception_tag: u8,
     bytes: Vec<Option<u8>>,
 }
 
@@ -104,6 +105,7 @@ impl Machine {
         }
         self.storage.push(Allocation {
             id,
+            exception_tag: 0,
             bytes: vec![zero.then_some(0); n],
         });
         Ok(u64::from(id) << 32)
@@ -115,6 +117,41 @@ impl Machine {
 
     pub(crate) fn heap_alloc(&mut self, size: u64, zero: bool) -> Trap<u64> {
         self.allocate(size, true, zero)
+    }
+
+    pub(crate) fn tag_exception(&mut self, ptr: u64, tag: u8, bytes: u8) -> Trap<()> {
+        let index = self.heap_index(ptr)?;
+        let object = &mut self.storage[index];
+        if !(1..=14).contains(&tag)
+            || object.exception_tag != 0
+            || object.bytes.len() != usize::from(bytes)
+        {
+            return Err("invalid exception payload");
+        }
+        object.exception_tag = tag;
+        Ok(())
+    }
+
+    pub(crate) fn enter_pad(
+        &mut self,
+        mask: u16,
+        fallback: Option<u8>,
+    ) -> Trap<Option<(u64, u64)>> {
+        let ptr = self.exception.ok_or("missing exception")?;
+        let tag = self.storage[self.heap_index(ptr)?].exception_tag;
+        if tag == 0 {
+            return Err("untagged exception payload");
+        }
+        let selector = if mask & (1u16 << tag) != 0 {
+            tag
+        } else if let Some(other) = fallback {
+            other
+        } else {
+            // A nonmatching catch-only frame cannot consume the object.
+            return Ok(None);
+        };
+        self.exception = None;
+        Ok(Some((ptr, u64::from(selector))))
     }
 
     fn heap_index(&self, ptr: u64) -> Trap<usize> {
@@ -339,6 +376,7 @@ impl Machine {
         self.heap.insert(id, self.storage.len());
         self.storage.push(Allocation {
             id,
+            exception_tag: 0,
             bytes: data.iter().copied().map(Some).collect(),
         });
         self.live += data.len();
@@ -679,4 +717,60 @@ fn stack_array_checks_before_committing() {
     exhausted.next_id = GLOBAL_BASE - 1;
     assert_eq!(exhausted.stack_array(1, 1), Err("allocation id limit"));
     assert_eq!(exhausted.fuel, 1);
+}
+
+#[cfg(test)]
+#[test]
+fn exception_payload_must_be_a_fresh_exact_heap_object() {
+    let mut m = Machine::new(32);
+    let p = m.heap_alloc(4, false).unwrap();
+    let s = m.alloc(4).unwrap();
+    assert_eq!(m.enter_pad(0, Some(0)), Err("missing exception"));
+    m.exception = Some(p);
+    assert_eq!(m.enter_pad(!0, Some(0)), Err("untagged exception payload"));
+    assert!(m.tag_exception(s, 1, 4).is_err());
+    assert!(m.tag_exception(p + 1, 1, 4).is_err());
+    for (tag, size) in [(0, 4), (15, 4), (255, 4), (1, 3), (1, 5)] {
+        assert_eq!(
+            m.tag_exception(p, tag, size),
+            Err("invalid exception payload")
+        );
+    }
+    m.tag_exception(p, 14, 4).unwrap();
+    assert_eq!(m.tag_exception(p, 1, 4), Err("invalid exception payload"));
+    m.heap_free(p).unwrap();
+    assert_eq!(m.enter_pad(!0, Some(1)), Err("invalid heap pointer"));
+    assert_eq!(m.exception, Some(p));
+    let q = m.heap_alloc(4, false).unwrap();
+    m.exception = Some(q);
+    assert_eq!(m.enter_pad(!0, None), Err("untagged exception payload"));
+}
+
+#[cfg(test)]
+#[test]
+fn exception_dispatch_preserves_unmatched_payload_through_compaction() {
+    for tag in 1..=14 {
+        let mut m = Machine::new(32);
+        let discard = m.heap_alloc(4, false).unwrap();
+        let p = m.heap_alloc(4, false).unwrap();
+        m.tag_exception(p, tag, 4).unwrap();
+        m.heap_free(discard).unwrap();
+        let matching = 1u16 << tag;
+        for mask in [0, matching, !matching, 0xffff, 0x5aaa, 0x3555] {
+            for fallback in [None, Some(0), Some(15)] {
+                m.exception = Some(p);
+                let selected = if mask & matching != 0 {
+                    Some(tag)
+                } else {
+                    fallback
+                };
+                assert_eq!(
+                    m.enter_pad(mask, fallback),
+                    Ok(selected.map(|id| (p, id.into())))
+                );
+                assert_eq!(m.exception, selected.is_none().then_some(p));
+            }
+        }
+        assert_eq!((m.live, m.fuel), (4, 24));
+    }
 }

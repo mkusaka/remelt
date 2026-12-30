@@ -1359,25 +1359,40 @@ impl Decoder<'_, '_> {
         let ins = match op {
             "va_arg" => self.va_arg(&mut c, dst)?,
             "unreachable" => Inst::Unreachable,
-            "\x01end.rethrow" => Inst::Nop,
+            "\x01catch.edges" => {
+                int_literal(c.next()?, 32)?;
+                Inst::Nop
+            }
             "\x01catchpad" => {
                 self.define(dst, Ty::Void)?;
                 Inst::Nop
             }
             "\x01exception.alloc" => Inst::Malloc(self.define(dst, Ty::Ptr)?, Val::Imm(4)),
             "\x01exception.free" if dst.is_none() => Inst::Free(self.pointer(&mut c)?),
+            "\x01exception.tag" if dst.is_none() => {
+                let tag = int_literal(c.next()?, 8)? as u8;
+                let bytes = int_literal(c.next()?, 8)? as u8;
+                Inst::ExceptionTag(self.pointer(&mut c)?, tag, bytes)
+            }
             "\x01landing" => {
-                let selector = int_literal(c.next()?, 32)?;
+                let mask = int_literal(c.next()?, 16)? as u16;
+                let default = int_literal(c.next()?, 8)? as u8;
+                let selector = self.temp_reg()?;
                 let object = self.temp_reg()?;
                 let record = self.define(dst, Ty::Void)?;
                 self.records.insert(
                     record,
                     aggregate::Record {
                         types: vec![Ty::Ptr, Ty::Int(32)],
-                        fields: vec![Some(Val::Reg(object)), Some(Val::Imm(selector))],
+                        fields: vec![Some(Val::Reg(object)), Some(Val::Reg(selector))],
                     },
                 );
-                Inst::Landing(object)
+                Inst::Landing(
+                    object,
+                    selector,
+                    mask,
+                    (default != u8::MAX).then_some(default),
+                )
             }
             "\x01resume" if dst.is_none() => {
                 let fields = self.record_operand(&mut c, &[Ty::Ptr, Ty::Int(32)])?;

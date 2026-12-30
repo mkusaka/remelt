@@ -32,6 +32,14 @@ mutations = [
     ("token != Self::checkpoint(id, depth)", "false"),
     ("u64::from(id) << 17", "u64::from(id) << 16"),
     ("self.restore(depth);", "self.restore(0);"),
+    ("!(1..=14).contains(&tag)", "!(1..=15).contains(&tag)"),
+    ("object.exception_tag != 0", "false"),
+    ("object.bytes.len() != usize::from(bytes)", "false"),
+    ("object.exception_tag = tag;", "object.exception_tag = 1;"),
+    ("if tag == 0 {", "if tag == 1 {"),
+    ("mask & (1u16 << tag)", "mask | (1u16 << tag)"),
+    ("mask & (1u16 << tag)", "mask & (1u16 >> tag)"),
+    ("Some(other) = fallback {\n            other", "Some(_other) = fallback {\n            tag"),
 ]
 
 with tempfile.TemporaryDirectory() as tmp:

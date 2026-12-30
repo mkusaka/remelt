@@ -430,3 +430,81 @@ double spilled(long, long, long, long, long, long, struct Mixed);
     assert!(!w.0.join("package/remelt_bindings.o").exists());
     assert!(!w.0.join("package/remelt_bindings.h").exists());
 }
+
+#[test]
+fn pair_fast_path_preserves_fuel_traps_padding_and_span_checks() {
+    let w = Scratch(env::temp_dir().join(format!("remelt-pair-output-{}", std::process::id())));
+    fs::create_dir(&w.0).unwrap();
+    let ir = r#"
+target triple = "x86_64-pc-linux-gnu"
+@constant = private constant [5 x i8] zeroinitializer
+@state = internal global i32 7
+define { i64, i64 } @split(i64 %n, i64 %d) {
+  %q = sdiv i64 %n, %d
+  %r = srem i64 %n, %d
+  %a = insertvalue { i64, i64 } poison, i64 %q, 0
+  %b = insertvalue { i64, i64 } %a, i64 %r, 1
+  ret { i64, i64 } %b
+}
+define { i32, double } @mixed(i32 %n, double %v) {
+  %a = insertvalue { i32, double } poison, i32 %n, 0
+  %b = insertvalue { i32, double } %a, double %v, 1
+  ret { i32, double } %b
+}
+define { i32, double } @with_load() {
+  %n = load i32, ptr @state
+  %a = insertvalue { i32, double } { i32 0, double 1.0 }, i32 %n, 0
+  ret { i32, double } %a
+}
+"#;
+    fs::write(w.0.join("pairs.ll"), ir).unwrap();
+    w.run(
+        Command::new(env!("CARGO_BIN_EXE_remelt"))
+            .args(["emit", "pairs.ll", "--emit", "c-abi", "-o", "package"]),
+    );
+    let mut source = fs::read_to_string(w.0.join("package/lib.rs")).unwrap();
+    assert!(source.contains("fn remelt_pair_0(") && source.contains("fn remelt_pair_1("));
+    assert!(!source.contains("fn remelt_pair_2("));
+    source.push_str(
+        r#"
+fn main() {
+    let base = 1u64 << 32;
+    for (n,d) in [(0u64,0u64),(31,7),(1<<63,u64::MAX),(u64::MAX,2),(31,0)] {
+        for fuel in 0..60 {
+            let args = [base,n,d];
+            let span = RemeltWireSpan { token:base, extent:16 };
+            for (entry, fast) in [("split",remelt_pair_0 as fn(&mut [u8],[u64;3],u64)->Trap<u64>),
+                                  ("mixed",remelt_pair_1)] {
+                let mut original = [0xa5;16];
+                let mut optimized = original;
+                let expected = remelt_run_spans::<false>(entry,&mut original,&args,&[span],fuel);
+                let got = fast(&mut optimized,args,fuel);
+                assert_eq!((got,optimized),(expected,original));
+            }
+        }
+    }
+    for (size, token, extent) in [(16,base,16), (17,base+1,17), (16,base+1,16),
+                                    (16,base,16|(1<<63)), (16,0,0), (16,base,15)] {
+        let descriptor = RemeltWireSpan { token, extent };
+        let mut expected = vec![0;size];
+        let reference = remelt_run_spans::<false>("split",&mut expected,&[token,31,7],
+                                                    &[descriptor],100);
+        let id = remelt_bridge_new_export(size as u64);
+        let got = remelt_bridge_0_span(100,id,descriptor,31,7);
+        assert_eq!(got.status,if reference.is_ok(){0}else{2});
+        assert_eq!(remelt_stage(id, |bytes| Some(bytes.to_vec())),Some(expected));
+        assert_eq!(remelt_bridge_free_export(id),0);
+    }
+}
+"#,
+    );
+    fs::write(w.0.join("client.rs"), source).unwrap();
+    w.run(Command::new("rustc").args([
+        "--edition=2024",
+        "-Funsafe-code",
+        "-C",
+        "link-arg=-fuse-ld=mold",
+        "client.rs",
+    ]));
+    w.run(&mut Command::new(w.0.join("client")));
+}

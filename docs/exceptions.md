@@ -1,7 +1,7 @@
 # Scalar exceptions in linked Clang C++ modules
 
-The supported Itanium ABI subset allows one scalar exception descriptor
-per linked module. Direct calls to `__cxa_throw` must use that descriptor
+The supported Itanium ABI subset allows multiple scalar exception
+descriptors per linked module. Calls to `__cxa_throw` use a declared descriptor
 and a null destructor. Remelt checks the requested guest allocation size
 and the descriptors used in typed catches and type-ID queries. For LP64
 Clang targets the accepted payloads are
@@ -16,7 +16,13 @@ Clang targets the accepted payloads are
 The [payload test](../tests/exception_types.rs) compiles each of these
 14 cases separately, then compares 128 inputs with a linked native driver
 and both execution engines before and after optimization. Each case can
-throw from a local invoke or from a callee.
+throw from a local invoke or from a callee. A second native test mixes
+`int` and `double` payloads in the same module at -O0 and -O2, checking
+a skipped handler, a multi-clause handler, a trailing catch-all and
+rethrow after updating the caught object by reference. The same test
+exercises all 14 descriptors on a single landing pad. Each handler adds
+a distinct offset so that dispatch errors between equal-width payloads
+remain observable.
 
 A throwing callee can be reached through ordinary calls and
 local `invoke` instructions. A callback invoke checks the same bounded
@@ -31,18 +37,29 @@ Raising an exception restores each exited frame's stack mark and passes the
 guest pointer to the nearest saved unwind successor. A landing pad must be
 the first non-phi instruction in that block, which can only be entered on
 an unwind edge. Its `{ ptr, i32 }` value carries the object and a selector
-of zero for cleanup or one for the single supported catch type. A cleanup
+that identifies a matching scalar type, zero for cleanup or 15 for a
+trailing catch-all. Each tagged allocation retains its type across
+cleanup and rethrow. Throw checks the allocation size against the
+descriptor. A nonmatching catch without cleanup leaves the exception
+pending and continues unwinding. The [selector check](../proofs/unwind.py)
+compares the runtime bit test to 14 explicit type comparisons across
+every 16-bit catch mask, including cleanup, catch-all and propagation
+fallbacks. It requires counterexamples for a shifted mask and a dropped
+fallback. A cleanup
 may update guest memory before `resume` propagates the object to the next
-handler. Matching typed catches and `catch (...)` handlers use a same-block
-begin/end catch pair to read and release the object. A bare C++ `throw;`
-may instead call `__cxa_rethrow` by invoke, with a private cleanup
-immediately following the invoke. Its end-catch call leaves the guest
+handler. A matching handler uses a begin/end catch pair to read and release the
+object. Forward branches can share the same end-catch block when each
+predecessor forwards the identical object, or split a shared begin-catch
+into separate end-catch blocks. A bare C++ `throw;`
+may instead call `__cxa_rethrow` by invoke, with a forward cleanup. Several
+rethrow paths can share an end-catch block if every predecessor belongs
+to those cleanups. The end-catch call leaves the guest
 object live for the next handler. An uncaught exception
 reports an error at the module boundary. Traps and execution limits bypass
 handlers. No host exception or Rust panic implements this control flow.
 
 This subset assumes well-defined compiler-generated ABI calls. It excludes
-mixed payload types, object destructors on exception payloads, filters,
+class hierarchies, object destructors on exception payloads, filters,
 arbitrary cross-block catch lifetimes, foreign callbacks and nested Windows
 funclets.
 The separate normal-edge-only path for nonthrowing C cleanup modules remains

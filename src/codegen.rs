@@ -2,6 +2,9 @@
 use crate::{Inst, Module, Val};
 #[path = "dag.rs"]
 mod dag;
+#[path = "pair_entry.rs"]
+mod pair_entry;
+pub use pair_entry::pair_span_entry;
 use std::fmt::Write;
 
 const SOURCE_LIMIT: usize = 32 * 1024 * 1024;
@@ -34,6 +37,7 @@ fn leaf_layout(module: &Module) -> Option<(usize, usize)> {
                     | Cond(_, _, 0)
                     | Call(..)
                     | Invoke(..)
+                    | ExceptionTag(..)
                     | Landing(..)
                     | Raise(..)
                     | RaiseTo(..)
@@ -544,7 +548,17 @@ impl Default for Instance { fn default()->Self { Self::new() } }
                         expr(c)
                     ),
                     Phi(..) => return Err("late phi".into()),
-                    Landing(d) => writeln!(s,r#"r[{d}] = m.exception.take().ok_or("missing exception")?;"#),
+                    ExceptionTag(v,tag,n) => writeln!(s,"m.tag_exception({}, {tag}, {n})?;",expr(v)),
+                    Landing(d,selector,mask,default) => {
+                        writeln!(s, "let Some((object,tag)) = m.enter_pad({mask},{default:?})? else {{").unwrap();
+                        s.push_str(UNWIND);
+                        if split {
+                            s.push_str("return Ok(std::ops::ControlFlow::Continue(fr));");
+                        } else {
+                            s.push_str("continue;");
+                        }
+                        writeln!(s, "}}; r[{d}]=object; r[{selector}]=tag;")
+                    }
                     RaiseTo(v,_,to) => writeln!(s, "m.exception = Some({}); fr.prev = {block}; fr.pc = ({id},{to},0);", expr(v)),
                     Raise(v) => {
                         writeln!(s,"m.exception = Some({});",expr(v)).unwrap();

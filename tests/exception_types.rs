@@ -4,6 +4,23 @@
 use remelt::{codegen, interpreter, opt, parser};
 use std::{env, fmt::Write, fs, path::PathBuf, process::Command};
 
+const TYPES: [(&str, &str); 14] = [
+    ("bool", "b"),
+    ("char", "c"),
+    ("signed char", "a"),
+    ("unsigned char", "h"),
+    ("short", "s"),
+    ("unsigned short", "t"),
+    ("int", "i"),
+    ("unsigned", "j"),
+    ("long", "l"),
+    ("unsigned long", "m"),
+    ("long long", "x"),
+    ("unsigned long long", "y"),
+    ("float", "f"),
+    ("double", "d"),
+];
+
 struct Temp(PathBuf);
 impl Drop for Temp {
     fn drop(&mut self) {
@@ -29,29 +46,13 @@ fn scalar_payloads_match_the_native_itanium_runtime() {
         );
         out.stdout
     };
-    let types = [
-        ("bool", "b"),
-        ("char", "c"),
-        ("signed char", "a"),
-        ("unsigned char", "h"),
-        ("short", "s"),
-        ("unsigned short", "t"),
-        ("int", "i"),
-        ("unsigned", "j"),
-        ("long", "l"),
-        ("unsigned long", "m"),
-        ("long long", "x"),
-        ("unsigned long long", "y"),
-        ("float", "f"),
-        ("double", "d"),
-    ];
     let mut driver = String::from("#include <stdio.h>\n");
     let mut native = String::from("int main(){\n");
     let mut modules = String::new();
     let mut generated = String::from("fn main(){\n");
     let mut expected = String::new();
     let mut units = Vec::new();
-    for (i, (ty, id)) in types.into_iter().enumerate() {
+    for (i, (ty, id)) in TYPES.into_iter().enumerate() {
         // Keep one descriptor per translated module. The native linker
         // may safely combine them because each has distinct entry points.
         let cc = format!(
@@ -128,4 +129,160 @@ extern "C" int entry_{id}(int x) {{
         ],
     );
     assert_eq!(run("./translated", &[]), reference);
+}
+
+#[test]
+fn mixed_handlers_skip_misses_and_preserve_dynamic_type() {
+    let path = env::temp_dir().join(format!("remelt-mixed-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let dir = Temp(path);
+    let run = |name: &str, args: &[&str]| {
+        let out = Command::new(name)
+            .args(args)
+            .current_dir(&dir.0)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    };
+    let mut source = String::from(
+        r#"
+extern "C" __attribute__((noinline)) int produce(int x) {
+    if (x < 0) throw -x;
+    if (x > 8) throw (double)x + 0.5;
+    return x+3;
+}
+extern "C" __attribute__((noinline)) int integers(int x) {
+    try { return produce(x)+1; } catch(int n) { return n+2; }
+}
+extern "C" int chain(int x) {
+    try { return integers(x)+2; } catch(double v) { return (int)(v*2); }
+}
+extern "C" int both(int x) {
+    try { return produce(x); } catch(double v) { return (int)(v*4); } catch(int n) { return n+7; }
+}
+extern "C" int wild(int x) {
+    try { return produce(x); } catch(int n) { return n+8; } catch(...) { return 37; }
+}
+extern "C" __attribute__((noinline)) int rethrow(int x) {
+    try { return produce(x); }
+    catch (int &n) { n += 9; throw; }
+    catch (double &f) { f *= 2.0; throw; }
+}
+extern "C" int repeat(int x) {
+    try { return rethrow(x); }
+    catch (double f) { return (int)(f*8); }
+    catch (int n) { return n+23; }
+}
+"#,
+    );
+    // Distinguish equal-width scalar types using the selected handler,
+    // even when reading the object would give an identical integer.
+    source.push_str(
+        r#"extern "C" __attribute__((noinline)) int dispatch(int x) {
+"#,
+    );
+    for (i, (ty, _)) in TYPES.iter().enumerate() {
+        writeln!(source, "if (x == {i}) throw static_cast<{ty}>(1);").unwrap();
+    }
+    source.push_str(
+        r#"return -1;
+}
+extern "C" int every(int x) {
+    try { return dispatch(x); }
+"#,
+    );
+    for (i, (ty, _)) in TYPES.iter().enumerate().rev() {
+        writeln!(source, "catch ({ty} v) {{ return (int)v + {i}*16; }}").unwrap();
+    }
+    source.push_str("}\n");
+    fs::write(dir.0.join("mixed.cc"), source).unwrap();
+    fs::write(
+        dir.0.join("driver.cc"),
+        r#"
+#include <stdio.h>
+extern "C" int chain(int);
+extern "C" int both(int);
+extern "C" int wild(int);
+extern "C" int repeat(int);
+extern "C" int every(int);
+int main() {
+    for (int x=-128;x<128;x++) printf("%d %d %d %d %d\n",chain(x),both(x),wild(x),repeat(x),every(x));
+}
+"#,
+    )
+    .unwrap();
+    for level in ["-O0", "-O2"] {
+        run(
+            "clang++",
+            &[level, "-S", "-emit-llvm", "mixed.cc", "-o", "mixed.ll"],
+        );
+        run(
+            "clang++",
+            &["mixed.ll", "driver.cc", "-fuse-ld=mold", "-o", "native"],
+        );
+        let native = run("./native", &[]);
+        let ir = fs::read_to_string(dir.0.join("mixed.ll")).unwrap();
+        for (_, id) in TYPES {
+            assert!(ir.contains(&format!("catch ptr @_ZTI{id}")));
+        }
+        let mut module = parser::parse(&ir).unwrap();
+        for pass in 0..2 {
+            if pass == 1 {
+                opt::promote(&mut module);
+                opt::narrow_unsigned(&mut module);
+                opt::fold(&mut module);
+            }
+            assert_eq!(
+                interpreter::run(&module, "integers", &[11], 500),
+                Err("uncaught exception".into())
+            );
+            let mut expected = String::new();
+            for x in -128i32..128 {
+                let call = |name| interpreter::run(&module, name, &[x as u64], 500).unwrap() as i32;
+                writeln!(
+                    expected,
+                    "{} {} {} {} {}",
+                    call("chain"),
+                    call("both"),
+                    call("wild"),
+                    call("repeat"),
+                    call("every")
+                )
+                .unwrap();
+            }
+            assert_eq!(native, expected.as_bytes());
+            let mut code = codegen::generate(&module).unwrap();
+            code.push_str(
+                r#"
+fn main() {
+    let mut m=Instance::new();
+    for x in -128i32..128 {
+        let mut call=|name| m.run(name,&[x as u64],500).unwrap() as i32;
+        println!("{} {} {} {} {}",call("chain"),call("both"),call("wild"),call("repeat"),call("every"));
+    }
+    assert_eq!(m.run("integers",&[11],500),Err("uncaught exception".into()));
+}
+"#,
+            );
+            fs::write(dir.0.join("mixed.rs"), code).unwrap();
+            run(
+                "rustc",
+                &[
+                    "--edition=2024",
+                    "-Dwarnings",
+                    "-C",
+                    "link-arg=-fuse-ld=mold",
+                    "mixed.rs",
+                    "-o",
+                    "translated",
+                ],
+            );
+            assert_eq!(run("./translated", &[]), native);
+        }
+    }
 }

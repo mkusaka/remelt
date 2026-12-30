@@ -1,26 +1,37 @@
-// A single type per linked module lets a typed catch and a catch-all
-// use the same selector. No target runtime RTTI or host objects are needed.
-fn exception_type(input: &str) -> Parsed<(&str, &'static str)> {
-    let mut declared = input.lines().filter_map(|line| {
+// Tags 1 through 14 identify complete LP64 scalar types. Zero selects
+// cleanup, and 15 selects the trailing catch-all clause.
+type ExceptionTypes<'a> = BTreeMap<&'a str, (u8, u8)>;
+fn exception_types(input: &str) -> Parsed<ExceptionTypes<'_>> {
+    let mut types = BTreeMap::new();
+    for name in input.lines().filter_map(|line| {
         let symbol = strip_comment(line)
             .trim()
             .strip_suffix(" = external constant ptr")?;
         symbol.starts_with("@_ZTI").then_some(symbol)
-    });
-    // The MSVC normalizer uses an internal int throw and validates its
-    // own descriptor before reaching this pass.
-    let name = declared.next().unwrap_or("@_ZTIi");
-    if declared.next().is_some() {
-        return Err("multiple exception payload descriptors".into());
+    }) {
+        let code = name.strip_prefix("@_ZTI").ok_or("missing exception type")?;
+        let (tag, bytes) = match code {
+            "i" => (1, 4),
+            "j" => (2, 4),
+            "b" => (3, 1),
+            "c" => (4, 1),
+            "a" => (5, 1),
+            "h" => (6, 1),
+            "s" => (7, 2),
+            "t" => (8, 2),
+            "l" => (9, 8),
+            "m" => (10, 8),
+            "x" => (11, 8),
+            "y" => (12, 8),
+            "f" => (13, 4),
+            "d" => (14, 8),
+            _ => return Err("unsupported exception payload descriptor".into()),
+        };
+        if types.insert(name, (tag, bytes)).is_some() {
+            return Err("duplicate exception payload descriptor".into());
+        }
     }
-    let allocation = match name {
-        "@_ZTIb" | "@_ZTIc" | "@_ZTIa" | "@_ZTIh" => "i64 1",
-        "@_ZTIs" | "@_ZTIt" => "i64 2",
-        "@_ZTIi" | "@_ZTIj" | "@_ZTIf" => "i64 4",
-        "@_ZTIl" | "@_ZTIm" | "@_ZTIx" | "@_ZTIy" | "@_ZTId" => "i64 8",
-        _ => return Err("unsupported exception payload descriptor".into()),
-    };
-    Ok((name, allocation))
+    Ok(types)
 }
 
 // Convert the closed scalar portion of the Itanium exception ABI.
@@ -29,7 +40,7 @@ fn exception_type(input: &str) -> Parsed<(&str, &'static str)> {
 fn exception_edges(input: &str) -> Parsed<String> {
     use std::fmt::Write;
     let fail = || "unsupported C++ exception layout".to_string();
-    let (descriptor, allocation) = exception_type(input)?;
+    let types = exception_types(input)?;
     let mut out = String::with_capacity(input.len());
     let mut lines = input
         .lines()
@@ -45,14 +56,19 @@ fn exception_edges(input: &str) -> Parsed<String> {
         .peekable();
     let mut personality = false;
     let mut active = None;
-    let mut rethrowing = false;
+    let mut forwarded = BTreeMap::new();
+    let mut expected = None;
+    let mut rethrowing = None;
+    let mut cleanups = BTreeMap::new();
     let mut count = 0;
     while let Some(s) = lines.next() {
         count += 1;
         if s.len() > 65536 || count > MODULE_LINES * 2 || out.len() > 16 * 1024 * 1024 {
             return Err(fail());
         }
-        if s.strip_suffix(" = external constant ptr") == Some(descriptor) {
+        if s.strip_suffix(" = external constant ptr")
+            .is_some_and(|name| types.contains_key(name))
+        {
             continue;
         }
         // A comdat group has no selection to perform inside a linked module.
@@ -87,13 +103,73 @@ fn exception_edges(input: &str) -> Parsed<String> {
                 || s.ends_with("personality ptr @__CxxFrameHandler3 {")
                 || s.ends_with("personality ptr @__gcc_personality_v0 {");
         }
-        if (s == "}" || s.ends_with(':')) && (active.is_some() || rethrowing) {
+        if (s == "}" || s.ends_with(':')) && (active.is_some() || rethrowing.is_some()) {
             return Err(fail());
         }
         let (lhs, rhs) = s.split_once(" = ").map_or(("", s), |(l, r)| (l, r));
+        // Optimized catches may share an end_catch block, or split
+        // after a common begin_catch. Only carry one identical object
+        // across forward branches. The CFG check below accounts for
+        // every incoming edge, including unrelated ordinary branches.
+        if s == "}" && (!forwarded.is_empty() || !cleanups.is_empty()) {
+            return Err(fail());
+        }
+        if let Some(label) = s.strip_suffix(':')
+            && let Some((object, count)) = forwarded.remove(label)
+        {
+            active = Some(object);
+            expected = Some(count);
+        } else if !rhs.starts_with("phi ")
+            && let Some(count) = expected.take()
+        {
+            writeln!(out, "\x01catch.edges {count}").unwrap();
+        }
+        // A rethrow cleanup can share its end_catch with other
+        // cleanups via a forward branch. Check all incoming edges
+        // before suppressing the release of the in-flight object.
+        if let Some(label) = s.strip_suffix(':')
+            && let Some((pad, count)) = cleanups.remove(label)
+        {
+            if active.is_some()
+                || pad
+                    != lines
+                        .peek()
+                        .is_some_and(|s| s.contains(" = landingpad { ptr, i32 }"))
+            {
+                return Err(fail());
+            }
+            rethrowing = Some(count);
+        }
+        if let Some(target) = s.strip_prefix("br label %")
+            && let Some(count) = rethrowing.take()
+        {
+            let (pad, n) = cleanups.entry(target).or_insert((false, 0usize));
+            if !valid_name(target) || *pad {
+                return Err(fail());
+            }
+            *n += 1;
+            writeln!(out, "\x01catch.edges {count}").unwrap();
+        }
+        if s.starts_with("br ")
+            && let Some(object) = active.take()
+        {
+            let mut count = 0;
+            for suffix in s.split("label %").skip(1) {
+                let target = suffix.split(',').next().ok_or_else(fail)?.trim();
+                let (value, n) = forwarded.entry(target).or_insert((object, 0usize));
+                if !valid_name(target) || *value != object {
+                    return Err(fail());
+                }
+                *n += 1;
+                count += 1;
+            }
+            if !(1..=2).contains(&count) {
+                return Err(fail());
+            }
+        }
         let call = rhs.strip_prefix("tail ").unwrap_or(rhs);
         if let Some(rest) = rhs.strip_prefix("invoke ") {
-            if !personality || rethrowing {
+            if !personality || rethrowing.is_some() {
                 return Err(fail());
             }
             let (invocation, edges) = if let Some((a, b)) = rest.split_once(" to label %") {
@@ -110,29 +186,22 @@ fn exception_edges(input: &str) -> Parsed<String> {
             if invocation.starts_with("void @__cxa_rethrow(") {
                 let object = active.take().ok_or_else(fail)?;
                 let (_, target) = edges.split_once(" unwind label %").ok_or_else(fail)?;
-                if !lhs.is_empty()
-                    || !exception_args(invocation)?.is_empty()
-                    || lines.next().and_then(|s| s.strip_suffix(':')) != Some(target)
-                    || !lines
-                        .peek()
-                        .is_some_and(|s| s.contains(" = landingpad { ptr, i32 }"))
+                if !lhs.is_empty() || !exception_args(invocation)?.is_empty() || !valid_name(target)
                 {
                     return Err(fail());
                 }
-                // Clang calls end_catch in a private cleanup. This ends
-                // the current catch but the object survives until the
-                // next handler finishes handling the same exception.
-                rethrowing = true;
-                writeln!(
-                    out,
-                    "\x01invoke \x01throw ptr %{object} to label %{edges}\n{target}:"
-                )
-                .unwrap();
+                let (pad, n) = cleanups.entry(target).or_insert((true, 0usize));
+                if !*pad {
+                    return Err(fail());
+                }
+                *n += 1;
+                writeln!(out, "\x01invoke \x01throw ptr %{object} to label %{edges}").unwrap();
             } else if invocation.starts_with("void @__cxa_throw(") {
                 if !lhs.is_empty() || active.is_some() {
                     return Err(fail());
                 }
-                let object = throw_object(invocation, descriptor)?;
+                let (object, tag, bytes) = throw_object(invocation, &types)?;
+                writeln!(out, "\x01exception.tag {tag} {bytes} ptr %{object}").unwrap();
                 writeln!(out, "\x01invoke \x01throw ptr %{object} to label %{edges}").unwrap();
             } else {
                 if active.is_some() {
@@ -150,34 +219,55 @@ fn exception_edges(input: &str) -> Parsed<String> {
             } else {
                 rest.trim()
             };
-            let clause =
-                if clause == "cleanup" && lines.peek().is_some_and(|s| s.starts_with("catch ")) {
-                    lines.next().ok_or_else(fail)?
-                } else {
-                    clause
+            let cleanup = clause == "cleanup";
+            let mut next = (!cleanup).then_some(clause);
+            let mut mask = 0u16;
+            let mut fallback = if cleanup { 0 } else { u8::MAX };
+            loop {
+                let current = next
+                    .take()
+                    .or_else(|| lines.next_if(|s| s.starts_with("catch ")));
+                let Some(current) = current else {
+                    break;
                 };
-            if rethrowing && clause != "cleanup" {
+                let name = current.strip_prefix("catch ptr ").ok_or_else(fail)?;
+                if rethrowing.is_some() || fallback == 15 {
+                    return Err(fail());
+                }
+                if name == "null" {
+                    fallback = 15;
+                } else {
+                    let &(tag, _) = types.get(name).ok_or_else(fail)?;
+                    let bit = 1u16 << tag;
+                    if mask & bit != 0 {
+                        return Err(fail());
+                    }
+                    mask |= bit;
+                }
+            }
+            if rethrowing.is_some() && !cleanup {
                 return Err(fail());
             }
-            let selector = match clause {
-                "cleanup" => 0,
-                "catch ptr null" => 1,
-                typed if typed.strip_prefix("catch ptr ") == Some(descriptor) => 1,
-                _ => return Err(fail()),
-            };
-            writeln!(out, "{lhs} = \x01landing {selector}").unwrap();
+            writeln!(out, "{lhs} = \x01landing {mask} {fallback}").unwrap();
         } else if let Some(pad) = s.strip_prefix("resume { ptr, i32 } ") {
             if !personality || active.is_some() {
                 return Err(fail());
             }
             writeln!(out, "\x01resume {pad}").unwrap();
         } else if call.starts_with("call ptr @__cxa_allocate_exception(") {
-            if exception_args(call)? != allocation || lhs.is_empty() {
+            let allocation = exception_args(call)?;
+            let bytes = allocation
+                .strip_prefix("i64 ")
+                .ok_or_else(fail)?
+                .parse::<u8>()
+                .map_err(|_| fail())?;
+            if !types.values().any(|&(_, n)| n == bytes) || lhs.is_empty() {
                 return Err(fail());
             }
             writeln!(out, "{lhs} = call ptr @malloc({allocation})").unwrap();
         } else if call.starts_with("call void @__cxa_throw(") {
-            let object = throw_object(call, descriptor)?;
+            let (object, tag, bytes) = throw_object(call, &types)?;
+            writeln!(out, "\x01exception.tag {tag} {bytes} ptr %{object}").unwrap();
             if lines.next() != Some("unreachable") || active.is_some() || !lhs.is_empty() {
                 return Err(fail());
             }
@@ -186,14 +276,23 @@ fn exception_edges(input: &str) -> Parsed<String> {
             let mut arg = Cursor(exception_args(call)?);
             arg.expect("ptr")?;
             arg.attributes()?;
-            arg.expect(descriptor)?;
+            let name = arg.next()?;
+            let tag = if name == "null" {
+                15
+            } else {
+                types.get(name).ok_or_else(fail)?.0
+            };
             arg.end()?;
-            writeln!(out, "{lhs} = add i32 0, 1").unwrap();
+            writeln!(out, "{lhs} = add i32 0, {tag}").unwrap();
         } else if call.starts_with("call ptr @__cxa_begin_catch(") {
             let mut arg = Cursor(exception_args(call)?);
             let object = exception_argument(&mut arg)?;
             arg.end()?;
-            if !personality || rethrowing || active.replace(object).is_some() || lhs.is_empty() {
+            if !personality
+                || rethrowing.is_some()
+                || active.replace(object).is_some()
+                || lhs.is_empty()
+            {
                 return Err(fail());
             }
             writeln!(out, "{lhs} = getelementptr i8, ptr %{object}, i64 0").unwrap();
@@ -201,9 +300,8 @@ fn exception_edges(input: &str) -> Parsed<String> {
             if !exception_args(call)?.is_empty() || !lhs.is_empty() {
                 return Err(fail());
             }
-            if rethrowing {
-                rethrowing = false;
-                writeln!(out, "\x01end.rethrow").unwrap();
+            if let Some(count) = rethrowing.take() {
+                writeln!(out, "\x01catch.edges {count}").unwrap();
             } else {
                 let obj = active.take().ok_or_else(fail)?;
                 writeln!(out, "call void @free(ptr %{obj})").unwrap();
@@ -215,18 +313,20 @@ fn exception_edges(input: &str) -> Parsed<String> {
     Ok(out)
 }
 
-fn throw_object<'a>(call: &'a str, descriptor: &str) -> Parsed<&'a str> {
+fn throw_object<'a>(call: &'a str, types: &ExceptionTypes<'_>) -> Parsed<(&'a str, u8, u8)> {
     let mut args = Cursor(exception_args(call)?);
     let object = exception_argument(&mut args)?;
     args.expect(",")?;
     args.expect("ptr")?;
     args.attributes()?;
-    args.expect(descriptor)?;
+    let &(tag, bytes) = types
+        .get(args.next()?)
+        .ok_or("unknown exception descriptor")?;
     args.expect(",")?;
     args.expect("ptr")?;
     args.expect("null")?;
     args.end()?;
-    Ok(object)
+    Ok((object, tag, bytes))
 }
 
 fn exception_args(call: &str) -> Parsed<&str> {
@@ -292,12 +392,14 @@ impl Decoder<'_, '_> {
     ) -> Parsed<()> {
         let mut split = BTreeMap::new();
         for (id, block) in blocks.iter().enumerate() {
-            if let Some(lines) = self.body.blocks.get(id)
-                && lines.iter().any(|(_, s)| *s == "\x01end.rethrow")
-                && (preds[id].len() != 1
-                    || !matches!(blocks[preds[id][0]].last(), Some(Inst::RaiseTo(_,_,dest)) if *dest == id))
-            {
-                return Err("shared rethrow cleanup".into());
+            if let Some(lines) = self.body.blocks.get(id) {
+                for (_, line) in lines {
+                    if let Some(expected) = line.strip_prefix("\x01catch.edges ")
+                        && expected.parse::<usize>().ok() != Some(preds[id].len())
+                    {
+                        return Err("inconsistent catch lifetime".into());
+                    }
+                }
             }
             // A catchpad may only be reached by its own catchswitch.
             // The normalized graph contains a plain branch here, so
@@ -311,17 +413,17 @@ impl Decoder<'_, '_> {
                     || !matches!(blocks[preds[id][0]].last(), Some(Inst::Br(dest)) if *dest == id)
                     || !blocks[preds[id][0]]
                         .iter()
-                        .any(|i| matches!(i, Inst::Landing(_))))
+                        .any(|i| matches!(i, Inst::Landing(..))))
             {
                 return Err("invalid catchpad predecessor".into());
             }
-            let pad = block.iter().position(|i| matches!(i, Inst::Landing(_)));
+            let pad = block.iter().position(|i| matches!(i, Inst::Landing(..)));
             if let Some(pos) = pad
                 && (id == 0
                     || block[..pos].iter().any(|i| !matches!(i, Inst::Phi(..)))
                     || block[pos + 1..]
                         .iter()
-                        .any(|i| matches!(i, Inst::Landing(_))))
+                        .any(|i| matches!(i, Inst::Landing(..))))
             {
                 return Err("misplaced landingpad".into());
             }

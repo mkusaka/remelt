@@ -207,6 +207,7 @@ pub(crate) fn lower(blocks: &mut [Vec<Inst>], mut regs: usize) -> Result<usize, 
                 StackArray(_, _, a)
                 | StackRestore(a)
                 | Malloc(_, a)
+                | ExceptionTag(a, _, _)
                 | Raise(a)
                 | RaiseTo(a, _, _)
                 | Free(a)
@@ -228,7 +229,7 @@ pub(crate) fn lower(blocks: &mut [Vec<Inst>], mut regs: usize) -> Result<usize, 
                     }
                 }
                 Freeze(..) | Nop | StackSave(..) | Alloca(..) | Unreachable | Br(_) | Ret(None)
-                | Guard(_) | Landing(_) => (),
+                | Guard(_) | Landing(..) => (),
             }
             body.push(inst);
         }

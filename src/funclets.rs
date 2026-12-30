@@ -5,7 +5,11 @@
 fn msvc_edges(input: &str) -> Parsed<String> {
     use std::fmt::Write;
     let fail = || "unsupported MSVC funclet layout".to_string();
-    if input.contains("%remelt.eh.") || input.contains("@remelt.eh.") || input.contains("@__cxa_") {
+    if input.contains("@_ZTI")
+        || input.contains("%remelt.eh.")
+        || input.contains("@remelt.eh.")
+        || input.contains("@__cxa_")
+    {
         return Err(fail());
     }
     let mut attributes = BTreeMap::new();
@@ -235,6 +239,8 @@ fn msvc_edges(input: &str) -> Parsed<String> {
     if !windows || !descriptor.is_empty() || !throw_decl || !personality_decl {
         return Err(fail());
     }
+    // The complete MSVC descriptor was checked above.
+    writeln!(out, "@_ZTIi = external constant ptr").unwrap();
     exception_edges(&out)
 }
 

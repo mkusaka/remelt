@@ -10,6 +10,7 @@ on:
       - scripts/isolated-run.sh
       - scripts/container-run.sh
       - scripts/container-compile.sh
+      - examples/throw.cpp
       - scripts/verify-c-call.py
       - .github/workflows/isolation.yml
 
@@ -46,6 +47,10 @@ jobs:
           llvm-as-19 examples/triangular.ll -o probe.bc
           test "$(bash "$tool" verify probe.c scale 14)" = 42
           test "$(bash "$tool" verify probe.bc triangular 100)" = 5050
+          test "$(bash "$tool" verify examples/throw.cpp recover 82)" = 41
+          # 0xffffffd5 is -43 as a signed i32. The catch returns its complement.
+          test "$(bash "$tool" verify examples/throw.cpp recover 4294967253)" = 42
+          if bash "$tool" verify examples/throw.cpp missing 1; then exit 1; fi
           test "$(bash "$tool" run examples/triangular.ll triangular 100)" = 5050
           bash "$tool" emit probe.c > probe.rs
           rustc --edition=2024 -Funsafe-code --crate-type lib probe.rs

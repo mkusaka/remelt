@@ -192,15 +192,15 @@ The [generated proof](../scripts/prove-generated.sh) emits a conditional
 throw with a local cleanup, resume and caller catch. It checks both entry
 points with either branch, any input word and any fuel budget. Normal
 return costs two units directly and four through the caller. A throw
-costs ten directly, including the four-byte allocation, and eighteen
+costs eleven directly, including the four-byte allocation, and nineteen
 through the caller. A completed catch returns the low 32 bits and frees
 the payload. Direct propagation retains the pending object. Exhaustion
 before either threshold must propagate as a fuel trap.
 
-The Kani projection keeps emitted dispatch arms and charge subtraction.
-It bounds storage to nine registers per frame, one suspended caller and
+The Kani projection keeps emitted dispatch arms, payload tagging, selector matching and charge subtraction.
+It bounds storage to ten registers per frame, one suspended caller and
 one heap word. There are no globals, PHIs or stack allocations. It
 specializes identity casts and zero offsets. The same contract runs on
-the complete emitted runtime for 420 combinations of entry, branch,
+the complete emitted runtime for 440 combinations of entry, branch,
 word and budget. This fixture does not establish arbitrary C++ exception
 matching, destructors or equivalence of the full interpreter and emitter.

@@ -112,7 +112,13 @@ static inline uint32_t remelt_resolve_span(uint64_t value, const struct remelt_s
 }
 "#;
 
-pub(super) fn emit(rust: &mut String, header: &mut String, i: usize, sig: &AbiSignature) {
+pub(super) fn emit(
+    rust: &mut String,
+    header: &mut String,
+    i: usize,
+    sig: &AbiSignature,
+    pair: Option<(usize, String)>,
+) {
     let name = &sig.name;
     let count = sig.pointers.len();
     let mut params = String::from("fuel:u64,id:u64");
@@ -154,13 +160,24 @@ pub(super) fn emit(rust: &mut String, header: &mut String, i: usize, sig: &AbiSi
         AbiScalar::Float(_) => format!(",value:{}::from_bits(word as _)", types(sig.ret).0),
         _ => String::from(",value:word as _"),
     };
+    let special = if let Some((size, source)) = pair {
+        rust.push_str(&source);
+        format!(
+            r#"
+        if REMELT_PAIR_FITS_{i} && s0.token == (1u64 << 32) && s0.extent == {size} && bytes.len() == {size} {{
+            return Some(remelt_pair_{i}(bytes,[{bits}],fuel));
+        }}"#
+        )
+    } else {
+        String::new()
+    };
     writeln!(
         rust,
         r#"
 pub extern "C" fn remelt_bridge_{i}_span({params})->RemeltResult{i}{{
-    let result = remelt_stage(id, |bytes| Some(remelt_run_spans::<{pointer}>(
-        {name:?},bytes,&[{bits}],&[{spans}],fuel
-    ))).unwrap_or(Err("invalid buffer"));
+    let result = remelt_stage(id, |bytes| {{{special}
+        Some(remelt_run_spans::<{pointer}>({name:?},bytes,&[{bits}],&[{spans}],fuel))
+    }}).unwrap_or(Err("invalid buffer"));
     let (status,word) = match result {{
         Ok(value) => (0,value),
         Err("out of fuel") => (1,0),

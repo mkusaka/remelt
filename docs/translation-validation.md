@@ -61,8 +61,21 @@ Exploration above 2,048 block visits per graph fails without a result.
 The accepted graphs are closed and use scalar integer arguments
 and returns of widths 1 through 64. Supported operations include arithmetic,
 bitwise logic, shifts, division, remainder, integer extensions and truncation,
-comparisons, min/max, select, branches and PHI nodes. The checker handles
-specific flags including `nsw`, `nuw`, `exact`, `disjoint`, `nneg` and
+comparisons, min/max, select, branches, integer switches and PHI nodes.
+A switch compares the selector at its declared width and sends any unmatched
+value to the default edge. Poison in the selector invalidates that path.
+When multiple edges from one predecessor enter the same successor, the
+validator combines their guards and requires consistent PHI operands.
+It uses the same rules for acyclic and bounded control flow.
+
+For `llvm.bswap` and `llvm.bitreverse` the validator concatenates slices
+in reverse order.
+It sums individual bits for `llvm.ctpop` and selects the nearest set bit
+for `llvm.ctlz` and `llvm.cttz`. A constant flag controls poison on zero
+for the zero counts and on the signed minimum for `llvm.abs`. The call
+result must also satisfy any accepted integer `range` attribute whenever
+its value is observed. The checker handles specific flags including
+`nsw`, `nuw`, `exact`, `disjoint`, `nneg` and
 `samesign`. Other LLVM forms can require new rules. Rust optimization can
 also introduce unsupported forms. Rejection alone does not imply a wrong
 translation.
@@ -75,8 +88,13 @@ calling conventions, memory effects or unwinding. Keep the independent
 native differential tests and bounded fuel checks.
 
 The no-file invocation used by CI checks a composed arithmetic function and
-a branching function with a PHI and a counted loop. It recompiles a deliberately changed arithmetic
-emission and requires a counterexample for each mode. The controls also check
+a branching function with a PHI, a counted loop, a switch with repeated
+successors and a function combining all six unary intrinsics. It checks the
+switch against a separate select expression in both directions and requires
+a counterexample when one case constant changes. Two controls check that
+changing either the leading-zero flag or the result range can invalidate
+a translation at zero. The validator recompiles a deliberately changed
+arithmetic emission and requires a counterexample for each mode. The controls also check
 that a stricter target with latent poison is rejected and that poison in an
 unselected arm does not invalidate the chosen value. An intentionally
 insufficient loop bound must yield a live path even when comparing a

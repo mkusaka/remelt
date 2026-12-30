@@ -106,13 +106,19 @@ build the release binary first. Use one of the following commands.
 ```sh
 bash scripts/container-compile.sh check module.ll
 bash scripts/container-compile.sh emit module.c > generated.rs
+bash scripts/container-compile.sh verify examples/throw.cpp recover 4294967253
 bash scripts/container-compile.sh run module.bc main
 bash scripts/container-compile.sh verify examples/triangular.ll triangular 100
 bash scripts/container-compile.sh verify-c examples/triangular.ll triangular 100
 ```
 
-The launcher accepts one regular file up to 8 MiB. C input is compiled at
--O1, with no project headers mounted. The verify path runs the interpreter
+The launcher accepts one regular file up to 8 MiB. C and C++17
+(`.cc`, `.cpp`, `.cxx`) are compiled inside the same offline container
+at -O1, with no project headers mounted. The compiler emits LLVM IR.
+No native C++ executable is linked. The [example](examples/throw.cpp)
+uses a C-linkage entry point and a guest [exception](docs/exceptions.md).
+Keep unsupported standard library calls and other dependencies out of
+the input. The verify path runs the interpreter
 and checks optimized generated Rust with rustc and mold inside the same
 container. Treat all output, including diagnostics and emitted code, as
 untrusted. A successful concrete comparison applies to the supplied

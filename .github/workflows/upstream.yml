@@ -34,6 +34,8 @@ jobs:
         run: bash scripts/compat-atoi.sh
       - name: Compare musl search and span functions
         run: bash scripts/compat-search.sh
+      - name: Relink musl record results and replay the Emscripten search client
+        run: bash scripts/compat-records.sh
       - name: Measure native, staged and borrowed search calls
         run: bash scripts/compat-search.sh --bench
       - name: Compare compiler-rt parity with bit counts

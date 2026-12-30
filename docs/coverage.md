@@ -115,7 +115,7 @@ fragments without a valid scope or personality.
   value shims and [heap operations](heap.md) are listed in [the frontend contract](frontend.md). Declaration
   lines do not authorize arbitrary native calls. Local indirect calls require a matching guest function token.
   Direct [variadic calls](frontend.md#variadic-calls) support a general-purpose
-  register subset of SysV AMD64. Exception handling has no execution model.
+  register subset of SysV AMD64. Guest [exception dispatch](exceptions.md) covers scalar Itanium throws and x64 MSVC integer funclets.
 - Control flow requires reachable blocks with explicit terminators and no
   edge back to entry. The decoder checks dominance and incoming phi edges.
   Switch lowering uses equality comparisons and branches. Fuel measures

@@ -17,6 +17,7 @@ case "$input" in
     *.ll) ext=ll ;;
     *.bc) ext=bc ;;
     *.c) ext=c ;;
+    *.cc|*.cpp|*.cxx) ext=cpp ;;
     *) exit 2 ;;
 esac
 [[ -f "$input" && -r "$input" ]] || exit 2
@@ -67,6 +68,9 @@ input=$2
 shift 2
 if [ "$input" = /input.c ]; then
     clang -O1 -S -emit-llvm /input.c -o /work/module.ll
+    input=/work/module.ll
+elif [ "$input" = /input.cpp ]; then
+    clang -x c++ -std=c++17 -O1 -S -emit-llvm /input.cpp -o /work/module.ll
     input=/work/module.ll
 fi
 case "$mode" in

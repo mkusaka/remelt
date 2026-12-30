@@ -119,7 +119,45 @@ def check(solver, query, expected):
         raise ValueError(f"expected {expected}, got {out.stdout} {out.stderr}")
 
 
+def selectors(solver):
+    runtime = Path("src/runtime.rs").read_text()
+    require(runtime, """let selector = if mask & (1u16 << tag) != 0 {
+        tag
+    } else if let Some(other) = fallback {
+        other
+    } else {
+        return Ok(None);
+    };
+    self.exception = None;
+    Ok(Some((ptr, u64::from(selector))))""")
+    require(Path("src/interpreter.rs").read_text(), """
+        let Some((ptr, tag)) = m.enter_pad(*mask, *default)? else {
+            return Err("uncaught exception");
+        };""")
+    require(Path("src/codegen.rs").read_text(), '''writeln!(s,
+        "let Some((object,tag)) = m.enter_pad({mask},{default:?})? else {{").unwrap();
+        s.push_str(UNWIND);''')
+    # A direct per-clause test is independent of the dynamic shift.
+    # 255 is a model-only encoding of None, distinct from cleanup (0).
+    cases = " ".join(f"(and (= tag (_ bv{i} 16)) (= ((_ extract {i} {i}) mask) #b1))"
+                     for i in range(1, 15))
+    query = f"""(set-logic QF_BV)
+(declare-const tag (_ BitVec 16))
+(declare-const mask (_ BitVec 16))
+(declare-const fallback (_ BitVec 16))
+(assert (and (bvuge tag #x0001) (bvule tag #x000e)))
+(assert (or (= fallback #x0000) (= fallback #x000f) (= fallback #x00ff)))
+(define-fun matches () Bool (distinct (bvand mask (bvshl #x0001 tag)) #x0000))
+(define-fun result () (_ BitVec 16) (ite matches tag fallback))
+(assert (distinct result (ite (or {cases}) tag fallback)))
+(check-sat)"""
+    check(solver, query, "unsat")
+    check(solver, query.replace("bvshl #x0001", "bvshl #x0002"), "sat")
+    check(solver, query.replace("ite matches tag fallback", "ite matches tag #x0000"), "sat")
+
+
 def main(solver):
+    selectors(solver)
     query = model(source())
     check(solver, query, "unsat")
     # Distinguish the caller's own mark from its callee's entry mark,
