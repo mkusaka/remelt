@@ -1553,6 +1553,16 @@ impl Decoder<'_, '_> {
         if !matches!(kind, "fabs" | "copysign") {
             return Ok(Inst::Unary(result, kind.into(), width, x));
         }
+        self.float_sign(result, width, x, source)
+    }
+
+    fn float_sign(
+        &mut self,
+        result: usize,
+        width: u32,
+        x: Val,
+        source: Option<Val>,
+    ) -> Parsed<Inst> {
         let sign = 1u64 << (width - 1);
         let mask = Val::Imm(sign - 1);
         let Some(y) = source else {

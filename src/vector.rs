@@ -835,6 +835,7 @@ impl Decoder<'_, '_> {
                 }
                 let arity = match kind {
                     "fma" | "fmuladd" => 3,
+                    "copysign" => 2,
                     "fabs" | "sqrt" | "floor" | "ceil" | "round" | "roundeven" | "trunc" => 1,
                     _ => return Err("unsupported floating vector intrinsic".into()),
                 };
@@ -854,13 +855,21 @@ impl Decoder<'_, '_> {
                     c.next()?;
                 }
                 for i in 0..n {
+                    // A missing sign or magnitude poisons only its own lane.
+                    if matches!(kind, "fabs" | "copysign")
+                        && inputs.iter().any(|arg| arg[i].is_none())
+                    {
+                        lanes.push(None);
+                        continue;
+                    }
                     let d = self.temp_reg()?;
                     let x = concrete(inputs[0][i])?;
                     let inst = match kind {
                         "fma" | "fmuladd" => {
                             Inst::Fma(d, w, x, concrete(inputs[1][i])?, concrete(inputs[2][i])?)
                         }
-                        "fabs" => Inst::Bin(d, "and".into(), w, x, Val::Imm((1u64 << (w - 1)) - 1)),
+                        "fabs" => self.float_sign(d, w, x, None)?,
+                        "copysign" => self.float_sign(d, w, x, Some(concrete(inputs[1][i])?))?,
                         _ => Inst::Unary(d, kind.into(), w, x),
                     };
                     self.lowered_prefix.push(inst);

@@ -13,14 +13,24 @@ fn bv(x: u64, w: u32) -> String {
 fn lower(w: u32, op: &str, extra: &str, optimized: bool) -> String {
     let text = if let Some(vector) = extra.strip_prefix("lane:") {
         let (n, index) = vector.split_once(':').unwrap();
-        let v = format!("<{n} x i{w}>");
+        let (ty, suffix) = match (op, w) {
+            ("copysign" | "fabs", 32) => ("float".into(), "f32".into()),
+            ("copysign" | "fabs", 64) => ("double".into(), "f64".into()),
+            _ => (format!("i{w}"), format!("i{w}")),
+        };
+        let v = format!("<{n} x {ty}>");
+        let other = if op == "fabs" {
+            String::new()
+        } else {
+            format!(", {v} %b")
+        };
         format!(
-            "define i{w} @f(i{w} %x, i{w} %y, i{w} %k) {{
-%a = insertelement {v} zeroinitializer, i{w} %x, i32 {index}
-%b = insertelement {v} zeroinitializer, i{w} %y, i32 {index}
-%v = call {v} @llvm.{op}.v{n}i{w}({v} %a, {v} %b)
+            "define {ty} @f({ty} %x, {ty} %y, {ty} %k) {{
+%a = insertelement {v} zeroinitializer, {ty} %x, i32 {index}
+%b = insertelement {v} zeroinitializer, {ty} %y, i32 {index}
+%v = call {v} @llvm.{op}.v{n}{suffix}({v} %a{other})
 %r = extractelement {v} %v, i32 {index}
-ret i{w} %r
+ret {ty} %r
 }}"
         )
     } else {
@@ -400,9 +410,21 @@ fn main() {
             }
             check(op, "", expected);
         }
+        if matches!(w, 32 | 64) {
+            // Use raw bit slices so NaN payloads and signed zeros are covered.
+            let magnitude = format!("((_ extract {} 0) x)", w - 2);
+            let sign = format!("((_ extract {0} {0}) y)", w - 1);
+            for n in 1..=16 {
+                for i in 0..n {
+                    let lane = format!("lane:{n}:{i}");
+                    check("fabs", &lane, format!("(concat #b0 {magnitude})"));
+                    check("copysign", &lane, format!("(concat {sign} {magnitude})"));
+                }
+            }
+        }
         check("expect", "", "x".into());
         check("expect.with.probability", ", double 0.75", "x".into());
         println!("(assert (or {}))\n(check-sat)\n(pop)", cases.join("\n"));
     }
-    assert_eq!(total, 12064);
+    assert_eq!(total, 13152);
 }

@@ -17,7 +17,7 @@ to the Rust compiler.
 | Reductions | `llvm.vector.reduce` with add, mul, and, or, xor, smin, smax, umin or umax. Ordered fadd and fmul take an explicit scalar start. |
 | Comparison and selection | Integer icmp and floating fcmp predicates produce i1 lanes. Select takes a scalar i1 or a matching i1 vector and two matching concrete vectors. |
 | Binary | Integer add, sub, mul, and, or, xor, shl, lshr, ashr, udiv, sdiv, urem and srem under the defined-execution contract |
-| Floating arithmetic | fneg, fadd, fsub, fmul, fdiv and frem at the original precision without fast-math flags. Lane-wise fabs, sqrt, ceil, floor, trunc, round, roundeven, fma and fmuladd follow the scalar contract. |
+| Floating arithmetic | fneg, fadd, fsub, fmul, fdiv and frem at the original precision without fast-math flags. Lane-wise fabs, copysign, sqrt, ceil, floor, trunc, round, roundeven, fma and fmuladd follow the scalar contract. For fabs and copysign, a missing input affects only the corresponding output lane. |
 | Repartition | bitcast between fixed numeric vectors of equal total width or to and from an equal-width scalar integer or floating value up to 64 bits |
 | Casts | Lane-wise zext, sext, trunc, uitofp, sitofp, fptosi, fptoui, fpext and fptrunc with equal lane counts and compatible widths |
 | Intrinsics | abs, ctlz, cttz, ctpop, bitreverse, bswap (16/32/64 bits), funnel shifts, signed and unsigned saturating add/sub and signed or unsigned min/max with matching operand shapes |

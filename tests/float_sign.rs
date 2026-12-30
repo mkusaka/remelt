@@ -146,3 +146,87 @@ fn scalar_memory_preserves_raw_payloads() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn vector_copy_sign_keeps_lane_order_and_payloads() {
+    for (ty, w, nan) in [
+        ("float", 32, 0x7f80_0042u64),
+        ("double", 64, 0x7ff0_0000_0000_0042),
+    ] {
+        let v = format!("<2 x {ty}>");
+        let ir = format!(
+            "define i{w} @probe(i{w} %a, i{w} %b, i32 %lane) {{
+  %x = bitcast i{w} %a to {ty}
+  %y = bitcast i{w} %b to {ty}
+  %one = insertelement {v} poison, {ty} %x, i32 0
+  %two = insertelement {v} %one, {ty} %y, i32 1
+  %rev = shufflevector {v} %two, {v} poison, <2 x i32> <i32 1, i32 0>
+  %z = call {v} @llvm.copysign.v2f{w}({v} %two, {v} %rev)
+  %out = extractelement {v} %z, i32 %lane
+  %bits = bitcast {ty} %out to i{w}
+  ret i{w} %bits
+}}"
+        );
+        for bad in [
+            ir.replace("copysign.v2", "copysign.v4"),
+            ir.replace(&format!(", {v} %rev"), ""),
+            ir.replace(&format!("{v} %rev"), "i32 1"),
+        ] {
+            assert!(parser::parse(&bad).is_err());
+        }
+        let mut m = parser::parse(&ir).unwrap();
+        let sign = 1u64 << (w - 1);
+        for optimized in [false, true] {
+            if optimized {
+                opt::promote(&mut m);
+                opt::fold(&mut m);
+            }
+            codegen::generate(&m).unwrap();
+            for x in [0, 1, nan, nan - 0x42, sign - 1] {
+                for y in [sign, sign + 1, sign + nan] {
+                    assert_eq!(interpreter::run(&m, "probe", &[x, y, 0], 100), Ok(x | sign));
+                    assert_eq!(interpreter::run(&m, "probe", &[x, y, 1], 100), Ok(y ^ sign));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn missing_vector_sign_operands_only_poison_their_own_lanes() {
+    let v = "<2 x float>";
+    let complete = "<float -1.0, float 1.0>";
+    let partial = "<float 1.0, float poison>";
+    for (kind, args, bits) in [
+        ("fabs", format!("{v} {partial}"), 0x3f80_0000),
+        (
+            "copysign",
+            format!("{v} {partial}, {v} {complete}"),
+            0xbf80_0000,
+        ),
+        (
+            "copysign",
+            format!("{v} {complete}, {v} {partial}"),
+            0x3f80_0000,
+        ),
+    ] {
+        let ir = format!(
+            "define i32 @probe(i32 %i) {{
+  %v = call {v} @llvm.{kind}.v2f32({args})
+  %lane = extractelement {v} %v, i32 %i
+  %bits = bitcast float %lane to i32
+  ret i32 %bits
+}}"
+        );
+        let mut m = parser::parse(&ir).unwrap();
+        for optimized in [false, true] {
+            if optimized {
+                opt::promote(&mut m);
+                opt::fold(&mut m);
+            }
+            assert_eq!(interpreter::run(&m, "probe", &[0], 100), Ok(bits));
+            assert!(interpreter::run(&m, "probe", &[1], 100).is_err());
+            codegen::generate(&m).unwrap();
+        }
+    }
+}
