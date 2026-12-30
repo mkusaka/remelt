@@ -256,6 +256,7 @@ pub(crate) fn lower(blocks: &mut [Vec<Inst>], mut regs: usize) -> Result<usize, 
                 | Unary(_, _, _, a)
                 | Cast(_, _, _, a, _)
                 | Cond(a, _, _)
+                | Guard(a)
                 | Ret(Some(a)) => guard(*a),
                 Indirect(_, ptr, _, args)
                 | Invoke(_, crate::InvokeTarget::Callback(ptr, _), args, _, _) => {
@@ -270,7 +271,7 @@ pub(crate) fn lower(blocks: &mut [Vec<Inst>], mut regs: usize) -> Result<usize, 
                     }
                 }
                 Freeze(..) | Nop | StackSave(..) | Alloca(..) | Unreachable | Br(_) | Ret(None)
-                | Guard(_) | Landing(..) => (),
+                | Landing(..) => (),
             }
             body.push(inst);
         }

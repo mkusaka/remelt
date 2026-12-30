@@ -973,7 +973,17 @@ fn global_header<'a>(
 
 fn constant_global(mut c: Cursor<'_>, budget: usize, env: &GlobalInit<'_, '_>) -> Parsed<Vec<u8>> {
     let types = env.types;
-    let data = if c.peek() == Some("{") {
+    let data = if c.take("ptr") {
+        if budget < 8 {
+            return Err("global byte budget exceeded".into());
+        }
+        let address = if c.take("zeroinitializer") {
+            0
+        } else {
+            env.pointer(&mut c)?
+        };
+        address.to_le_bytes().to_vec()
+    } else if c.peek() == Some("{") {
         let record = c.storage(env.layout, types)?;
         global_record(&mut c, &record, budget, env)?
     } else if c.0.trim_start().starts_with('%') {
@@ -1514,6 +1524,10 @@ impl Decoder<'_, '_> {
             return self.aggregate_inst(op, c, dst);
         }
         let ins = match op {
+            "\x01heap" => {
+                let sig = &self.body.sig;
+                return self.heap_call(&mut c, sig.name, sig.ret, dst);
+            }
             "va_arg" => self.va_arg(&mut c, dst)?,
             "unreachable" => Inst::Unreachable,
             "\x01catch.edges" => {
@@ -2039,6 +2053,35 @@ impl Decoder<'_, '_> {
                     return self.unary_call(&mut c, dst, "c_abs", ret);
                 }
                 if let Some(intrinsic) = name.strip_prefix("llvm.") {
+                    if intrinsic == "assume" {
+                        if fast
+                            || dst.is_some()
+                            || ret != Ty::Void
+                            || self.signatures.contains_key(name)
+                        {
+                            return Err("invalid assume signature".into());
+                        }
+                        c.expect("(")?;
+                        c.expect("i1")?;
+                        c.attributes()?;
+                        let condition = self.value(&mut c, Ty::Int(1))?;
+                        c.expect(")")?;
+                        if c.0.trim_start().starts_with('#') {
+                            c.name('#')?
+                                .parse::<u32>()
+                                .map_err(|_| "invalid attribute group")?;
+                        }
+                        c.end()?;
+                        let neg = self.temp_reg()?;
+                        self.lowered_prefix.push(Inst::Cmp(
+                            neg,
+                            "eq".into(),
+                            1,
+                            condition,
+                            Val::Imm(0),
+                        ));
+                        return Ok(Inst::Guard(Val::Reg(neg)));
+                    }
                     if let Some(kind) = intrinsic.strip_prefix("vector.reduce.") {
                         if fast || self.signatures.contains_key(name) {
                             return Err("invalid vector reduction declaration".into());

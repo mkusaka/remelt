@@ -139,3 +139,12 @@ at i + 1 at an arbitrary address, including outside both records. Together
 with the byte-loop exit check this gives a full record exchange on success.
 This check assumes valid guest addresses, sufficient resources and the
 ordinary semantics of scalar byte operations.
+
+## Guest allocator tables
+
+A pointer initializer in a global may name a declared LP64 malloc,
+calloc, realloc or free with matching arguments and return type.
+The linker gives these functions guest tokens and uses the existing
+checked heap operations inside the wrappers. No host address is imported.
+Indirect calls pay normal guest call and instruction costs. The
+[cJSON client](cjson.md) exercises the default allocator table.

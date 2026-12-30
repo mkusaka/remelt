@@ -692,3 +692,173 @@ fn main() {
         assert_eq!(run("translated.exe", &[]), native);
     }
 }
+
+fn reject_msvc_edits(ir: &str, changes: &[(&str, &str)]) {
+    for &(from, to) in changes {
+        let edited = ir.replacen(from, to, 1);
+        assert_ne!(edited, ir, "missing {from}");
+        let err = parser::parse(&edited).unwrap_err();
+        assert!(err.starts_with("unsupported MSVC"), "{from} -> {to}: {err}");
+    }
+}
+
+#[test]
+fn eh_windows_abi_requires_unique_runtime_bindings() {
+    let ir = rethrow_ir();
+    for declaration in [
+        "@_ZTIi = external constant ptr",
+        "declare void @__cxa_end_catch()",
+        "declare void @remelt.eh.drop.Guard(ptr)",
+        "declare void @_CxxThrowException(ptr, ptr)",
+        "declare i32 @__CxxFrameHandler3(...)",
+        "define void @_CxxThrowException(ptr %a, ptr %b) {\nret void\n}",
+        "attributes #0 = { nounwind }",
+    ] {
+        let bad = format!("{ir}\n{declaration}");
+        assert_eq!(
+            parser::parse(&bad).unwrap_err(),
+            "unsupported MSVC funclet layout",
+            "{declaration}"
+        );
+    }
+    reject_msvc_edits(
+        &ir,
+        &[
+            ("declare void @_CxxThrowException(ptr, ptr)", ""),
+            ("declare i32 @__CxxFrameHandler3(...)", ""),
+            (
+                "personality ptr @__CxxFrameHandler3",
+                "personality ptr @__gxx_personality_v0",
+            ),
+            ("attributes #0", "attributes #"),
+            ("attributes #0", "attributes #invalid"),
+        ],
+    );
+}
+
+#[test]
+fn eh_windows_direct_throw_and_catch_all() {
+    let ir = funclet_ir()
+        .replace("windows-msvc", "windows-msvc19.40")
+        .replace("invoke void @relay() to label", "store i32 29, ptr %dest\ninvoke void @_CxxThrowException(ptr %dest, ptr @_TI1H)\n  to label");
+    let m = parser::parse(&ir).unwrap();
+    assert_eq!(interpreter::run(&m, "dispatch", &[], 500), Ok(29));
+    let any = ir
+        .replace(
+            r#"ptr @"??_R0H@8", i32 0, ptr %dest"#,
+            "ptr null, i32 64, ptr null",
+        )
+        .replace("%value = load i32, ptr %dest", "%value = add i32 90, 1");
+    assert_eq!(
+        interpreter::run(&parser::parse(&any).unwrap(), "dispatch", &[], 500),
+        Ok(91)
+    );
+    reject_msvc_edits(
+        &any,
+        &[
+            ("ptr null, i32 64, ptr null", "ptr null, i32 0, ptr null"),
+            ("ptr null, i32 64, ptr null", "ptr null, i32 64, ptr %dest"),
+            (
+                "dispatch() personality ptr @__CxxFrameHandler3",
+                "dispatch()",
+            ),
+            ("relay() personality ptr @__CxxFrameHandler3", "relay()"),
+            ("[label %caught]", "[label %caught, label %bad]"),
+            (
+                "caught:",
+                "%extra = catchswitch within none [label %caught] unwind to caller\ncaught:",
+            ),
+            ("caught:", "}\ncaught:"),
+            ("catchret from %pad", "split:\ncatchret from %pad"),
+            ("to label %done", "to label %done extra"),
+            (
+                "%pad = catchpad",
+                "%nested = cleanuppad within none []\n%pad = catchpad",
+            ),
+            (
+                "cleanupret from %e",
+                "%other = cleanuppad within none []\ncleanupret from %e",
+            ),
+            (
+                "%e = cleanuppad within none []",
+                "%e = landingpad { ptr, i32 } cleanup",
+            ),
+            (
+                "cleanupret from %e unwind to caller",
+                "resume { ptr, i32 } %e",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn eh_windows_destructor_requires_the_active_cleanup_token() {
+    let ir = funclet_ir()
+        .replace(
+            "invoke void @remelt_throw_int()",
+            r#"%guard = alloca i8
+call void @"??1Guard@@QEAA@XZ"(ptr %guard) #1
+invoke void @remelt_throw_int()"#,
+        )
+        .replace(
+            "store i8 5, ptr @seen",
+            r#"call void @"??1Guard@@QEAA@XZ"(ptr %guard) #1 [ "funclet"(token %e) ]"#,
+        );
+    let ir = format!(
+        r#"{ir}
+define linkonce_odr dso_local void @"??1Guard@@QEAA@XZ"(ptr %self) unnamed_addr #1 {{
+  %old = load i8, ptr @seen
+  %new = add i8 %old, 2
+  store i8 %new, ptr @seen
+  ret void
+}}
+attributes #1 = {{ nounwind }}
+"#
+    );
+    // One ordinary call and one bundled call execute on the same path.
+    assert_eq!(
+        interpreter::run(&parser::parse(&ir).unwrap(), "dispatch", &[], 500),
+        Ok(41)
+    );
+    reject_msvc_edits(
+        &ir,
+        &[
+            ("Guard@@", "Bad Name@@"),
+            ("nounwind", "noreturn"),
+            ("unnamed_addr #1", "unnamed_addr #2"),
+            ("token %e", "token %other"),
+            (r#" [ "funclet"(token %e) ]"#, ""),
+            ("#1\ninvoke", "#1 [ \"funclet\"(token %e) ]\ninvoke"),
+            (
+                "catchret from %pad",
+                "call void @\"??1Guard@@QEAA@XZ\"(ptr %dest) #1 [ \"funclet\"(token %pad) ]\ncatchret from %pad",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn eh_windows_limits_attribute_groups_and_instruction_length() {
+    use std::fmt::Write;
+    let mut ir = funclet_ir();
+    for id in 0..16384 {
+        writeln!(ir, "attributes #{id} = {{ nounwind }}").unwrap();
+    }
+    assert_eq!(
+        interpreter::run(&parser::parse(&ir).unwrap(), "dispatch", &[], 500),
+        Ok(42)
+    );
+    ir.push_str("attributes #16384 = { nounwind }\n");
+    assert_eq!(
+        parser::parse(&ir).unwrap_err(),
+        "unsupported MSVC funclet layout"
+    );
+    let long = funclet_ir().replace(
+        "store i32 37",
+        &format!("store i32 {}37", " ".repeat(65536)),
+    );
+    assert_eq!(
+        parser::parse(&long).unwrap_err(),
+        "unsupported MSVC funclet layout"
+    );
+}

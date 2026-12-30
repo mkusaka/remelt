@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+#[path = "support/programs.rs"]
+mod programs;
 use remelt::{codegen::generate, parser::parse};
 use std::{env, fs, path::PathBuf, process::Command};
 
@@ -26,32 +28,15 @@ impl Build {
         result.stdout
     }
 
-    fn rust(&self, code: &str) -> Vec<u8> {
-        fs::write(self.0.join("generated.rs"), code).unwrap();
-        let mut rustc = Command::new("rustc");
-        if cfg!(target_os = "linux") {
-            rustc.args(["-C", "link-arg=-fuse-ld=mold"]);
-        }
-        let binary = self.0.join(format!("generated{}", env::consts::EXE_SUFFIX));
-        self.run(
-            rustc
-                .args([
-                    "--edition=2024",
-                    "-Funsafe-code",
-                    "-Dwarnings",
-                    "-O",
-                    "generated.rs",
-                    "-o",
-                ])
-                .arg(&binary),
-        );
-        self.run(&mut Command::new(binary))
+    fn programs(&self) -> programs::Programs {
+        programs::Programs::new(&self.0, true)
     }
 }
 
 #[test]
 fn clang_reduction_matches_native_and_interpreter() {
     let build = Build::new("reduce");
+    let mut programs = build.programs();
     fs::write(
         build.0.join("reduce.c"),
         r#"
@@ -115,7 +100,7 @@ fn main(){
 }
 "#,
             );
-            assert_eq!(build.rust(&generated), expected);
+            assert_eq!(programs.run(generated), expected);
         }
     }
 }
@@ -202,7 +187,7 @@ fn main(){
 }
 "#,
     );
-    Build::new("small").rust(&code);
+    Build::new("small").programs().run(code);
 }
 
 #[test]
@@ -260,7 +245,7 @@ fn main() {
 }
 "#,
     );
-    Build::new("forward").rust(&code);
+    Build::new("forward").programs().run(code);
 }
 
 #[test]
@@ -331,13 +316,14 @@ fn main(){
 }
 "#,
     );
-    Build::new("stride").rust(&code);
+    Build::new("stride").programs().run(code);
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn vectorized_read_only_reductions_match_native_and_the_machine() {
     let build = Build::new("arrays");
+    let mut programs = build.programs();
     let mut c = String::new();
     let mut driver = String::from("#include <stdio.h>\n");
     let operations = [
@@ -426,7 +412,7 @@ fn main(){
     }
 }
 "#);
-            assert_eq!(build.rust(&code), expected);
+            assert_eq!(programs.run(code), expected);
         }
     }
 }
@@ -435,6 +421,7 @@ fn main(){
 #[test]
 fn clang_array_kernels_match_entire_buffers() {
     let build = Build::new("kernels");
+    let mut programs = build.programs();
     let mut c = String::new();
     let mut driver = String::from("#include <stdio.h>\n");
     let cases = [
@@ -547,7 +534,7 @@ fn main(){
     assert_eq!(input,data);
 }
 "#);
-            let actual = build.rust(&code);
+            let actual = programs.run(code);
             assert_eq!(actual.len(), expected.len());
             for (i, (a, b)) in actual.chunks(524).zip(expected.chunks(524)).enumerate() {
                 assert_eq!(a, b, "{} n={} {level}", names[i / 66], i % 66);

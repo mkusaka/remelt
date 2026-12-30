@@ -603,3 +603,233 @@ fn trap_elision_rejects_live_edges_and_entry_traps() {
     assert_ne!(entry, ir);
     assert!(parser::parse(&entry).is_err());
 }
+
+fn reject_itanium_edits(ir: &str, changes: &[(&str, &str)]) {
+    for &(from, to) in changes {
+        let bad = ir.replacen(from, to, 1);
+        assert_ne!(bad, ir, "missing {from}");
+        let error = parser::parse(&bad).unwrap_err();
+        assert_eq!(error, "unsupported C++ exception layout", "{from} -> {to}");
+    }
+}
+
+#[test]
+fn eh_itanium_catch_all_selector_and_runtime_contracts() {
+    // A pointer descriptor in the same module must not adjust an integer
+    // payload, even if the handler follows begin_catch with a byte GEP.
+    let ir = fixture()
+        .replace(
+            "@seen = internal",
+            "$relay = comdat any\n@_ZTIPKc = external constant ptr\n@seen = internal",
+        )
+        .replace(
+            "%i = load i32, ptr %ptr",
+            "%p = getelementptr i8, ptr %ptr, i64 0\n%i = load i32, ptr %p",
+        )
+        .replace(
+            "ret i8 %r\n}",
+            r#"%selector = extractvalue { ptr, i32 } %pad, 1
+  %expected = call i32 @llvm.eh.typeid.for.p0(ptr null)
+  %matches = icmp eq i32 %selector, %expected
+  %result = select i1 %matches, i8 %r, i8 0
+  ret i8 %result
+}
+declare i32 @llvm.eh.typeid.for.p0(ptr)"#,
+        );
+    assert_eq!(
+        interpreter::run(&parser::parse(&ir).unwrap(), "probe_resume", &[], 500),
+        Ok(42)
+    );
+    assert!(parser::parse(&ir.replace("comdat any", "comdat exactmatch")).is_err());
+    reject_itanium_edits(
+        &ir,
+        &[
+            ("define void @throw_int()", "define void @__cxa_throw()"),
+            (
+                "@__cxa_allocate_exception(i64 4)",
+                "@__cxa_allocate_exception(i64 3)",
+            ),
+            ("%object = call ptr", "call ptr"),
+            (
+                "call void @__cxa_throw(",
+                "%bogus = call void @__cxa_throw(",
+            ),
+            ("unreachable", "ret void"),
+            (
+                "define void @relay() personality ptr @__gxx_personality_v0",
+                "define void @relay()",
+            ),
+            ("%ex = landingpad", "landingpad"),
+            (
+                "%ptr = call ptr @__cxa_begin_catch",
+                "call ptr @__cxa_begin_catch",
+            ),
+            (
+                "%p = getelementptr",
+                "%nested = call ptr @__cxa_begin_catch(ptr %obj)\n%p = getelementptr",
+            ),
+            (
+                "call void @__cxa_end_catch()",
+                "call void @__cxa_end_catch(ptr %obj)",
+            ),
+            (
+                "call void @__cxa_end_catch()",
+                "%bogus = call void @__cxa_end_catch()",
+            ),
+            (
+                "call void @__cxa_end_catch()",
+                "call void @__cxa_throw(ptr %obj, ptr @_ZTIi, ptr null)\nunreachable",
+            ),
+        ],
+    );
+    for misplaced in [
+        "%ex = landingpad { ptr, i32 } cleanup",
+        "resume { ptr, i32 } %ex",
+        "%p = call ptr @__cxa_begin_catch(ptr %object)",
+    ] {
+        let bad = ir.replace("store i32 37, ptr %object", misplaced);
+        assert_eq!(
+            parser::parse(&bad).unwrap_err(),
+            "unsupported C++ exception layout"
+        );
+    }
+}
+
+#[test]
+fn eh_itanium_landingpad_position_is_checked_before_dispatch() {
+    let ir = fixture();
+    for (from, to) in [
+        (
+            "invoke void @throw_int()",
+            "%entry_pad = landingpad { ptr, i32 } cleanup\ninvoke void @throw_int()",
+        ),
+        (
+            "%ex = landingpad",
+            "%before = add i32 1, 2\n%ex = landingpad",
+        ),
+        (
+            "%ex = landingpad",
+            "%prior = landingpad { ptr, i32 } cleanup\n%ex = landingpad",
+        ),
+    ] {
+        let bad = ir.replace(from, to);
+        assert!(
+            parser::parse(&bad)
+                .unwrap_err()
+                .contains("misplaced landingpad")
+        );
+    }
+    for dead in [
+        "dead:\n  call void @llvm.trap()\n  ret void",
+        "dead:\n  br label %invalid name",
+    ] {
+        let bad = ir.replace("clean:\n", &format!("{dead}\nclean:\n"));
+        assert!(parser::parse(&bad).is_err());
+    }
+}
+
+#[test]
+fn eh_itanium_rethrow_checks_cleanup_ownership_across_branches() {
+    let ir = include_str!("throws.ll")
+        .replace(
+            "declare void @__cxa_end_catch()",
+            "declare void @__cxa_end_catch()\ndeclare void @__cxa_rethrow()",
+        )
+        .replace(
+            "; INSERT_BODY",
+            r#"invoke void @throw_int() to label %exit unwind label %inner
+exit:
+  ret void
+inner:
+  %first = landingpad { ptr, i32 } catch ptr null
+  %object = extractvalue { ptr, i32 } %first, 0
+  %value = call ptr @__cxa_begin_catch(ptr %object)
+  br label %again
+again:
+  store i32 51, ptr %value
+  invoke void @__cxa_rethrow() to label %never unwind label %cleanup
+never:
+  unreachable
+cleanup:
+  %record = landingpad { ptr, i32 } cleanup
+  br label %finish
+finish:
+  call void @__cxa_end_catch()
+  resume { ptr, i32 } %record"#,
+        );
+    assert_eq!(
+        interpreter::run(&parser::parse(&ir).unwrap(), "probe_resume", &[], 500),
+        Ok(51)
+    );
+    // A branch or unwind edge still pending when the function ends
+    // cannot transfer catch ownership to another function.
+    for (from, to) in [
+        ("br label %again", "br label %missing\n}"),
+        ("unwind label %cleanup", "unwind label %missing\n}"),
+        (
+            "br label %again",
+            "br i1 true, label %again, label %cleanup",
+        ),
+        (
+            "br label %again",
+            "br label %again\nother:\n%alias = getelementptr i8, ptr %object, i64 0\n%q = call ptr @__cxa_begin_catch(ptr %alias)\nbr label %again",
+        ),
+    ] {
+        let bad = ir.replacen(from, to, 1);
+        assert_eq!(
+            parser::parse(&bad).unwrap_err(),
+            "unsupported C++ exception layout"
+        );
+    }
+    let unclaimed = ir
+        .replace(
+            "} cleanup\n  br label %finish",
+            "} catch ptr null\n  br label %finish",
+        )
+        .replace("resume { ptr, i32 } %record", "br label %unclaimed");
+    assert_eq!(
+        parser::parse(&unclaimed).unwrap_err(),
+        "unsupported C++ exception layout"
+    );
+
+    // A real landing pad cannot also serve as a shared tail of another
+    // cleanup, regardless of which edge the parser encounters first.
+    let split = ir.replace("br label %again", "br i1 true, label %again, label %other");
+    let other = "other:\n  invoke void @__cxa_rethrow() to label %never unwind label %finish\n";
+    for label in ["cleanup:", "finish:"] {
+        let bad = split.replace(label, &format!("{other}{label}"));
+        assert_eq!(
+            parser::parse(&bad).unwrap_err(),
+            "unsupported C++ exception layout"
+        );
+    }
+    reject_itanium_edits(
+        &ir,
+        &[
+            ("br label %again", "br label %bad name"),
+            ("br label %again", "br i1 true"),
+            (
+                "invoke void @__cxa_rethrow()",
+                "%bad = invoke void @__cxa_rethrow()",
+            ),
+            (
+                "invoke void @__cxa_rethrow()",
+                "%bad = invoke void @__cxa_throw(ptr %object, ptr @_ZTIi, ptr null)",
+            ),
+            ("unwind label %cleanup", "unwind label %bad name"),
+            (
+                "%record = landingpad",
+                "%before = add i32 1, 2\n%record = landingpad",
+            ),
+            ("br label %finish", "br label %bad name"),
+            (
+                "br label %finish",
+                "invoke void @throw_int() to label %exit unwind label %inner",
+            ),
+            (
+                "br label %finish",
+                "%nested = call ptr @__cxa_begin_catch(ptr %object)",
+            ),
+        ],
+    );
+}

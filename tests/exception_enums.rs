@@ -208,3 +208,67 @@ fn main() {
         }
     }
 }
+
+#[test]
+fn eh_enum_names_and_metadata_are_bounded() {
+    fn module(code: &str) -> String {
+        let n = code.len() + 1;
+        format!(
+            r#"@_ZTVN10__cxxabiv116__enum_type_infoE = external global [0 x ptr]
+$_ZTS{code} = comdat any
+$_ZTI{code} = comdat any
+@_ZTS{code} = linkonce_odr dso_local constant [{n} x i8] c"{code}\00", comdat, align 1
+@_ZTI{code} = linkonce_odr dso_local constant {{ ptr, ptr }} {{ ptr getelementptr inbounds (ptr, ptr @_ZTVN10__cxxabiv116__enum_type_infoE, i64 2), ptr @_ZTS{code} }}, comdat, align 8
+declare void @__cxa_throw(ptr, ptr, ptr)
+define void @throw_enum() {{
+entry:
+  %obj = call ptr @__cxa_allocate_exception(i64 4)
+  store i32 1, ptr %obj
+  call void @__cxa_throw(ptr %obj, ptr @_ZTI{code}, ptr null)
+  unreachable
+}}"#
+        )
+    }
+    for code in [
+        "N3app6_ErrorE".to_string(),
+        "N1a1b1c1d1e1f1g1hE".to_string(),
+        format!("N128{}104{}E", "a".repeat(128), "b".repeat(104)),
+    ] {
+        let m = parser::parse(&module(&code)).unwrap();
+        assert_eq!(
+            interpreter::run(&m, "throw_enum", &[], 100),
+            Err("uncaught exception".into())
+        );
+    }
+    for code in [
+        "7Error".to_string(),
+        "N1a1b1c1d1e1f1g1h1iE".to_string(),
+        "N12_GLOBAL__N_15ErrorE".to_string(),
+        "N3app5Er.orE".to_string(),
+        format!("129{}", "a".repeat(129)),
+        format!("N128{}105{}E", "a".repeat(128), "b".repeat(105)),
+    ] {
+        assert_eq!(
+            parser::parse(&module(&code)).unwrap_err(),
+            "unsupported enum exception descriptor",
+            "{code}"
+        );
+    }
+    let ir = module("5Error");
+    let descriptor = ir.lines().find(|s| s.starts_with("@_ZTI5Error =")).unwrap();
+    let mut crowded = ir.clone();
+    for i in 0..53 {
+        writeln!(crowded, "\n$_ZTS{i} = comdat any").unwrap();
+    }
+    for bad in [
+        format!("{ir}\n{descriptor}"),
+        ir.replace(descriptor, ""),
+        crowded,
+        ir.replace(
+            "store i32 1",
+            "%obj = call ptr @__cxa_allocate_exception(i64 4)\n  store i32 1",
+        ),
+    ] {
+        assert!(parser::parse(&bad).is_err());
+    }
+}

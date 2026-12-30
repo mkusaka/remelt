@@ -22,6 +22,47 @@ if not separator or " ".join(setup.split()) != 'c.expect("]")?; let count = *dim
 if span != "gep_array_span(count, stride)?;":
     raise SystemExit("Review array stride error propagation")
 [span_body] = re.findall(r"fn gep_array_span\(count: usize, stride: usize\) -> Result<usize, &'static str> \{(.*?)\n\}", parser, re.S)
+# Keep the decision expressions from global_record. The abstract inputs
+# stand for token reads and decoded bytes, including a failed count parse.
+record = Path("src/record_abi.rs").read_text()
+[materialize] = re.findall(r"fn global_record\(.*?\) -> Parsed<Vec<u8>> \{(.*?)\n\}", record, re.S)
+[fixed] = re.findall(
+    r"if let Member::Fixed\(bytes, count, ty\) = field \{(.*?)\n        \}",
+    materialize, re.S,
+)
+for statement in [
+    "let mut header = *c;", 'header.expect("[")?;', 'header.expect("x")?;',
+    'header.expect("]")?;', "let field_data = constant_array(c, size, env)?;",
+]:
+    if fixed.count(statement) != 1:
+        raise SystemExit(f"Review fixed member decoding: {statement}")
+    fixed = fixed.replace(statement, "")
+fixed = fixed.replace("header.next()?.parse::<usize>()", "parsed_count")
+fixed = fixed.replace("header.ty()?", "parsed_type")
+fixed = fixed.replace("*count", "count").replace("*bytes", "bytes").replace("*ty", "ty")
+fixed = fixed.replace("gep_array_span", "array_span").replace(".into()", "")
+fixed, replaced = re.subn(r"data\.extend\(field_data\);\s*continue;\s*$", "Ok(field_data)", fixed)
+if replaced != 1:
+    raise SystemExit("Review fixed member append")
+fixed = "\n".join(line[8:] for line in fixed.splitlines() if line.strip())
+
+
+def rejection(message):
+    [test] = re.findall(
+        r'if ([^\n]+) \{\s*return Err\("' + re.escape(message) + r'"\.into\(\)\);\s*\}',
+        materialize,
+    )
+    return test.replace("record.size", "size").replace("*offset", "offset")
+
+
+budget_check = rejection("global byte budget exceeded")
+offset_check = rejection("global record field offset mismatch").replace("data.len()", "prior")
+extent_check = rejection("empty or oversized global record").replace(
+    "data.is_empty()", "(used == 0)").replace("data.len()", "used")
+for statement in ("data.resize(*offset, 0);", "data.resize(record.size, 0);"):
+    if materialize.count(statement) != 1:
+        raise SystemExit(f"Review record padding: {statement}")
+
 print("""
 #![forbid(unsafe_code)]
 use vstd::prelude::*;
@@ -60,6 +101,33 @@ fn array_span(count: usize, stride: usize) -> (r: Trap<usize>)
             r is Ok ==> r->Ok_0 == count * stride,
 {
     SPAN
+}
+
+// Type IDs preserve equality only. A successful branch passes the same
+// bytes to Vec::extend, with a length equal to the checked field span.
+fn fixed_payload(count: usize, bytes: usize, ty: u64,
+                 parsed_count: Result<usize,u8>, parsed_type: u64,
+                 field_data: &[u8]) -> (r: Trap<&[u8]>)
+    ensures
+        r is Ok <==> (parsed_count == Ok(count) && parsed_type == ty
+            && count * bytes <= 16777216 && field_data.len() == count * bytes),
+        r is Ok ==> r->Ok_0@ == field_data@ && r->Ok_0.len() == count * bytes,
+{
+FIXED
+}
+
+// Keep the offset and final size checks independent. A bad offset must
+// fail before allocation or append, even when a later check would fail.
+fn record_bounds(size: usize, budget: usize, prior: usize,
+                 offset: usize, used: usize) -> (ok: (bool, bool))
+    ensures
+        ok.0 <==> size <= budget && prior <= offset <= size,
+        ok.1 <==> 0 < used <= size,
+        ok.0 && ok.1 && offset <= used ==> offset - prior + (size - used) <= budget,
+{
+    let begin = !(BUDGET_CHECK) && !(OFFSET_CHECK);
+    let finish = !(EXTENT_CHECK);
+    (begin, finish)
 }
 
 spec fn fits(offset: int) -> bool {
@@ -119,4 +187,6 @@ fn project_path(ptr: u64, path: &[(usize, i64)], n: usize) -> (r: Trap<u64>)
 
 }
 fn main() {}
-""".replace("SPAN", span_body.strip()).replace("PACK", pack.strip()).replace("BODY", body))
+""".replace("SPAN", span_body.strip()).replace("PACK", pack.strip()).replace("BODY", body)
+    .replace("FIXED", fixed).replace("BUDGET_CHECK", budget_check)
+    .replace("OFFSET_CHECK", offset_check).replace("EXTENT_CHECK", extent_check))

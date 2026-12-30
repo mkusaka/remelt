@@ -1,7 +1,7 @@
 # Checked layout and address arithmetic
 
 Run `verus proofs/layout.rs` from the repository root. Verus
-`0.2026.12.27.fb52791` reported **15 verified, 0 errors**. The
+`0.2026.12.27.fb52791` reported **23 verified, 0 errors**. The
 [model](../proofs/layout.rs) follows natural, unpacked storage in
 [the parser](../src/parser.rs) and byte offsets in
 [the runtime](../src/runtime.rs).
@@ -39,6 +39,58 @@ bounds the absolute product by 2⁸⁷ and the sum with an i32 offset within
 i128. The model accepts exactly representable i32 offsets. The bit-vector
 lemma `distinct_bases` proves that replacing low words cannot merge
 different high-word allocation IDs.
+
+## Fixed arrays and record padding
+
+The [global record decoder](../src/record_abi.rs) verifies a fixed
+member's count and element type, decodes the array within the member
+span and checks its exact byte count. It extends the accumulated bytes
+with zeros up to the next field offset and again up to the full record
+stride. The model takes the decoded field payloads as input. Each must
+have exactly the size assigned by the layout.
+
+- `resize_byte` shows that a zero-extending resize preserves the prefix
+  and initializes every new byte to zero. `encoded_size` proves that
+  appending the next payload gives the exact used extent of the prefix.
+- `retained_byte` proves by induction that later fields preserve every
+  byte of an earlier payload and the zero-filled gap before it.
+  `record_image` includes final alignment, the complete record length
+  and every byte of tail padding.
+- `fixed_member` projects any byte of any in-range element of a fixed
+  array. The scaled address agrees with the checked GEP and selects the
+  same byte as the decoded payload. The member has a natural element
+  size equal to its alignment and a span equal to count times size.
+
+The [address extractor](../proofs/address.py) separately checks the
+fixed-member branch of `global_record`. It substitutes the result of
+parsing the count, a type equality key and a decoded byte slice for the
+corresponding cursor operations. `fixed_payload` proves that the decoded
+slice reaches the append exactly when the count parsed successfully
+and matches, the type matches, the checked product fits the 16 MiB cap
+and the slice has exactly that product's length. It also retains the
+original byte sequence. The extractor checks the append and both
+zero-filling resize calls.
+
+`record_bounds` checks the extracted admission conditions separately.
+The field offset must be at least the previous length and at most the
+record size. The record must fit the budget. After the last append the
+used extent must be positive and no larger than the record. Together
+these checks bound the combined interior gap and tail padding whenever
+the offset precedes or equals the final extent. These local results
+assume successful decoding of the initializer tokens and do not prove
+the behavior of the cursor or byte decoder.
+
+[Boundary tests](../tests/fixed_members.rs) check constant bytes and
+the stride of two padded records. They reject a changed count even
+when the total byte extent is unchanged, a wrong element type and
+truncated or excessive element lists. A record of exactly one MiB
+fits the initial global budget. A preceding one-byte global leaves
+room for the final payload byte but insufficient room for the padding.
+
+Separate tests resolve forward references in an array of pointers and
+exercise writes to neighboring elements in two guest instances. The
+layout proof itself assumes decoded bytes. Name resolution and instance
+isolation have a [separate model](frontend.md#global-indexing-and-explicit-guest-ownership).
 
 ## Limits
 

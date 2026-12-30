@@ -187,6 +187,128 @@ proof fn array_field(fs: Seq<Field>, f: nat, count: int, i: int, base: int)
         requires s >= 1, 0 <= i < count;
 }
 
+// Model the zero-extending resize and field append in global_record.
+// Each part is the fully decoded payload, excluding enclosing padding.
+type Parts = Seq<Seq<u8>>;
+
+spec fn shaped(fs: Seq<Field>, parts: Parts) -> bool {
+    accepted(fs) && fs.len() == parts.len()
+    && forall|i:int| 0 <= i < fs.len() ==> parts[i].len() == fs[i].size
+}
+
+spec fn extend_zero(data: Seq<u8>, end: int) -> Seq<u8> {
+    data + Seq::new((end - data.len()) as nat, |_i:int| 0u8)
+}
+
+spec fn encoded(fs: Seq<Field>, parts: Parts, n: nat) -> Seq<u8>
+    decreases n
+{
+    if n == 0 { Seq::empty() }
+    else {
+        let i = (n-1) as nat;
+        extend_zero(encoded(fs, parts, i), offset(fs,i)) + parts[i as int]
+    }
+}
+
+spec fn image(fs: Seq<Field>, parts: Parts) -> Seq<u8> {
+    extend_zero(encoded(fs,parts,fs.len()), stride(fs))
+}
+
+proof fn resize_byte(data: Seq<u8>, end: int, p: int)
+    requires data.len() <= end,
+    ensures
+        extend_zero(data,end).len() == end,
+        0 <= p < data.len() ==> extend_zero(data,end)[p] == data[p],
+        data.len() <= p < end ==> extend_zero(data,end)[p] == 0u8,
+{
+    let zeros = Seq::new((end-data.len()) as nat, |_i:int| 0u8);
+    if data.len() <= p < end {
+        assert(zeros[p-data.len()] == 0u8);
+    }
+}
+
+proof fn encoded_size(fs: Seq<Field>, parts: Parts, n: nat)
+    requires shaped(fs,parts), n <= fs.len(),
+    ensures encoded(fs,parts,n).len() == used(fs,n),
+    decreases n
+{
+    if n > 0 {
+        let i = (n-1) as nat;
+        encoded_size(fs,parts,i);
+        field(fs,i,n);
+        resize_byte(encoded(fs,parts,i), offset(fs,i), 0);
+        assert(parts[i as int].len() == fs[i as int].size);
+    }
+}
+
+// Every later append preserves both the payload and the preceding gap.
+proof fn retained_byte(fs: Seq<Field>, parts: Parts, n: nat, f: nat, p: int)
+    requires shaped(fs,parts), f < n <= fs.len(),
+        used(fs,f) <= p < offset(fs,f) + fs[f as int].size,
+    ensures
+        p < offset(fs,f) ==> encoded(fs,parts,n)[p] == 0u8,
+        p >= offset(fs,f) ==> encoded(fs,parts,n)[p] == parts[f as int][p-offset(fs,f)],
+    decreases n
+{
+    let i = (n-1) as nat;
+    let prior = encoded(fs,parts,i);
+    let start = offset(fs,i);
+    prefix(fs,f);
+    field(fs,i,n);
+    encoded_size(fs,parts,i);
+    resize_byte(prior,start,p);
+    if f < i {
+        retained_byte(fs,parts,i,f,p);
+        field(fs,f,i);
+        assert(p < prior.len());
+    } else {
+        assert(i == f);
+        assert(parts[f as int].len() == fs[f as int].size);
+    }
+}
+
+proof fn record_image(fs: Seq<Field>, parts: Parts, f: nat, p: int)
+    requires shaped(fs,parts), f < fs.len(),
+    ensures
+        image(fs,parts).len() == stride(fs),
+        used(fs,fs.len()) <= p < stride(fs) ==> image(fs,parts)[p] == 0u8,
+        used(fs,f) <= p < offset(fs,f) ==> image(fs,parts)[p] == 0u8,
+        offset(fs,f) <= p < offset(fs,f)+fs[f as int].size ==>
+            image(fs,parts)[p] == parts[f as int][p-offset(fs,f)],
+{
+    let n = fs.len();
+    prefix(fs,n);
+    rounding(used(fs,n),alignment(fs,n));
+    encoded_size(fs,parts,n);
+    resize_byte(encoded(fs,parts,n),stride(fs),p);
+    prefix(fs,f);
+    field(fs,f,n);
+    if used(fs,f) <= p < offset(fs,f) + fs[f as int].size {
+        retained_byte(fs,parts,n,f,p);
+    }
+}
+
+proof fn fixed_member(fs: Seq<Field>, parts: Parts, f: nat,
+                      width: int, count: int, i: int, byte: int)
+    requires shaped(fs,parts), f < fs.len(),
+        fs[f as int].align == width, fs[f as int].size == count * width,
+        0 <= i < count, 0 <= byte < width,
+    ensures ({
+        let start = offset(fs,f);
+        let p = start + width * i + byte;
+        &&& 0 <= p < stride(fs)
+        &&& gep(start,width,i) == Some(p-byte)
+        &&& image(fs,parts)[p] == parts[f as int][width*i+byte]
+    }),
+{
+    let start = offset(fs,f);
+    let p = start + width * i + byte;
+    assert(0 <= width*i && width*i + byte < count*width) by(nonlinear_arith)
+        requires 0 <= i < count, 0 <= byte < width;
+    record(fs,f);
+    record_image(fs,parts,f,p);
+}
+
 proof fn signed_delta(index: int, scale: int, base: int)
     requires
         -9223372036854775808 <= index <= 9223372036854775807,

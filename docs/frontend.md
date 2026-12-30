@@ -531,3 +531,10 @@ forward references, exact pointer tokens, the 1,024-name boundary and
 independent interpreter sessions, including a trap followed by a second
 call in a different session. The caller must establish that native code
 does not access these objects outside the [guest instance](instances.md).
+
+A direct void `llvm.assume(i1)` call without operand bundles requires a
+true bit. False and tracked poison conditions trap. The check observes
+the translator's existing refinements for LLVM flags. It does not
+reconstruct all source-level undefined behavior. Scalar pointer globals
+can hold null, a guest global address or a guest function token using
+the same encoding and byte budget as pointer-array entries.

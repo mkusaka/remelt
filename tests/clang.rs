@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 //! Use the exact LLVM text consumed by Remelt as the native compiler input.
+#[path = "support/programs.rs"]
+mod programs;
 use remelt::{codegen, interpreter, opt, parser};
 use std::{env, fs, path::PathBuf, process::Command};
 
@@ -29,6 +31,7 @@ fn clang_native_interpreter_and_emitted_rust_agree() {
     fs::create_dir(&path).unwrap();
     let fixture = Fixture(path);
     let dir = &fixture.0;
+    let mut programs = programs::Programs::new(dir, false);
     let clang = env::var_os("CLANG").unwrap_or_else(|| "clang".into());
     fs::write(
         dir.join("scalar.c"),
@@ -64,7 +67,6 @@ fn clang_native_interpreter_and_emitted_rust_agree() {
     )
     .unwrap();
     let native = dir.join(format!("native{}", env::consts::EXE_SUFFIX));
-    let emitted = dir.join(format!("emitted{}", env::consts::EXE_SUFFIX));
     for level in ["-O0", "-O1", "-O2", "-O3"] {
         checked(Command::new(&clang).current_dir(dir).args([
             level,
@@ -113,21 +115,7 @@ fn clang_native_interpreter_and_emitted_rust_agree() {
             }
         "#,
         );
-        fs::write(dir.join("translated.rs"), rust).unwrap();
-        let mut rc = Command::new("rustc");
-        if cfg!(target_os = "linux") {
-            rc.args(["-C", "link-arg=-fuse-ld=mold"]);
-        }
-        checked(
-            rc.current_dir(dir)
-                .args(["--edition=2024", "-Dwarnings", "translated.rs", "-o"])
-                .arg(&emitted),
-        );
-        assert_eq!(
-            checked(&mut Command::new(&emitted)),
-            expected,
-            "generated code {level}"
-        );
+        assert_eq!(programs.run(rust), expected, "generated code {level}");
     }
 }
 
@@ -137,6 +125,7 @@ fn nonnegative_float_rounding_matches_native_signed_casts() {
     fs::create_dir(&path).unwrap();
     let fixture = Fixture(path);
     let dir = &fixture.0;
+    let mut programs = programs::Programs::new(dir, false);
     // Exercise both tie directions and adjacent inputs at every inexact exponent.
     let mut cases = vec![0, 1, i32::MAX as u64, i64::MAX as u64];
     for precision in [24, 53] {
@@ -220,18 +209,7 @@ fn nonnegative_float_rounding_matches_native_signed_casts() {
         }
         let mut rust = codegen::generate(&module).unwrap();
         rust.push_str(&main.replace("INPUTS", &values));
-        fs::write(dir.join("casts.rs"), rust).unwrap();
-        let emitted = dir.join(format!("casts-rust{}", env::consts::EXE_SUFFIX));
-        let mut rc = Command::new("rustc");
-        if cfg!(target_os = "linux") {
-            rc.args(["-C", "link-arg=-fuse-ld=mold"]);
-        }
-        checked(
-            rc.current_dir(dir)
-                .args(["--edition=2024", "-Dwarnings", "casts.rs", "-o"])
-                .arg(&emitted),
-        );
-        let actual = checked(&mut Command::new(&emitted));
+        let actual = programs.run(rust);
         assert_eq!(actual, expected, "signed conversion reference, fold={fold}");
     }
 }
@@ -243,6 +221,7 @@ fn asm_goto_branches_match_the_native_module() {
     fs::create_dir(&path).unwrap();
     let fixture = Fixture(path);
     let dir = &fixture.0;
+    let mut programs = programs::Programs::new(dir, false);
     let clang = env::var_os("CLANG").unwrap_or_else(|| "clang".into());
     fs::write(
         dir.join("goto.c"),
@@ -335,17 +314,7 @@ fn asm_goto_branches_match_the_native_module() {
                 }
             "#,
             );
-            fs::write(dir.join("translated.rs"), source).unwrap();
-            checked(Command::new("rustc").current_dir(dir).args([
-                "--edition=2024",
-                "-Dwarnings",
-                "-C",
-                "link-arg=-fuse-ld=mold",
-                "translated.rs",
-                "-o",
-                "translated",
-            ]));
-            assert_eq!(native, checked(&mut Command::new(dir.join("translated"))));
+            assert_eq!(native, programs.run(source), "{level} optimized={optimize}");
         }
     }
 }
@@ -357,6 +326,7 @@ fn nested_variable_arrays_compare_at_each_optimization_level() {
     fs::create_dir(&path).unwrap();
     let fixture = Fixture(path);
     let dir = &fixture.0;
+    let mut programs = programs::Programs::new(dir, false);
     let clang = env::var_os("CLANG").unwrap_or_else(|| "clang".into());
     fs::write(
         dir.join("arrays.c"),
@@ -435,17 +405,7 @@ fn main() {
 }
 "#,
             );
-            fs::write(dir.join("consumer.rs"), rust).unwrap();
-            checked(Command::new("rustc").current_dir(dir).args([
-                "--edition=2024",
-                "-Dwarnings",
-                "-C",
-                "link-arg=-fuse-ld=mold",
-                "consumer.rs",
-                "-o",
-                "consumer",
-            ]));
-            assert_eq!(native, checked(&mut Command::new(dir.join("consumer"))));
+            assert_eq!(native, programs.run(rust), "{level} optimized={optimize}");
         }
     }
 }
