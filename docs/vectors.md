@@ -23,11 +23,13 @@ to the Rust compiler.
 | Intrinsics | abs, ctlz, cttz, ctpop, bitreverse, bswap (16/32/64 bits), funnel shifts, signed and unsigned saturating add/sub and signed or unsigned min/max with matching operand shapes |
 | Memory | Plain load and store using consecutive little-endian lanes of at least eight bits, or 8 or 16 packed i1 lanes |
 
-Plain loads and stores also accept one to sixteen default-address-space
-`ptr` lanes. A store must use a register of the same pointer shape. The
-load snapshots all lanes before a following store, even for overlapping
-ranges. Integer vectors of the same width remain distinct. See the
-[overlapping transfer test](../tests/guest_copies.rs).
+Fixed vectors of one through sixteen default-address-space `ptr` lanes
+support plain loads and stores, `insertelement`, `zeroinitializer` and
+`icmp eq` or `icmp ne`. Comparisons use scalar pointer equality in each
+lane and return an i1 mask. Ordered comparisons and reinterpretation as
+integer lanes remain unsupported. A load snapshots all lanes before a
+following store, even for overlapping ranges. See the [pointer vector
+tests](../tests/guest_copies.rs).
 
 On x86-64 Linux, `llvm.x86.sse2.pslli.q` and `llvm.x86.sse2.psrli.q`
 shift both 64-bit lanes using one unsigned 32-bit count. A count of

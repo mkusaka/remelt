@@ -85,10 +85,9 @@ jobs:
             bash scripts/compat-libyaml.sh "$mode"
           done
       - name: Compare libpng scanlines and header primitives
-        run: |
-          for mode in --interpret --whole --opt; do
-            bash scripts/compat-libpng.sh "$mode"
-          done
+        run: bash scripts/compat-libpng.sh --all
+      - name: Compare full PNG reads and Adam7 output
+        run: bash scripts/compat-libpng-read.sh --all
       - name: Replay Git wildmatch expectations
         run: bash scripts/compat-git.sh --all
       - name: Compare libjpeg-turbo integer forward and inverse transforms
@@ -97,3 +96,5 @@ jobs:
         run: bash scripts/compat-sqlite.sh --all
       - name: Compare C++ expected operations and typed exceptions
         run: bash scripts/compat-expected.sh --all
+      - name: Compare Itanium virtual and direct calls
+        run: bash scripts/compat-virtual.sh --all

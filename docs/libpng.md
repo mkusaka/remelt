@@ -37,3 +37,46 @@ Interpreter mode repeats the matrix with and without optimization. The
 other modes run generated Rust. This scope excludes full image decoding.
 Even the in-memory image API retains error handling and file I/O paths
 that reference `stderr`, `setjmp` and `longjmp` in this build.
+
+## Reading PNG images from memory
+
+[The read client](../scripts/compat-libpng-read.sh) uses a separate,
+read-only configuration. It needs GNU Make, awk and Python 3 with zlib
+in addition to the tools above. Both scripts accept `--all` to run all
+four comparisons using one build of their C inputs.
+
+```sh
+scripts/compat-libpng-read.sh --interpret
+scripts/compat-libpng-read.sh --whole
+scripts/compat-libpng-read.sh --opt
+```
+
+The upstream `scripts/pnglibconf.mak` generates a configuration without
+stdio, setjmp, floating-point APIs and arithmetic, writing or read
+transformations. The documented `PNG_ABORT` hook selects a compiler trap.
+The build uses `-O2` on unchanged libpng and zlib sources, including the
+relative error-message table in `png.c`. The `pngrutil.c` unit uses
+`-fno-vectorize` to avoid comparing addresses across allocations in
+vector loop alias checks.
+
+The client installs an in-memory reader, an unknown-chunk callback and a
+row status callback. It reads the header, all passes and the end of each
+image before releasing the decoder. Every image contains one custom
+ancillary chunk and two IDAT chunks. The 90 images cover all 15 legal
+combinations of PNG color type and bit depth at three sizes, both with
+and without Adam7 interlacing.
+
+| Sample format | Bits per sample |
+| --- | --- |
+| Grayscale | 1, 2, 4, 8, 16 |
+| Indexed with PLTE | 1, 2, 4, 8 |
+| RGB, grayscale with alpha, RGBA | 8, 16 |
+
+The generator packs sub-byte samples, gathers rows in pass order and
+applies all five PNG row filters across the corpus. The native oracle
+uses the linked C bitcode before internalization and dead code elimination.
+The test checks the decoded bytes against the original samples and native
+output, verifies callback counts for nonempty passes and checks that input
+and trailing bytes stay untouched. Indexed images retain their original
+packed indices. Palette expansion, color conversion and error recovery
+are outside this comparison.

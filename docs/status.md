@@ -31,7 +31,7 @@ the local [opcode run](../scripts/opcode_fixtures.py) compared 60 rows
 against native Linux execution. It cross-compiled five Windows rows and
 ran their Rust translations. The Windows native link check must still
 run on the Windows host. The [typed C interface](c-bindings.md) and
-[exception subset](exceptions.md) require application-specific validation.
+[exception subset](exceptions.md) and [virtual calls](virtual-calls.md) require application-specific validation.
 The [floating-point benchmark](float-performance.md) compares direct
 lowering to an earlier compiler and Clang, including timing variability.
 None of these results transfers the old candidate signature to this revision.

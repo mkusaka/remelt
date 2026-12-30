@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Compare two Itanium virtual tables and devirtualized direct calls.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+source scripts/compare-guest.sh
+: "${CLANGXX:=clang++}"
+case ${1:-} in
+    --all) modes=(--interpret --whole --opt);;
+    --interpret|--whole|--opt) modes=("$1");;
+    *) echo 'Use --all, --interpret, --whole or --opt' >&2; exit 2;;
+esac
+cargo build --offline --locked --quiet --bin remelt --lib
+remelt=$(realpath "${CARGO_TARGET_DIR:-target}/debug/remelt")
+library=$(realpath "${CARGO_TARGET_DIR:-target}/debug/libremelt.rlib")
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+cat >client.cpp <<'CPP'
+struct Base {
+    long x;
+    explicit Base(int v):x(v) {}
+    virtual int eval(int n) const=0;
+    virtual int bump(int n) { return x+=n; }
+};
+struct Sum final: Base {
+    using Base::Base;
+    __attribute__((noinline)) int eval(int n) const override { return x+n; }
+};
+struct Product final: Base {
+    using Base::Base;
+    __attribute__((noinline)) int eval(int n) const override { return x*n; }
+    int bump(int n) override { return x-=n; }
+};
+__attribute__((noinline)) int dispatch(Base& r,int n) {
+    int start=r.eval(n);
+    int next=r.bump(n);
+    return start+next+r.eval(2);
+}
+extern "C" int probe(unsigned char* p,int x,int n) {
+    Sum a(x);
+    Product b(x);
+    Base& r=p[0]?static_cast<Base&>(a):static_cast<Base&>(b);
+    int y=dispatch(r,n);
+    p[1]=static_cast<unsigned char>(a.x);
+    p[2]=static_cast<unsigned char>(b.x);
+    return y+a.eval(n)-b.eval(n);
+}
+CPP
+cat >native.cpp <<'CPP'
+#include <cstdio>
+extern "C" int probe(unsigned char*, int, int);
+int main() {
+    for (int i=0;i<2;i++) for (int x=-8;x<=8;x++) for (int n=-4;n<=4;n++) {
+        unsigned char p[4]={static_cast<unsigned char>(i),0,0,199};
+        int result=probe(p,x,n);
+        std::printf("%d %d %d %d %d %d\n",i,x,n,result,p[1],p[2]);
+    }
+}
+CPP
+cat >compare.rs <<'RS'
+fn compare(run: impl Fn(&str, &mut [u8], &[u64], u64) -> Result<u64,String>) {
+    let rows=include_str!("answers");
+    assert_eq!(rows.lines().count(),306);
+    let word=|x:i32| u64::from(x as u32);
+    for row in rows.lines() {
+        let fields:Vec<_>=row.split_whitespace().map(|s|s.parse::<i32>().unwrap()).collect();
+        let [choice,x,n,expected,a,b]:[i32;6]=fields.try_into().unwrap();
+        let mut p=[choice as u8,0,0,199];
+        assert_eq!(run("probe",&mut p,&[word(x),word(n)],100_000),Ok(word(expected)),"{row}");
+        assert_eq!(p,[choice as u8,a as u8,b as u8,199],"{row}");
+    }
+    println!("306 direct and virtual dispatch cases matched native C++");
+}
+RS
+for rtti in -fno-rtti -frtti; do
+    echo "Testing $rtti"
+    mkdir "case$rtti"
+    cd "case$rtti"
+    cp ../compare.rs .
+    flags=(-std=c++17 -O2 "$rtti")
+    "$CLANGXX" "${flags[@]}" -fuse-ld=mold ../client.cpp ../native.cpp -o native
+    ./native >answers
+    "$CLANGXX" "${flags[@]}" -S -emit-llvm ../client.cpp -o linked.ll
+    # Keep the dispatch and direct call sites live in the input being tested.
+    grep -Eq 'call .*i32 %[0-9]+\(' linked.ll
+    grep -q 'call .*@_ZNK3Sum4evalEi(' linked.ll
+    grep -q 'call .*@_ZNK7Product4evalEi(' linked.ll
+    grep -q '^@_ZTV3Sum =' linked.ll
+    grep -q '^@_ZTV7Product =' linked.ll
+    if [[ $rtti == -frtti ]]; then
+        grep -q '^@_ZTI3Sum =' linked.ll
+        grep -q '^@_ZTI7Product =' linked.ll
+    fi
+    run_comparisons
+    cd ..
+done

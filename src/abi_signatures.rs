@@ -11,7 +11,7 @@ pub enum AbiScalar {
 impl AbiScalar {
     fn from_ir(ty: Ty) -> Option<Self> {
         match ty {
-            Ty::Ptr | Ty::Addr1 => None,
+            Ty::Ptr | Ty::Addr1 | Ty::Byte(_) => None,
             Ty::Void => Some(Self::Void),
             Ty::Int(w) => Some(Self::Integer(w)),
             Ty::Float(w) => Some(Self::Float(w)),

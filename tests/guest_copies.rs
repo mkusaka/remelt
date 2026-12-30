@@ -134,3 +134,42 @@ success:
         Ok(17)
     );
 }
+
+#[test]
+fn pointer_vector_equality_preserves_lane_order() {
+    let ir = "define i8 @mask(ptr %p, i64 %index) {
+        %v = insertelement <4 x ptr> zeroinitializer, ptr %p, i64 %index
+        %mask = icmp eq <4 x ptr> %v, zeroinitializer
+        %bits = bitcast <4 x i1> %mask to i4
+        %result = zext i4 %bits to i8
+        ret i8 %result
+    }";
+    for (predicate, null_mask) in [("eq", 15_u64), ("ne", 0)] {
+        let mut m = parser::parse(&ir.replace("icmp eq", &format!("icmp {predicate}"))).unwrap();
+        for optimized in [false, true] {
+            if optimized {
+                opt::promote(&mut m);
+                opt::narrow_unsigned(&mut m);
+                opt::fold(&mut m);
+            }
+            for i in 0..4 {
+                assert_eq!(
+                    interpreter::run_with_buffer(&m, "mask", &mut [1], &[i], 500),
+                    Ok(null_mask ^ (1 << i))
+                );
+                assert_eq!(interpreter::run(&m, "mask", &[0, i], 500), Ok(null_mask));
+            }
+            assert!(interpreter::run_with_buffer(&m, "mask", &mut [1], &[4], 500).is_err());
+        }
+    }
+    for bad in [
+        ir.replace("icmp eq", "icmp ult"),
+        ir.replace("icmp eq", "icmp sgt"),
+        ir.replace("ptr %p, i64 %index\n", "i64 0, i64 %index\n"),
+        ir.replace("icmp eq <4 x ptr>", "icmp eq <4 x i64>"),
+        ir.replace("zeroinitializer, ptr %p", "poison, ptr %p")
+            .replace("i64 %index\n", "i64 1\n"),
+    ] {
+        assert!(parser::parse(&bad).is_err(), "{bad}");
+    }
+}

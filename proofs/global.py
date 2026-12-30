@@ -43,6 +43,9 @@ check(parser, """
     if owned {
         c.take("dso_local");
     } else if !local {
+        // In a linked module there is only one definition. Keep ODR
+        // constants read-only and require local symbol resolution.
+        c.take("linkonce_odr");
         c.expect("dso_local")?;
     }
     if !c.take("unnamed_addr") {
@@ -58,23 +61,63 @@ check(parser, """
     Ok((name, c, writable))
 """)
 check(parser, """
+    let mut tables = BTreeMap::new();
+    let mut initializers = Vec::new();
     let mut counts = [0usize; 2];
     for (n, line) in global_lines {
         let (name, c, mutable) =
             global_header(line, &mut guest).map_err(|e| format!("line {n}: global: {e}"))?;
+        if tables.contains_key(name) || global_ids.contains_key(name) {
+            return Err(format!("line {n}: duplicate global"));
+        }
+        if let Some(entries) =
+            relative_targets(line, name, c).map_err(|e| format!("line {n}: global: {e}"))?
+        {
+            budget = budget
+                .checked_sub(entries.len() * 4)
+                .ok_or("global byte budget exceeded")?;
+            tables.insert(name, entries);
+            continue;
+        }
         let next = &mut counts[usize::from(mutable)];
         let index = *next + if mutable { 0x4000_0000 } else { 0 };
         *next += 1;
-        if global_ids.insert(name, index).is_some() {
-            return Err(format!("line {n}: duplicate global"));
-        }
+        global_ids.insert(name, index);
         initializers.push((n, c, mutable));
     }
     if let Some(name) = guest.first() {
         return Err(format!("missing guest global definition: {name}"));
     }
+    let mut relative = RelativeTables::new();
+    if !tables.is_empty() {
+        relative_declaration(input)?;
+        for (name, entries) in tables {
+            let mut pointers = Vec::with_capacity(entries.len());
+            for target in entries {
+                let id = *global_ids
+                    .get(target)
+                    .ok_or("unknown relative table target")?;
+                if id >= counts[0] {
+                    return Err("relative target must be read-only".into());
+                }
+                pointers.push((0x8000_0000u64 + id as u64) << 32);
+            }
+            relative.insert(name, pointers);
+        }
+    }
 """)
 check(parser, "symbols: &global_ids,")
+check(parser, "globals: &global_ids, relative: &relative,")
+check(parser, 'if global_ids.contains_key(body.sig.name) || relative.contains_key(body.sig.name) {')
+check(Path("src/relative.rs").read_text(), """
+    if !header.take("private")
+        || !header.take("unnamed_addr")
+        || !header.take("constant")
+        || !c.take("[")
+    {
+        return Ok(None);
+    }
+""")
 check(parser, """
     if global_lines.len() >= 1024 {
         return Err(format!("line {n}: too many globals"));

@@ -35,3 +35,38 @@ added `BitExtract`, `BitInsert`, `CondBr`, `PtrToAddr` and `UncondBr`, and
 removed the internal name `Br`. That last change alone does not establish
 removal of `br` in assembly. Changes to flags, existing opcode semantics,
 intrinsics and bitcode encodings are outside this signal.
+
+## Scalar address and byte operations
+
+These probes track the [development language reference](https://llvm.org/docs/LangRef.html).
+They supplement the LLVM 19 inventory. Earlier assemblers may reject
+the new instructions before translation.
+
+- The address probe uses integral, flat address spaces 0 and 1 with
+  64-bit representation and index widths on x86-64 Linux. It checks
+  pointer differences inside the guest address model. The address
+  result carries no additional permission to access host memory.
+- Register bitcasts support b8, b16, b32 and b64 for scalar fields.
+  The field operation checks the complete i32 position before shifting.
+  An out-of-range field produces deferred poison. The supported payloads
+  are scalar integers, floats, doubles and register byte values.
+  Byte-typed function signatures, vector fields and pointer payloads
+  are outside this implementation.
+
+Run `cargo +ohm test --locked --test address_index` locally. The optional
+[object comparison](../scripts/compare-new-ir.sh) needs a matching llc
+with both field instructions, Clang, mold and an x86-64 Linux host.
+Override LLC for a versioned compiler. The local comparison used the
+LLVM C API object emitter from snapshot 3aacc49f9571 through an adapter
+for the script's file arguments. The default and optimized guest code
+each matched 29,697 native values, including 8,193 signed address
+differences. The address fixture also ran with Ohm's LLVM 23.1 backend.
+The native driver avoids consuming an out-of-range result.
+
+The [symbolic checker](../proofs/byte_fields.py) reads the generated
+register assignments for both compilation modes. For every fitting
+integer width it compares the result to a fixed slice specification
+for every valid offset and checks the poison guard for all i32 offsets.
+The proof models the arithmetic helpers, assumes width-normalized
+arguments and sufficient fuel, and does not cover floating reinterpretation,
+general program control flow or the native object emitter.

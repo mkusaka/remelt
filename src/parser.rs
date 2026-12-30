@@ -10,6 +10,8 @@ mod pair;
 mod vector;
 use std::collections::{BTreeMap, BTreeSet};
 include!("abi_signatures.rs");
+include!("byte_fields.rs");
+include!("relative.rs");
 
 const BLOCK_LIMIT: usize = 4096;
 const FUNCTION_LINES: usize = 65_536;
@@ -149,6 +151,7 @@ enum Ty {
     Void,
     Ptr,
     Addr1,
+    Byte(u32),
     Int(u32),
     Float(u32),
 }
@@ -162,7 +165,7 @@ impl Ty {
         match self {
             Self::Void => 0,
             Self::Ptr | Self::Addr1 => 64,
-            Self::Int(w) | Self::Float(w) => w,
+            Self::Int(w) | Self::Float(w) | Self::Byte(w) => w,
         }
     }
     fn bytes(self) -> Parsed<usize> {
@@ -1008,6 +1011,9 @@ fn global_header<'a>(
     if owned {
         c.take("dso_local");
     } else if !local {
+        // In a linked module there is only one definition. Keep ODR
+        // constants read-only and require local symbol resolution.
+        c.take("linkonce_odr");
         c.expect("dso_local")?;
     }
     if !c.take("unnamed_addr") {
@@ -1023,7 +1029,12 @@ fn global_header<'a>(
     Ok((name, c, writable))
 }
 
-fn constant_global(mut c: Cursor<'_>, budget: usize, env: &GlobalInit<'_, '_>) -> Parsed<Vec<u8>> {
+fn constant_global(
+    mut c: Cursor<'_>,
+    budget: usize,
+    env: &GlobalInit<'_, '_>,
+    mutable: bool,
+) -> Parsed<Vec<u8>> {
     let types = env.types;
     let data = if c.take("ptr") {
         if budget < 8 {
@@ -1089,6 +1100,7 @@ fn constant_global(mut c: Cursor<'_>, budget: usize, env: &GlobalInit<'_, '_>) -
         }
     };
     let mut aligned = false;
+    let mut grouped = false;
     while c.take(",") {
         if c.take("align") {
             if aligned {
@@ -1096,6 +1108,11 @@ fn constant_global(mut c: Cursor<'_>, budget: usize, env: &GlobalInit<'_, '_>) -
             }
             aligned = true;
             c.alignment()?;
+        } else if c.take("comdat") {
+            if grouped || mutable {
+                return Err("unsupported global comdat".into());
+            }
+            grouped = true;
         } else {
             c.name('!')?;
             c.name('!')?
@@ -1143,6 +1160,7 @@ struct Decoder<'a, 'b> {
     va_frame: Option<(usize, usize)>,
     code: &'b CodeIndex<'a, 'b>,
     globals: &'b BTreeMap<&'a str, usize>,
+    relative: &'b RelativeTables<'a>,
     constants: &'b [Vec<u8>],
     number_declarations: &'b std::collections::BTreeSet<&'a str>,
     types: &'b BTreeMap<&'a str, Storage>,
@@ -1182,6 +1200,49 @@ impl Decoder<'_, '_> {
             .ok_or_else(|| "unknown label".into())
     }
 
+    // Clang 19 emits a byte address point for virtual tables. Accept only
+    // a range covering exactly the referenced immutable allocation. This
+    // keeps all later accesses subject to the existing guest bounds checks.
+    fn address_point(&self, c: &mut Cursor<'_>) -> Parsed<u64> {
+        c.expect("(")?;
+        let start = c
+            .next()?
+            .parse::<i64>()
+            .map_err(|_| "invalid inrange start")?;
+        c.expect(",")?;
+        let end = c
+            .next()?
+            .parse::<i64>()
+            .map_err(|_| "invalid inrange end")?;
+        c.expect(")")?;
+        c.expect("(")?;
+        c.expect("i8")?;
+        c.expect(",")?;
+        c.expect("ptr")?;
+        let name = c.name('@')?;
+        let id = *self.globals.get(name).ok_or("unknown inrange base")?;
+        let data = self
+            .constants
+            .get(id)
+            .ok_or("expected constant inrange base")?;
+        c.expect(",")?;
+        c.expect("i64")?;
+        let offset = c
+            .next()?
+            .parse::<i64>()
+            .map_err(|_| "invalid inrange offset")?;
+        c.expect(")")?;
+        if offset < 0
+            || end <= 0
+            || start != -offset
+            || offset.checked_add(end) != Some(data.len() as i64)
+        {
+            return Err("inrange must cover the entire constant".into());
+        }
+        crate::runtime::gep((0x8000_0000u64 + id as u64) << 32, 1, 64, offset as u64)
+            .map_err(str::to_owned)
+    }
+
     // A constant projection also works on PHI edges. Resolve from the
     // innermost global outward, without recursion or extra SSA instructions.
     fn constant_gep(&self, c: &mut Cursor<'_>) -> Parsed<u64> {
@@ -1190,7 +1251,11 @@ impl Decoder<'_, '_> {
             if path.len() == 16 {
                 return Err("constant GEP nesting limit".into());
             }
-            if !c.take("inbounds") {
+            if c.take("inbounds") {
+                if path.is_empty() && c.take("inrange") {
+                    return self.address_point(c);
+                }
+            } else {
                 c.take("nusw");
             }
             c.take("nuw");
@@ -1780,6 +1845,18 @@ impl Decoder<'_, '_> {
                     y,
                 )
             }
+            "bitextract" | "bitinsert" => self.byte_field(op, &mut c, dst)?,
+            "ptrtoaddr" => {
+                let (from, x) = self.typed(&mut c)?;
+                c.expect("to")?;
+                let to = c.ty()?;
+                if !matches!(from, Ty::Ptr | Ty::Addr1) || to != Ty::Int(64) {
+                    return Err("expected flat pointer and i64 address index".into());
+                }
+                // Both index widths equal the representation width here.
+                // This reads the integer address without a memory access.
+                Inst::Cast(self.define(dst, to)?, "bitcast".into(), 64, x, 64)
+            }
             "addrspacecast" => {
                 let (from, x) = self.typed(&mut c)?;
                 c.expect("to")?;
@@ -1796,12 +1873,21 @@ impl Decoder<'_, '_> {
                     // As with zext, only defined inputs satisfying the promise are in scope.
                     c.take("nneg");
                 }
-                let (from, x) = self.typed(&mut c)?;
+                let from = if op == "bitcast" {
+                    c.field_ty()?
+                } else {
+                    c.ty()?
+                };
+                let x = self.value(&mut c, from)?;
                 c.expect("to")?;
                 if op == "bitcast" && c.0.trim_start().starts_with('<') {
                     return self.vector_bitcast(c, dst, Some((from, x)));
                 }
-                let to = c.ty()?;
+                let to = if op == "bitcast" {
+                    c.field_ty()?
+                } else {
+                    c.ty()?
+                };
                 let valid = match (op, from, to) {
                     ("fptoui" | "fptosi", Ty::Float(_), Ty::Int(_))
                     | ("uitofp" | "sitofp", Ty::Int(_), Ty::Float(_))
@@ -2168,6 +2254,16 @@ impl Decoder<'_, '_> {
                     return self.unary_call(&mut c, dst, "c_abs", ret);
                 }
                 if let Some(intrinsic) = name.strip_prefix("llvm.") {
+                    if intrinsic == "load.relative.i64" {
+                        if fast
+                            || ret != Ty::Ptr
+                            || self.signatures.contains_key(name)
+                            || self.globals.contains_key(name)
+                        {
+                            return Err("invalid relative load signature".into());
+                        }
+                        return self.relative_load(c, dst);
+                    }
                     if matches!(intrinsic, "prefetch.p0" | "experimental.noalias.scope.decl") {
                         if fast
                             || dst.is_some()
@@ -2785,6 +2881,7 @@ impl Decoder<'_, '_> {
 include!("cleanup.rs");
 include!("callbr.rs");
 include!("exceptions.rs");
+include!("class_tables.rs");
 include!("funclets.rs");
 
 /// Parse and validate scalar Clang assembly. Reject unsupported constructs before emission.
@@ -2810,6 +2907,8 @@ pub fn parse_with_guest_globals(input: &str, symbols: &[&str]) -> Parsed<Module>
     if input.contains('\x01') {
         return Err("reserved internal opcode".into());
     }
+    let class_input = class_tables(input)?;
+    let input = class_input.as_ref();
     let normalized = if input.contains("@__CxxFrameHandler3")
         && input.lines().any(|line| {
             strip_comment(line)
@@ -2844,7 +2943,7 @@ pub fn parse_with_guest_globals(input: &str, symbols: &[&str]) -> Parsed<Module>
     let mut global_lines = Vec::new();
     let mut globals = Vec::new();
     let mut global_ids = BTreeMap::new();
-    let mut budget = 1024 * 1024;
+    let mut budget: usize = 1024 * 1024;
     for (idx, raw) in input.lines().enumerate() {
         let n = idx + 1;
         if raw.len() > 65536 {
@@ -2856,14 +2955,17 @@ pub fn parse_with_guest_globals(input: &str, symbols: &[&str]) -> Parsed<Module>
         }
         // Ignore comments, quoted byte strings, paths and metadata. Keep the
         // gate independent of where the target lines occur in the module.
-        if !uses_spaces && line.contains("addrspace") && !line.starts_with('!') {
+        if !uses_spaces
+            && (line.contains("addrspace") || line.contains("ptrtoaddr"))
+            && !line.starts_with('!')
+        {
             uses_spaces = line
                 .split('"')
                 .step_by(2)
                 .flat_map(|part| {
                     part.split(|ch: char| ch.is_whitespace() || ",()[]=:{}".contains(ch))
                 })
-                .any(|token| token == "addrspace");
+                .any(|token| matches!(token, "addrspace" | "ptrtoaddr"));
         }
         if line == "}" {
             let sig = current
@@ -2878,6 +2980,15 @@ pub fn parse_with_guest_globals(input: &str, symbols: &[&str]) -> Parsed<Module>
             }
             let s = line.split(", !").next().unwrap_or_default().trim_end();
             lines.push((n, s));
+        } else if line.starts_with('$') {
+            // Selection has already happened. Accept only named any groups.
+            if !line
+                .strip_suffix(" = comdat any")
+                .and_then(|s| s.strip_prefix('$'))
+                .is_some_and(valid_name)
+            {
+                return Err(format!("line {n}: unsupported comdat"));
+            }
         } else if line.starts_with('@') {
             if global_lines.len() >= 1024 {
                 return Err(format!("line {n}: too many globals"));
@@ -2981,21 +3092,49 @@ pub fn parse_with_guest_globals(input: &str, symbols: &[&str]) -> Parsed<Module>
     let mut writable = Vec::new();
     // Index immutable and writable allocations separately in declaration
     // order, so forward references materialize the same IDs as later loads.
+    let mut tables = BTreeMap::new();
     let mut initializers = Vec::new();
     let mut counts = [0usize; 2];
     for (n, line) in global_lines {
         let (name, c, mutable) =
             global_header(line, &mut guest).map_err(|e| format!("line {n}: global: {e}"))?;
+        if tables.contains_key(name) || global_ids.contains_key(name) {
+            return Err(format!("line {n}: duplicate global"));
+        }
+        if let Some(entries) =
+            relative_targets(line, name, c).map_err(|e| format!("line {n}: global: {e}"))?
+        {
+            budget = budget
+                .checked_sub(entries.len() * 4)
+                .ok_or("global byte budget exceeded")?;
+            tables.insert(name, entries);
+            continue;
+        }
         let next = &mut counts[usize::from(mutable)];
         let index = *next + if mutable { 0x4000_0000 } else { 0 };
         *next += 1;
-        if global_ids.insert(name, index).is_some() {
-            return Err(format!("line {n}: duplicate global"));
-        }
+        global_ids.insert(name, index);
         initializers.push((n, c, mutable));
     }
     if let Some(name) = guest.first() {
         return Err(format!("missing guest global definition: {name}"));
+    }
+    let mut relative = RelativeTables::new();
+    if !tables.is_empty() {
+        relative_declaration(input)?;
+        for (name, entries) in tables {
+            let mut pointers = Vec::with_capacity(entries.len());
+            for target in entries {
+                let id = *global_ids
+                    .get(target)
+                    .ok_or("unknown relative table target")?;
+                if id >= counts[0] {
+                    return Err("relative target must be read-only".into());
+                }
+                pointers.push((0x8000_0000u64 + id as u64) << 32);
+            }
+            relative.insert(name, pointers);
+        }
     }
     let env = GlobalInit {
         layout,
@@ -3004,8 +3143,8 @@ pub fn parse_with_guest_globals(input: &str, symbols: &[&str]) -> Parsed<Module>
         symbols: &global_ids,
     };
     for (n, c, mutable) in initializers {
-        let data =
-            constant_global(c, budget, &env).map_err(|e| format!("line {n}: global: {e}"))?;
+        let data = constant_global(c, budget, &env, mutable)
+            .map_err(|e| format!("line {n}: global: {e}"))?;
         budget -= data.len();
         if mutable {
             writable.push(data)
@@ -3037,7 +3176,7 @@ pub fn parse_with_guest_globals(input: &str, symbols: &[&str]) -> Parsed<Module>
         {
             return Err("unsupported variadic target or calling convention".into());
         }
-        if global_ids.contains_key(body.sig.name) {
+        if global_ids.contains_key(body.sig.name) || relative.contains_key(body.sig.name) {
             return Err("global name conflicts with function".into());
         }
         if signatures.insert(body.sig.name, (i, &body.sig)).is_some() {
@@ -3067,6 +3206,7 @@ pub fn parse_with_guest_globals(input: &str, symbols: &[&str]) -> Parsed<Module>
                 va_frame: None,
                 code: &code,
                 globals: &global_ids,
+                relative: &relative,
                 constants: &globals,
                 number_declarations: &number_declarations,
                 layout,

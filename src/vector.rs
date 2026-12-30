@@ -74,8 +74,8 @@ impl<'a> Cursor<'a> {
         self.operand_shape(false)
     }
 
-    // Pointer lanes may be moved through memory but never used as numbers.
-    fn operand_shape(&mut self, memory: bool) -> Parsed<Shape> {
+    // Only explicitly supported operations may consume pointer lanes.
+    fn operand_shape(&mut self, allow_pointer: bool) -> Parsed<Shape> {
         let mut c = self.angles()?;
         let n = c
             .next()?
@@ -83,7 +83,7 @@ impl<'a> Cursor<'a> {
             .map_err(|_| "invalid vector length")?;
         c.expect("x")?;
         let ty = c.ty()?;
-        let shape = if memory && ty == Ty::Ptr {
+        let shape = if allow_pointer && ty == Ty::Ptr {
             Shape {
                 n,
                 w: ty.bits(),
@@ -196,7 +196,10 @@ impl Decoder<'_, '_> {
             return Ok(v.lanes.clone());
         }
         if shape.pointer {
-            return Err("expected loaded pointer lanes".into());
+            if c.take("zeroinitializer") {
+                return Ok(vec![Some(Val::Imm(0)); shape.n]);
+            }
+            return Err("expected pointer vector or null initializer".into());
         }
         Ok(c.constants(shape)?
             .into_iter()
@@ -535,7 +538,7 @@ impl Decoder<'_, '_> {
         mut c: Cursor<'_>,
         dst: Option<usize>,
     ) -> Parsed<Inst> {
-        let shape = c.shape()?;
+        let shape = c.operand_shape(matches!(pred, "eq" | "ne"))?;
         if shape.float != pred.starts_with('f') {
             return Err("vector comparison type mismatch".into());
         }
@@ -548,7 +551,11 @@ impl Decoder<'_, '_> {
             let r = self.temp_reg()?;
             self.lowered_prefix.push(Inst::Cmp(
                 r,
-                pred.into(),
+                if shape.pointer {
+                    format!("p{pred}")
+                } else {
+                    pred.into()
+                },
                 shape.w,
                 concrete(x)?,
                 concrete(y)?,
@@ -579,7 +586,7 @@ impl Decoder<'_, '_> {
         mut c: Cursor<'_>,
         dst: Option<usize>,
     ) -> Parsed<Inst> {
-        let mut shape = c.operand_shape(matches!(op, "load" | "store"))?;
+        let mut shape = c.operand_shape(matches!(op, "load" | "store" | "insertelement"))?;
         let Shape { n, w, .. } = shape;
         let mut lanes = Vec::with_capacity(n);
         match op {

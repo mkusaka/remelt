@@ -207,6 +207,17 @@ Each initializer must match the declared length and element type exactly.
 @label = private unnamed_addr constant [4 x i8] c"A;B\00", align 1
 ```
 
+Clang's private unnamed-address `.rel` switch tables may contain 1 to
+256 i32 entries with the exact form `trunc(target - table)` using i64
+pointer conversions. Each target must be a read-only data symbol. The
+frontend recognizes a direct `llvm.load.relative.i64(ptr @table, i64
+%byte_offset)` with its matching declaration. It resolves the entries to
+guest pointers and selects by byte offset. Unaligned offsets and offsets
+outside the table trap. This assumes the native linker places the targets
+within signed 32-bit reach of the base. The table counts toward the global
+byte budget and has no guest address. Raw loads, pointer escapes and
+cross-table relocations fail validation. See the [relative table tests](../tests/relative_tables.rs).
+
 LLVM byte strings decode two hexadecimal digits after a backslash or a
 doubled backslash. No terminator is added. A semicolon or metadata-like
 sequence inside the string is data. Trailing alignment and numbered metadata

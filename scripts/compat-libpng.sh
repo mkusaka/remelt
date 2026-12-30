@@ -2,27 +2,7 @@
 # Compare the in-memory libpng signature, integer readers and scanline filters with native C.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-source scripts/zlib-source.sh
-: "${CLANG:=clang}"
-: "${LLVM_LINK:=llvm-link}"
-: "${OPT:=opt}"
-case ${1:-} in --interpret|--whole|--opt) ;; *) echo 'Use --interpret, --whole or --opt' >&2; exit 2;; esac
-if [[ -n ${LIBPNG_ARCHIVE:-} ]]; then LIBPNG_ARCHIVE=$(realpath "$LIBPNG_ARCHIVE"); fi
-cargo build --offline --locked --quiet --bin remelt --lib
-remelt=$(realpath "${CARGO_TARGET_DIR:-target}/debug/remelt")
-library=$(realpath "${CARGO_TARGET_DIR:-target}/debug/libremelt.rlib")
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-cd "$work"
-extract_zlib_source
-if [[ -n ${LIBPNG_ARCHIVE:-} ]]; then
-    cp "$LIBPNG_ARCHIVE" source.tar.gz
-else
-    curl -fsSL --retry 2 --max-time 60 \
-        https://codeload.github.com/pnggroup/libpng/tar.gz/refs/tags/v1.6.55 -o source.tar.gz
-fi
-echo '71a2c5b1218f60c4c6d2f1954c7eb20132156cae90bdb90b566c24db002782a6  source.tar.gz' | sha256sum -c --status
-tar -xzf source.tar.gz
+source scripts/libpng-source.sh
 cd libpng-1.6.55
 cp scripts/pnglibconf.h.prebuilt pnglibconf.h
 cat > row.c <<'C'
@@ -104,30 +84,7 @@ C
 "$CLANG" "${flags[@]}" -ffunction-sections -fdata-sections -Wl,--gc-sections -fuse-ld=mold \
     oracle.c row.c png.c pngrutil.c -o native
 ./native >answers
-args=()
-if [[ $1 == --interpret ]]; then
-    args=(--extern "remelt=$library")
-    cat > probe.rs <<'RS'
-#![forbid(unsafe_code)]
-fn main() {
-    let mut m = remelt::parser::parse(&std::fs::read_to_string("linked.ll").unwrap()).unwrap();
-    for optimized in [false, true] {
-        if optimized {
-            remelt::opt::promote(&mut m);
-            remelt::opt::narrow_unsigned(&mut m);
-            remelt::opt::fold(&mut m);
-        }
-        compare(|name, data, args, fuel| remelt::interpreter::run_with_buffer(&m, name, data, args, fuel));
-    }
-}
-RS
-else
-    if [[ $1 == --opt ]]; then args=(--opt); fi
-    "$remelt" emit linked.ll "${args[@]}" -o probe.rs
-    echo 'fn main() { compare(run_with_buffer); }' >> probe.rs
-    args=()
-fi
-cat >> probe.rs <<'RS'
+cat > compare.rs <<'RS'
 fn compare<E: std::fmt::Debug>(run: impl Fn(&str, &mut [u8], &[u64], u64) -> Result<u64, E>) {
     fn bytes(s: &str) -> Vec<u8> {
         (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i+2],16).unwrap()).collect()
@@ -158,5 +115,4 @@ fn compare<E: std::fmt::Debug>(run: impl Fn(&str, &mut [u8], &[u64], u64) -> Res
     println!("libpng matched 810 scanlines, 810 signature comparisons and 768 integer reads");
 }
 RS
-rustc --edition=2024 -Dwarnings -C codegen-units=32 -C link-arg=-fuse-ld=mold "${args[@]}" probe.rs -o probe
-./probe
+run_comparisons
