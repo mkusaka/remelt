@@ -225,3 +225,18 @@ fn initialized_subrange_does_not_promote_the_source() {
         assert_eq!(m.load(q + 8, 8), Ok(0xa5));
     }
 }
+
+#[test]
+fn complete_copy_to_tracked_storage_keeps_the_source_tracked() {
+    let mut m = Machine::new(18);
+    let p = m.alloc(9).unwrap();
+    let q = m.alloc(9).unwrap();
+    m.fill(p, 0xa5, 9).unwrap();
+    m.copy(q, p, 9, false).unwrap();
+    assert_eq!(m.dense_buffer(p, 9), Ok(None));
+    assert_eq!(m.dense_buffer(q, 9), Ok(None));
+    assert_eq!(m.load(q + 8, 8), Ok(0xa5));
+    m.store(p + 8, 8, 0).unwrap();
+    assert_eq!(m.load(q + 8, 8), Ok(0xa5));
+    assert_eq!(m.charge(1), Err("out of fuel"));
+}

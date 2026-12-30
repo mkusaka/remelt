@@ -252,21 +252,48 @@ The extended workflow runs mutations only against the library test suite
 with two parallel workers. The `--cargo-arg=--lib` flag applies to the
 build and test steps. This keeps compiler and CLI integration tests
 out of the per-mutant loop. Normal CI still runs those integration tests.
-The workflow excludes only these exact cargo-mutants 27.1.0 names.
+The workflow command excludes two exact cargo-mutants 27.1.0 names.
 
-- `src/runtime.rs:243:35: replace < with <= in Machine::copy` compares
+- `src/runtime.rs:390:35: replace < with <= in Machine::copy` compares
   allocation indices after the equal-index case has branched away.
   For distinct indices both conditions select the same slice split.
-- `src/runtime.rs:343:38: replace | with ^ in pack` combines an address
+- `src/runtime.rs:793:38: replace | with ^ in pack` combines an address
   masked to its high half and a zero-extended 32-bit offset. With no
   overlapping bits, OR and XOR always give the same value.
 
-The anchored filters include locations, operators and function names.
-The workflow resolves each line by matching its complete source text.
-Missing or repeated matches fail the job. Moving the unchanged line
-preserves the precise filter. Review the equivalence argument and the
-mutant listing before changing the text, function or operator. Local replay of selected mutants does not establish
-the full mutation score.
+The workflow resolves those two lines by unique complete source text.
+The repository configuration in `.cargo/mutants.toml` adds ten exact
+names from the [2de4542 run](https://github.com/mkusaka/remelt/actions/runs/52794519699/job/163436197409),
+adjusted to the current locations. They replace optimizations with their
+general implementations.
+
+- At 364:48, replacing the **source** right shift with a left shift
+  makes the comparison false. A successfully resolved destination ID
+  is a nonzero 32-bit value. The shifted source has 32 zero low bits.
+  Looking up the source again with the same ID returns the same slot
+  and checks the same offset, overflow and bounds before any write.
+  The destination shift at 364:35 remains tested.
+- At 382:36, disabling the 16-byte dense snapshot uses `copy_within`.
+  Both preserve the original source bytes for moves in either direction.
+  Bounds, fuel and the memcpy overlap check precede this branch.
+- At 514:13, 515:13, 516:13 and 519:13, deleting a tracked load arm
+  sends the same 1, 2, 4 or 8 bytes through the zero-filled buffer.
+  Both paths read in order and trap on the first uninitialized byte.
+  For these full widths the final mask leaves the little-endian result intact.
+- At 546:21 through 549:21, deleting a dense store arm copies the same
+  low 1, 2, 4 or 8 little-endian bytes of the masked value. The destination
+  range was already checked. The tracked store arms remain tested.
+
+Run `python3 -B scripts/review_mutants.py` before local cargo-mutants
+runs and `python3 -B scripts/test_review_mutants.py` to check the guard.
+Normal CI calls the guard from `scripts/mutation.py` independently of
+the extended job. It checks the complete TOML settings and fingerprints
+runtime lines 1–572 and 741–766, including the fallback implementations,
+allocation IDs and mask. No library test reads its own source to detect a
+mutation. Review all affected equivalences and locations against
+`cargo mutants --list --no-config --file src/runtime.rs` before updating
+the guard or configuration. A passing extended job alone cannot certify
+the review. Local checks do not establish a full mutation score.
 
 ## Local runtime mutation results
 
@@ -375,3 +402,14 @@ for check, 143.219 and 142.183 ms for emission. Its emission wall time
 rose from 163.435 to 176.738 ms. These shared-host samples do not show
 a consistent wall-time improvement. The check measures one complete
 translation unit and excludes compiling or running the resulting Rust.
+
+### Runtime equivalence replay
+
+After validating the filters, `scripts/mutation.py` compiles each of the
+ten changes alongside the unmodified runtime. Each must match all 41,788
+observations from [the replay](../scripts/mutation_observations.rs).
+The cases cover tracked load initialization masks, dense store widths,
+out-of-bounds accesses, overlapping copies, slot compaction and fuel
+exhaustion. They compare values or traps, fuel and affected buffer bytes.
+This finite comparison supplements the arguments above. It does not
+establish equivalence for arbitrary machine states.

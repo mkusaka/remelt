@@ -4,9 +4,14 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from review_mutants import replay, review
+
 root = Path(__file__).resolve().parent.parent
 source = (root / "src/runtime.rs").read_text()
+review(source, (root / ".cargo/mutants.toml").read_text())
+replay(source)
 mutations = [
+    ("&& matches!(to.bytes, Cells::Dense(_))", "&& true"),
     ('n == cells.len()', 'n <= cells.len()'),
     ('(9..=256).contains(&n)', '(9..256).contains(&n)'),
     ('(9..=256).contains(&n)', '(8..=256).contains(&n)'),

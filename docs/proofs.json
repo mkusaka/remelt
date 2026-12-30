@@ -1304,7 +1304,7 @@
     "src/driver/process.rs": "ff873bcc58f5f62a175bf4b07a1fe9ad26de3706f699f1b1cc43fd392ac500bb",
     "src/driver/verify.rs": "b69e94e2a492ae4d89d82cf378a746500eeea102d63583b83937113e45957cc2",
     "src/float_tests.rs": "a34772736dce0475b2666fa4e527eca72b60307034427c29048f798bb3066d01",
-    "src/global_tests.rs": "8987a87bc5bfc0d2b429b8429638f1803833ffec94612a8fbc19cf9ae464e365",
+    "src/global_tests.rs": "2e8ebac0fa42545fac7bc3fcb8474fdfae66d2ec374a63765b8e9cfad1db4267",
     "src/heap_tests.rs": "cef7c6788bb03d966dee506caf7724192d266dba96abe6880f0d41ab74b2c2e9",
     "src/interpreter.rs": "0c8da4073a512eece2da4ffebf1978ee1067d0677975a6fc5eeb041cc8322963",
     "src/intrinsics.rs": "f0df270b80ae407bba9648dc43f2eeefa7a3848f392e489a0a72836a5eb1ce2f",
