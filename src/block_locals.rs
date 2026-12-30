@@ -142,6 +142,17 @@ fn operands(inst: &Inst, mut read: impl FnMut(Val)) -> Option<usize> {
     }
 }
 
+// Validate every read and the destination of a straight-line update.
+pub(super) fn in_frame(inst: &Inst, regs: usize) -> bool {
+    let mut valid = true;
+    let dest = operands(inst, |v| {
+        if matches!(v, Val::Reg(i) if i >= regs) {
+            valid = false;
+        }
+    });
+    valid && dest.is_none_or(|d| d < regs)
+}
+
 pub(super) fn source(v: Val, locals: &[bool]) -> String {
     if let Val::Reg(i) = v
         && locals.get(i) == Some(&true)

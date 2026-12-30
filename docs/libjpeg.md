@@ -37,6 +37,11 @@ input and padding, and the output length on 672 cases.
   blocks, dense blocks, each coefficient in isolation and 24 deterministic
   pseudorandom blocks. The test compares every output sample.
 
+Set `JPEG_ALL_SCALES=1` to exercise the remaining integer inverse sizes
+from 1×1 through 16×16. This adds 12 kernels and 1,152 cases for a total
+of 1,824 comparisons per engine. The client passes contiguous output rows
+of the selected width and checks the bytes following the last sample.
+
 The native harness also checks that a neutral gray input transforms to
 zero and an all-zero coefficient block gives neutral gray. The test omits
 SIMD, other precisions, quantization table preparation, entropy coding

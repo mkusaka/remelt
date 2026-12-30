@@ -94,6 +94,13 @@ The offline check validates SHA syntax only. The initial pins used pinact
 
 ## Local coverage-guided smoke run
 
+The current UTF-8 target emits Rust before and after stack promotion,
+unsigned narrowing and folding. It compares interpreter results and errors
+at the first defined entry using input-derived arguments and 128 units of
+fuel per invocation. For nonempty parameter lists it also compares a
+32-byte guest buffer after each call. The fuzzer does not compile the Rust
+it emits. The older runs below predate these differential checks.
+
 An isolated development snapshot of the parser and generator completed
 100,000 input executions with seed 174 and 1,000,000 more with seed 175
 and the accumulated corpus. No crash or timeout was reported. The second

@@ -82,3 +82,43 @@ fn symbol_text_alone_does_not_enable_class_lowering() {
     );
     assert!(parser::parse(&ir).is_ok());
 }
+
+#[test]
+fn rooted_class_chains_reject_missing_parents_and_cycles() {
+    let mut chain = CLASS.to_owned();
+    let mut previous = "1B".to_owned();
+    let declaration = CLASS.lines().find(|s| s.starts_with("@_ZTI1D =")).unwrap();
+    for name in ["1E", "1F", "1G", "1H"] {
+        let node = declaration.replace("1D", name).replace("1B", &previous);
+        let text = format!(
+            r#"@_ZTS{name} = linkonce_odr dso_local constant [3 x i8] c"{name}\00", comdat, align 1"#
+        );
+        chain = format!("{text}\n{node}\n{chain}");
+        previous = name.to_owned();
+    }
+    chain = chain.replace(declaration, &declaration.replace("1B", &previous));
+    assert_eq!(
+        interpreter::run(&parser::parse(&chain).unwrap(), "call", &[0], 1000),
+        Ok(91)
+    );
+    for bad in ["1D", "1G", "1M"] {
+        let malformed = chain.replace("ptr @_ZTI1B }", &format!("ptr @_ZTI{bad} }}"));
+        assert_ne!(chain, malformed);
+        assert!(parser::parse(&malformed).is_err());
+    }
+    let root = CLASS
+        .lines()
+        .filter(|line| !line.contains("1B") && !line.contains("si_class_type_info"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let root_desc = CLASS
+        .lines()
+        .find(|s| s.starts_with("@_ZTI1B ="))
+        .unwrap()
+        .replace("1B", "1D");
+    let root = format!("{root_desc}\n{root}\n");
+    assert_eq!(
+        interpreter::run(&parser::parse(&root).unwrap(), "call", &[0], 1000),
+        Ok(91)
+    );
+}

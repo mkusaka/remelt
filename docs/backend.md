@@ -273,8 +273,10 @@ block cost, equality at the threshold and a signed negative control.
 The original full LZ4 emission placed all basic blocks in one function.
 Compiling that source exited with status 137 on the shared development
 host. A reduced reachability experiment passed, but discarded uncalled
-functions. For modules above 256 blocks, emit separate Rust helpers for
-groups of at most 32 blocks within each function. Each helper takes the
+functions. For modules above 256 blocks or 4,096 instructions in total,
+the dispatcher emits separate Rust helpers for groups of at most 32
+blocks within each function. The instruction threshold also covers
+dense transforms such as the [scaled JPEG kernels](libjpeg.md). Each helper takes the
 active guest frame by value and returns either the next frame or the
 top-level result. Calls still use the explicit caller stack. A group
 boundary does not add a fuel charge. PHIs read the predecessor frame

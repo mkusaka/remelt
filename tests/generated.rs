@@ -518,6 +518,42 @@ fn main() {
 }
 
 #[test]
+fn dense_dispatch_splits_by_total_instructions_and_preserves_fuel() {
+    let mut m = remelt::parser::parse(
+        "define i32 @outer(i32 %n) {
+  %r = call i32 @inc(i32 %n)
+  ret i32 %r
+}
+define i32 @inc(i32 %n) {
+  %r = add i32 %n, 1
+  ret i32 %r
+}",
+    )
+    .unwrap();
+    for f in &mut m.functions {
+        f.blocks[0].splice(0..0, std::iter::repeat_n(Nop, 2046));
+    }
+    assert!(!generate(&m).unwrap().contains("fn step_0_0("));
+    m.functions[0].blocks[0].insert(0, Nop);
+    let mut code = generate(&m).unwrap();
+    assert!(code.contains("fn step_0_0("));
+    assert!(code.contains("fn step_1_0("));
+    for fuel in [4096, 4097] {
+        let expected = remelt::interpreter::run(&m, "outer", &[41], fuel);
+        assert_eq!(expected.is_ok(), fuel == 4097);
+    }
+    code.push_str(
+        r#"
+fn main() {
+    assert_eq!(run("outer", &[41], 4097), Ok(42));
+    assert_eq!(run("outer", &[41], 4096).unwrap_err(), "out of fuel");
+}
+"#,
+    );
+    build_and_run(&code, "dense_dispatch");
+}
+
+#[test]
 fn large_dispatch_crosses_groups_and_returns_to_continuations() {
     use std::fmt::Write;
     let mut ir = String::from("define i32 @outer(i32 %x) {\nentry:\n br label %b0\n");
@@ -1837,4 +1873,130 @@ assert_eq!(m.access(base,32).unwrap(),&[Some(47);32]);
 }"#,
     );
     build_and_run(&code, "forward-copy");
+}
+
+#[test]
+fn split_updates_keep_load_store_order() {
+    use std::fmt::Write;
+    let mut ir = String::from("@fixed = private constant i64 7\n");
+    for w in [8, 16, 32, 64] {
+        writeln!(
+            ir,
+            r#"
+define i{w} @update{w}(ptr %base, i64 %a, i64 %b) {{
+ %p = getelementptr i8, ptr %base, i64 %a
+ %old = load i{w}, ptr %p, align 1
+ %q = getelementptr i8, ptr %base, i64 %b
+ %other = load i{w}, ptr %q, align 1
+ %new = add i{w} %old, %other
+ store i{w} %new, ptr %p, align 1
+ ret i{w} %other
+}}"#
+        )
+        .unwrap();
+    }
+    ir.push_str(
+        r#"
+define i64 @barrier(ptr %p) {
+ %old = load i64, ptr %p
+ %slot = alloca i64
+ store i64 1, ptr %p
+ ret i64 %old
+}
+define i64 @width(ptr %p) {
+ %old = load i64, ptr %p
+ store i8 1, ptr %p
+ ret i64 %old
+}
+define i64 @separate(ptr %p, ptr %q) {
+ %old = load i64, ptr %p
+ store i64 1, ptr %q
+ ret i64 %old
+}
+define i64 @padding() {
+entry:
+"#,
+    );
+    for i in 0..256 {
+        writeln!(ir, " br label %b{i}\nb{i}:").unwrap();
+    }
+    ir.push_str(" ret i64 0\n}\n");
+    let module = remelt::parser::parse(&ir).unwrap();
+    let mut code = generate(&module).unwrap();
+    assert_eq!(code.matches("read_for_update::<").count(), 4);
+    assert_eq!(code.matches("write_update::<").count(), 4);
+    for position in [1, 2] {
+        let mut invalidated = module.clone();
+        let block = &mut invalidated.functions[0].blocks[0];
+        let Load(_, _, Reg(pointer)) = block[1] else {
+            panic!("expected load");
+        };
+        // A manually constructed module may overwrite the pointer with the
+        // result of the first load or of a later register operation.
+        match &mut block[position] {
+            Load(d, ..) | Gep(d, ..) => *d = pointer,
+            _ => panic!("unexpected definition"),
+        }
+        assert_eq!(
+            generate(&invalidated)
+                .unwrap()
+                .matches("read_for_update::<")
+                .count(),
+            3
+        );
+    }
+    // Hand-built IR can reference a missing frame slot. It must never
+    // qualify for cached access, even for an intervening operand.
+    let invalid = module.functions[0].regs;
+    for (position, instruction) in [
+        (1, Load(invalid, 8, Reg(3))),
+        (2, Gep(5, Reg(invalid), 1, 64, Imm(0))),
+        (5, Store(8, Reg(invalid), Reg(3))),
+    ] {
+        let mut malformed = module.clone();
+        malformed.functions[0].blocks[0][position] = instruction;
+        assert_eq!(
+            generate(&malformed)
+                .unwrap()
+                .matches("read_for_update::<")
+                .count(),
+            3
+        );
+    }
+    code.push_str("fn main(){\n");
+    for w in [8, 16, 32, 64] {
+        let name = format!("update{w}");
+        for args in [[1, 1], [1, 2], [1, 8], [2, 1], [16, 1], [1, 16]] {
+            for fuel in [46, 47] {
+                let mut bytes = std::array::from_fn::<_, 16, _>(|i| (i * 17) as u8);
+                let expected =
+                    remelt::interpreter::run_with_buffer(&module, &name, &mut bytes, &args, fuel);
+                assert_eq!(expected.is_ok(), fuel == 47 && args[0] < 16 && args[1] < 16);
+                writeln!(
+                    code,
+                    r#"{{
+let mut data:[u8;16]=std::array::from_fn(|i| (i*17) as u8);
+let result=run_with_buffer("{name}",&mut data,&{args:?},{fuel});
+assert_eq!(result,Result::<u64,&str>::from({expected:?}).map_err(String::from));
+assert_eq!(data,{bytes:?});
+}}"#
+                )
+                .unwrap();
+            }
+        }
+    }
+    code.push_str(
+        r#"
+let mut m=Machine::new(500);
+let p=m.alloc(16).unwrap();
+m.store(p,64,13).unwrap();
+assert_eq!(execute("update64",&[p,0,8],&mut m),Err("uninitialized byte"));
+assert_eq!(m.load(p,64),Ok(13));
+assert_eq!(execute("update64",&[p,8,16],&mut m),Err("uninitialized byte"));
+let ro=0x8000_0000u64 << 32;
+assert_eq!(execute("update64",&[ro,0,8],&mut m),Err("out of bounds"));
+assert_eq!(execute("update64",&[ro,0,0],&mut m),Err("read-only global"));
+}"#,
+    );
+    build_and_run(&code, "split-updates");
 }

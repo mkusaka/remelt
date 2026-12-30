@@ -45,6 +45,27 @@ address. Runtime regression tests, generated-code comparisons and
 [the source-extracted packing check](../proofs/pack.py) remain separate
 evidence.
 
+## Fixed-width and partial-width loads and stores
+
+[The byte window check](../proofs/windows.py) starts after a successful
+mutable access. It inspects the load arms in order and extracts each
+sequence of checked byte reads. It also checks the store arms, fallback
+loops and mask expression. Z3 compares a lane-by-lane model with a
+whole-word specification for every integer width from 1 through 64.
+The original eight bytes, their initialization flags and the store
+value are symbolic. Unused high lanes model untouched neighboring bytes.
+
+A load succeeds exactly when all required bytes are present. Its value
+is the little-endian word masked to the requested width. Stores replace
+the covered bytes, zero any unused high bits of the last byte, set the
+initialization flags and preserve the suffix. The check assumes standard
+byte conversion, slice copy and iterator semantics. It excludes address
+resolution, permissions, read-only globals and concurrent modification.
+
+Five changes must give counterexamples. They swap or duplicate load
+operands, reverse store order, omit a partial-width mask or leave the
+last byte's initialization flag unchanged.
+
 ## Actual runtime harness
 
 Run `bash scripts/prove-buffer.sh` with Kani installed, or set `KANI` to
@@ -136,6 +157,32 @@ Kani 0.69.0 with CBMC 6.11.0 and unwind 5 reported **0 failed out of 543,
 about caller-location and foreign-function constructs in the unit. The
 verified paths did not reach them. This is a bounded proof with fixed
 length, complementary to the arbitrary-length indexed Verus model.
+
+## One-pass input import
+
+[The import check](../proofs/buffer_import.py) compares the source of
+`with_buffer`, the general allocator and the leaf machine against the
+modeled control flow. It extracts the argument, live-byte, object-count
+and ID limits. Z3 checks three obligations.
+
+* For a fresh machine, excess arguments fail first. Insufficient fuel
+  fails before the memory check. Otherwise the input charge consumes
+  exactly the slice length, even on a subsequent memory error. Both
+  backends admit at most 16 MiB and issue token `1 << 32` on success.
+* For a general machine already within the stated bounds, the subtraction
+  guard agrees with the widened live-byte sum. The object count is
+  checked before issuing an ID. Empty inputs still need a free slot and
+  ID. The source check requires a stack allocation without a heap charge.
+* Both initializers collect copied bytes as `Some`. At an arbitrary index,
+  appending one initialized byte preserves equality with a sequence of
+  absent cells filled in order. The completed prefix contains the input
+  byte at every index. For the empty input this property is vacuous.
+
+Eight negative controls change admission boundaries, error precedence,
+byte selection or initialization. The check models lengths representable
+as u64 and assumes a host slice length fits usize, successful host
+allocation, and the standard iterator and container semantics. It stops
+before argument staging, guest execution and copy-out.
 
 ## Extracted range checks
 

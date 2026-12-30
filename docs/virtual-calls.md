@@ -14,8 +14,8 @@ directly to Remelt. It checks that both concrete virtual tables, indirect
 calls and direct calls to both overrides are present in that IR.
 
 An abstract base stores a signed long and exposes two virtual methods.
-One concrete class inherits the state update and the other overrides
-it. Both implement their own arithmetic operation. The dispatcher uses
+One concrete class inherits the state update. The other overrides
+it through an intermediate abstract class. Both implement their own arithmetic operation. The dispatcher uses
 a base reference selected at run time, calls both virtual slots and
 then calls the first slot again after the state change. The caller
 also invokes both concrete operations directly. Across 306 cases per setting, the
@@ -36,7 +36,7 @@ from a mangled name.
 
 With RTTI enabled, Clang emits class descriptors that refer to external
 C++ ABI vtables. On x86-64 Linux this frontend accepts a closed set of
-root and immediate single-inheritance descriptors using simple or nested
+root and acyclic single-inheritance descriptors using simple or nested
 source names. It checks the name strings, parent links, slot counts,
 method definitions and the exact address-point stores.
 

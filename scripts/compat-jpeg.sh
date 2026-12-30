@@ -11,6 +11,8 @@ case ${1:-} in
     *) echo 'Use --all, --interpret, --whole or --opt' >&2; exit 2;;
 esac
 case $JPEG_OPT in 0|1|2|3|s|z) ;; *) echo 'Invalid JPEG_OPT' >&2; exit 2;; esac
+case ${JPEG_ALL_SCALES:=0} in 0|1) ;; *) echo 'Invalid JPEG_ALL_SCALES' >&2; exit 2;; esac
+export JPEG_ALL_SCALES
 cargo build --offline --locked --quiet --bin remelt --lib
 remelt=$(realpath "${CARGO_TARGET_DIR:-target}/debug/remelt")
 library=$(realpath "${CARGO_TARGET_DIR:-target}/debug/libremelt.rlib")
@@ -60,7 +62,7 @@ unsigned inverse(unsigned char *data, unsigned mode) {
     ISLOW_MULT_TYPE quant[64];
     IFAST_MULT_TYPE scaled[64];
     JSAMPLE range[128+1024];
-    JSAMPROW rows[8];
+    JSAMPROW rows[16];
     memcpy(block,data,sizeof block);
     for (unsigned i=0;i<64;i++) {
         quant[i]=1+(i&3);
@@ -74,6 +76,7 @@ unsigned inverse(unsigned char *data, unsigned mode) {
     }
     info.sample_range_limit=range;
     unsigned size=mode ? mode : 8;
+    if (size>16) return 0;
     for (unsigned i=0;i<size;i++) rows[i]=data+128+size*i;
     switch (mode) {
         case 0: jpeg_idct_ifast(&info,&component,block,rows,0); break;
@@ -81,6 +84,13 @@ unsigned inverse(unsigned char *data, unsigned mode) {
         case 2: jpeg_idct_2x2(&info,&component,block,rows,0); break;
         case 4: jpeg_idct_4x4(&info,&component,block,rows,0); break;
         case 8: jpeg_idct_islow(&info,&component,block,rows,0); break;
+#if JPEG_ALL_SCALES
+#define SCALE(n) case n: jpeg_idct_##n##x##n(&info,&component,block,rows,0); break
+        SCALE(3); SCALE(5); SCALE(6); SCALE(7);
+        SCALE(9); SCALE(10); SCALE(11); SCALE(12);
+        SCALE(13); SCALE(14); SCALE(15); SCALE(16);
+#undef SCALE
+#endif
         default: return 0;
     }
     return size*size;
@@ -88,7 +98,7 @@ unsigned inverse(unsigned char *data, unsigned mode) {
 C
 units=("$src/jfdctint.c" "$src/jidctint.c" "$src/jfdctfst.c" "$src/jidctfst.c" "$src/jidctred.c" client.c)
 for file in "${units[@]}"; do
-    "$CLANG" -I. -I"$src" "-O$JPEG_OPT" -fno-vectorize -fno-slp-vectorize -emit-llvm -c "$file"
+    "$CLANG" "-DJPEG_ALL_SCALES=$JPEG_ALL_SCALES" -I. -I"$src" "-O$JPEG_OPT" -fno-vectorize -fno-slp-vectorize -emit-llvm -c "$file"
 done
 "$LLVM_LINK" jfdctint.bc jidctint.bc jfdctfst.bc jidctfst.bc jidctred.bc client.bc -o linked.bc
 "$OPT" -S -passes=internalize,globaldce -internalize-public-api-list=forward,inverse linked.bc -o linked.ll
@@ -104,8 +114,13 @@ static unsigned next(void) {
     return state>>24;
 }
 int main(void) {
-    const unsigned args[]={0,8,1,0,4,2,1};
-    for (unsigned kernel=0;kernel<7;kernel++) for (unsigned i=0;i<96;i++) {
+    const unsigned args[]={
+        0,8,1,0,4,2,1,
+#if JPEG_ALL_SCALES
+        3,5,6,7,9,10,11,12,13,14,15,16,
+#endif
+    };
+    for (unsigned kernel=0;kernel<sizeof args/sizeof args[0];kernel++) for (unsigned i=0;i<96;i++) {
         unsigned mode=kernel!=0 && kernel!=2;
         unsigned arg=args[kernel];
         unsigned char data[400],original[400];
@@ -138,23 +153,29 @@ int main(void) {
     return 0;
 }
 C
-"$CLANG" -I. -I"$src" -O2 -fuse-ld=mold "${units[@]}" native.c -o native
+"$CLANG" "-DJPEG_ALL_SCALES=$JPEG_ALL_SCALES" -I. -I"$src" -O2 -fuse-ld=mold "${units[@]}" native.c -o native
 ./native >answers
 cat >compare.rs <<'RS'
 fn compare(run: impl Fn(&str, &mut [u8], &[u64], u64) -> Result<u64,String>) {
-    let answers=include_bytes!("answers");
-    assert_eq!(answers.len(),672*800);
+    let answers=std::fs::read("answers").unwrap();
+    let mut kernels=vec![
+        ("forward",0,256),("inverse",8,64),("forward",1,256),
+        ("inverse",0,64),("inverse",4,16),("inverse",2,4),("inverse",1,1),
+    ];
+    if env!("JPEG_ALL_SCALES")=="1" {
+        for size in [3,5,6,7,9,10,11,12,13,14,15,16] {
+            kernels.push(("inverse",size,size*size));
+        }
+    }
+    assert_eq!(answers.len(),kernels.len()*96*800);
     for (i,row) in answers.chunks_exact(800).enumerate() {
         let (input,expected)=row.split_at(400);
-        let (name,arg,n)=[
-            ("forward",0,256),("inverse",8,64),("forward",1,256),
-            ("inverse",0,64),("inverse",4,16),("inverse",2,4),("inverse",1,1),
-        ][i/96];
+        let (name,arg,n)=kernels[i/96];
         let mut data=input.to_vec();
         assert_eq!(run(name,&mut data,&[arg],1_000_000),Ok(n),"{name}({arg}) case {}",i%96);
         assert_eq!(data,expected,"{name}({arg}) case {}",i%96);
     }
-    println!("libjpeg-turbo: 192 forward and 480 inverse blocks matched native C");
+    println!("libjpeg-turbo: 192 forward and {} inverse blocks matched native C",(kernels.len()-2)*96);
 }
 RS
 run_comparisons

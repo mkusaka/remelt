@@ -308,11 +308,76 @@ against the native fixture. Counts include blocks inside local loops.
 This fixture spends few iterations in eligible copies. In compression,
 blocks 12 and 13 of `LZ4_compress_fast_extState` accounted for 2,160
 entries. They already share a local loop. Each pass through block 13
-checks three loads and a store. One opportunity is to reuse the validated
-location of the first load for the same-address store if no intervening
-operation can change storage. The intervening load must still run before
-the store, including when it traps. Both directions also stage and commit
-the entire host region, even when the output is much shorter.
+checks three loads and a store. Both directions also stage and commit the
+entire host region, even when the output is much shorter.
+
+## Reusing a checked location
+
+A split dispatch arm may retain a storage slot from a successful load
+for a later store of the same width to the same pointer register.
+Only register arithmetic, casts, address calculations and loads can
+intervene. Redefining the pointer rejects the match. No write moves
+ahead of an intervening read or trap, even when two pointers alias.
+A read-only source remains readable and the store still fails at its
+original position. The [model](../proofs/saved_location.py) checks range
+and frame conditions, trap order and little-endian lanes, assuming the
+ordinary lookup contract and no intervening storage mutation.
+
+The LZ4 fixture exposed 16 pairs in compression and none in expansion.
+Each visit to compression block 13 removes one redundant allocation
+lookup, giving 1,080 fewer lookups in that block for this input. The
+candidate used the same baseline and driver as the copy measurements,
+with only location reuse added. The executable grew from 602,536 to
+606,872 bytes. One compiler run used 20.51 child CPU seconds with
+214,860 KiB peak RSS.
+
+The first trial used the 12-round settings above. The second compared
+only the generated executables over 24 rounds, reversing order every
+round and using 1,024 calls per process. Every output matched the native
+fixture. Cells show median child CPU µs per call and the observed range.
+
+| Operation | Rounds | Native | Copy prefix | Saved location |
+| --- | ---: | ---: | ---: | ---: |
+| Compress | 12 | 12.00 (4.19–133.13) | 422.13 (166.54–898.49) | 372.79 (102.26–789.97) |
+| Expand | 12 | 2.22 (0.58–5.98) | 66.89 (32.60–479.02) | 78.38 (38.07–589.46) |
+| Compress | 24 | — | 366.57 (98.75–636.91) | 216.37 (79.69–826.81) |
+| Expand | 24 | — | 66.56 (38.23–243.51) | 77.72 (39.70–379.79) |
+
+The candidate had lower compression times in 7 of 12 and 14 of 24
+paired rounds. Expansion medians increased despite an unchanged guest
+expansion path. These noisy timings leave the size of any speedup
+uncertain. Native code remains substantially faster.
+
+### Counting eliminated lookups
+
+The [source comparison](../scripts/count-saved-lookups.py) replaces every
+paired update with the corresponding ordinary load and store. It checks
+width, pointer and dispatch block and requires the reconstructed source
+to match all baseline lines after removing the helper. For a successful
+execution, every matched store necessarily addresses mutable storage.
+Its preceding load resolves a location once in either implementation.
+The rewritten store reuses that slot, saving one logical guest location
+lookup. Compiler optimizations may affect the number of CPU instructions.
+
+Keep two generated Rust files with the same driver and fixture, differing
+only in this optimization. Run the traced baseline once in each direction,
+checking each result against the native bytes before counting the traces.
+Use the same one-call driver as for the block-entry experiment above.
+
+```sh
+python3 scripts/count-saved-lookups.py --instrument before.rs > trace.rs
+rustc --edition=2024 -Funsafe-code -Dwarnings trace.rs -o trace
+./trace encode 1 > compressed 2> encode.log
+./trace decode 1 > expanded 2> decode.log
+cat expanded compressed | cmp - fixture
+python3 scripts/count-saved-lookups.py before.rs after.rs encode.log decode.log
+```
+
+The source comparison recovered all 16 original pairs. On the same
+4,096-byte input the trace counted 1,354 eliminated lookups per
+compression, with 1,080 in block 13 and 136, 71, 66 and one in the
+other four visited blocks. Expansion eliminated zero lookups. This
+count covers successful scalar stores in the traced execution only.
 
 ## Importing initialized buffers
 

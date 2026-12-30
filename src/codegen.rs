@@ -481,12 +481,22 @@ impl Default for Instance { fn default()->Self { Self::new() } }
     // Bound the size of each rustc MIR body for large Clang units.
     const GROUP: usize = 32;
     let mut copies = false;
+    let mut updates = false;
+    // Straight-line transforms can have thousands of instructions spread
+    // across just a few functions and relatively few branch targets.
     let split = module
         .functions
         .iter()
         .map(|f| f.blocks.len())
         .sum::<usize>()
-        > 256;
+        > 256
+        || module
+            .functions
+            .iter()
+            .flat_map(|f| &f.blocks)
+            .map(Vec::len)
+            .sum::<usize>()
+            > 4096;
     if split {
         s.push_str(
             r#"_=>return Err("unknown function"),};
@@ -579,6 +589,7 @@ impl Default for Instance { fn default()->Self { Self::new() } }
             if leaf.is_none() && phis == 2 && copy_loop::emit(&mut s, block, insts).is_some() {
                 copies = true;
             }
+            let mut store_pos = None;
             for (pos, inst) in insts.iter().enumerate().skip(phis) {
                 use Inst::*;
                 match *inst {
@@ -602,6 +613,18 @@ impl Default for Instance { fn default()->Self { Self::new() } }
                     StackArray(d, bytes, n) => writeln!(s, "r[{d}] = m.stack_array({bytes},{})?;", expr(n)),
                     StackSave(d) => writeln!(s, "r[{d}] = m.stack_save();"),
                     StackRestore(t) => writeln!(s, "m.stack_restore({},fr.mark)?;", expr(t)),
+                    Load(d, w, p)
+                        if split && leaf.is_none() && store_pos.is_none()
+                            && let Some(offset) = same_location(&insts[pos..], f.regs) =>
+                    {
+                        store_pos = Some(pos + offset);
+                        updates = true;
+                        writeln!(s, "let (_read,_slot)=read_for_update::<{}>(m,{})?; {}=_read;", w / 8, expr(p), dest(d))
+                    }
+                    Store(w, v, p) if store_pos == Some(pos) => {
+                        store_pos = None;
+                        writeln!(s, "write_update::<{}>(m,{},_slot,{})?;", w / 8, expr(p), expr(v))
+                    }
                     Load(d, w, p) => writeln!(s, "{} = m.load({}, {w})?;", dest(d), expr(p)),
                     Store(w, v, p) => writeln!(s, "m.store({}, {w}, {})?;", expr(p), expr(v)),
                     Gep(d, p, stride, w, i) => {
@@ -715,6 +738,9 @@ let mut child=Frame::new(id,count,m.mark());
     if !split {
         s.push_str(END);
     }
+    if updates {
+        s.push_str(include_str!("saved_location.rs"));
+    }
     if copies {
         s.push_str(include_str!("copy_prefix.rs"));
     }
@@ -744,6 +770,30 @@ fn local_edge(insts: &[Inst], target: usize) -> bool {
                     | Inst::RaiseTo(..)
             )
         })
+}
+
+// Only pure register operations and loads can intervene. In particular
+// no call, allocation, restore or storage update may invalidate the slot.
+// Track redefinitions explicitly, including in hand-built non-SSA modules.
+fn same_location(insts: &[Inst], regs: usize) -> Option<usize> {
+    use Inst::*;
+    let Load(dst, width @ (8 | 16 | 32 | 64), Val::Reg(ptr)) = *insts.first()? else {
+        return None;
+    };
+    if dst == ptr || dst >= regs || ptr >= regs {
+        return None;
+    }
+    for (index, inst) in insts.iter().enumerate().take(13).skip(1) {
+        if !block_locals::in_frame(inst, regs) {
+            return None;
+        }
+        match *inst {
+            Store(w, _, Val::Reg(p)) if w == width && p == ptr => return Some(index),
+            Bin(d, ..) | Cast(d, ..) | Gep(d, ..) | Load(d, ..) if d != ptr => {}
+            _ => break,
+        }
+    }
+    None
 }
 
 // Rust destructuring assignment evaluates the complete RHS before touching

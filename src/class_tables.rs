@@ -11,16 +11,20 @@ fn class_tables(input: &str) -> Parsed<std::borrow::Cow<'_, str>> {
     const EXTERNAL: &str = " = external global [0 x ptr]";
     const HEADER: &str = " = linkonce_odr dso_local constant ";
     let fail = || "unsupported C++ class metadata".to_string();
-    if !input.contains(CHILD) {
+    if !input.contains(ROOT) && !input.contains(CHILD) {
         return Ok(Cow::Borrowed(input));
     }
     let lines = || input.lines().map(|line| strip_comment(line).trim());
     // ABI symbol text in comments or string literals is ordinary data.
-    if !lines().any(|line| line.strip_suffix(EXTERNAL) == Some(CHILD)) {
+    let has_child = lines().any(|line| line.strip_suffix(EXTERNAL) == Some(CHILD));
+    if !has_child && !lines().any(|line| line.strip_suffix(EXTERNAL) == Some(ROOT)) {
         return Ok(Cow::Borrowed(input));
     }
     let mut descriptors = BTreeSet::new();
-    let mut expected = BTreeSet::from([format!("{ROOT}{EXTERNAL}"), format!("{CHILD}{EXTERNAL}")]);
+    let mut expected = BTreeSet::from([format!("{ROOT}{EXTERNAL}")]);
+    if has_child {
+        expected.insert(format!("{CHILD}{EXTERNAL}"));
+    }
     let mut parents = BTreeMap::new();
     let mut tables = BTreeMap::new();
     let mut methods = BTreeSet::new();
@@ -84,6 +88,9 @@ fn class_tables(input: &str) -> Parsed<std::borrow::Cow<'_, str>> {
             code.len() + 1
         ));
         let parent = if line.contains(CHILD) {
+            if !has_child {
+                return Err(fail());
+            }
             let base = line
                 .rsplit_once("ptr @_ZTI")
                 .and_then(|(_, s)| s.strip_suffix(" }, comdat, align 8"))
@@ -107,12 +114,26 @@ fn class_tables(input: &str) -> Parsed<std::borrow::Cow<'_, str>> {
             .iter()
             .map(String::as_str)
             .eq(descriptors.iter().copied())
-        || parents
-            .values()
-            .flatten()
-            .any(|base| parents.get(base) != Some(&None))
     {
         return Err(fail());
+    }
+    // Follow each single-parent chain to a root or a previously checked
+    // chain. A missing parent or cycle invalidates the complete metadata,
+    // even when none of the instantiated tables directly names that type.
+    let mut resolved = BTreeSet::new();
+    for &name in parents.keys() {
+        let mut path = BTreeSet::new();
+        let mut current = name;
+        while !resolved.contains(current) {
+            if !path.insert(current) {
+                return Err(fail());
+            }
+            let Some(parent) = *parents.get(current).ok_or_else(fail)? else {
+                break;
+            };
+            current = parent;
+        }
+        resolved.extend(path);
     }
     for (code, (_, slots)) in &tables {
         if !parents.contains_key(code)

@@ -1,0 +1,118 @@
+"""Check the resolved mutable byte windows of Machine::load and Machine::store."""
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+def extract(source):
+    # Start after address and permission checks. Preserve the order of the
+    # slice bindings and checked reads. Reject unrecognized fallback code.
+    def body(signature):
+        start, = re.findall(r"^    pub\(crate\) fn " + signature + r" (\{.*?^    \})",
+                            source, re.M | re.S)
+        return "".join(start.split())
+
+    load = body(r"load\(&mut self, ptr: u64, width: u32\) -> Trap<u64>")
+    store = body(r"store\(&mut self, ptr: u64, width: u32, value: u64\) -> Trap<\(\)>")
+    access = "letbytes=self.access(ptr,width.div_ceil(8)asusize)?;"
+    _, arms = load.split(access + 'letget=|b:&Option<u8>|b.ok_or("uninitializedbyte");matchbytes{')
+    writes = "{" + access + "match(width,bytes){"
+    orders = {}
+    for width in (8, 16, 32, 64):
+        names = "abcdefgh"[:width // 8]
+        head = f"[{','.join(names)}]ifwidth=={width}=>"
+        if width == 8:
+            read = "returnOk(get(a)?asu64),"
+            orders[width] = [0]
+            writes += "(8,[a])=>*a=Some(valueasu8),"
+        else:
+            start = f"u{width}::from_le_bytes(["
+            args = arms.split(start, 1)[1].split("])", 1)[0]
+            order = [names.index(c) for c in re.findall(r"get\(([a-h])\)\?", args)]
+            if len(order) != len(names) or args.rstrip(",") != ",".join(f"get({names[i]})?" for i in order):
+                raise ValueError(f"review {width}-bit load accessors")
+            orders[width] = order
+            cast = "asu64" if width < 64 else ""
+            expr = f"returnOk({start}{args}]){cast})"
+            read = expr + "," if width == 16 else "{" + expr + ";}"
+            word = "value" if width == 64 else f"(valueasu{width})"
+            writes += f"({width},b)=>b.copy_from_slice(&{word}.to_le_bytes().map(Some)),"
+        if not arms.startswith(head + read):
+            raise ValueError(f"review {width}-bit load arm")
+        arms = arms[len(head + read):]
+    writes += ("(_,b)=>{for(out,byte)inb.iter_mut().zip((value&mask(width)).to_le_bytes())"
+               "{*out=Some(byte)}}}Ok(())}")
+    if store != writes or arms != ("_=>{for(out,byte)inbuf.iter_mut().zip(bytes){*out=get(byte)?;}}}"
+                                  "Ok(u64::from_le_bytes(buf)&mask(width))}"):
+        raise ValueError("review window store or load fallback")
+    if "letmutbuf=[0;8];" not in load or source.count(
+            "u64::MAX.checked_shr(64u32.saturating_sub(w)).unwrap_or(0)") != 1:
+        raise ValueError("review zero padding and mask")
+    return orders
+
+
+def word(x):
+    return f"(_ bv{x} 64)"
+
+
+def lane(x, i):
+    return f"((_ extract {8*i+7} {8*i}) {x})"
+
+
+def packed(lanes):
+    result = lanes[0]
+    for high in lanes[1:]:
+        result = f"(concat {high} {result})"
+    return result
+
+
+def mismatch(width, orders, reverse=False, unmasked=False, skip_last=False):
+    n = (width + 7) // 8
+    mask = word((1 << width) - 1)
+    actual_mask = f"(bvlshr #xffffffffffffffff (bvsub (_ bv64 64) {word(width)}))"
+    order = orders.get(width, range(n))
+    ready = "(and " + " ".join(f"(= ((_ extract {i} {i}) init) #b1)" for i in order) + ")"
+    data = packed([lane("old", i) for i in order] + ["#x00"] * (8-n))
+    # The generic path masks after a zero-padded load and before a store.
+    value = "value"
+    if width not in orders:
+        data = f"(bvand {data} {actual_mask})"
+        if not unmasked:
+            value = f"(bvand value {actual_mask})"
+    written = [lane(value, i) for i in range(n)]
+    if reverse:
+        written.reverse()
+    result = packed(written + [lane("old", i) for i in range(n, 8)])
+    count = n - int(skip_last)
+    flags = packed(["#b1"] * count + [f"((_ extract {i} {i}) init)" for i in range(count, 8)])
+    keep = word((1 << 64) - (1 << (8*n)))
+    return f"""(or (distinct {ready} (= ((_ extract {n-1} 0) init) (_ bv{(1<<n)-1} {n})))
+             (and {ready} (distinct {data} (bvand old {mask})))
+             (distinct {flags} (bvor init (_ bv{(1<<n)-1} 8)))
+             (distinct {result} (bvor (bvand old {keep}) (bvand value {mask}))))"""
+
+
+def verify(source, solver):
+    orders = extract(source)
+    # Reversed and repeated operands exercise value and initialization checks.
+    swapped = extract(source.replace("get(a)?, get(b)?", "get(b)?, get(a)?", 1))
+    repeated = extract(source.replace("get(a)?, get(b)?", "get(a)?, get(a)?", 1))
+    tests = [mismatch(w, orders) for w in range(1, 65)]
+    tests += [mismatch(16, swapped), "(and (= old (_ bv0 64)) " + mismatch(16, repeated) + ")",
+              mismatch(64, orders, reverse=True), mismatch(13, orders, unmasked=True),
+              mismatch(32, orders, skip_last=True)]
+    script = """(set-logic QF_BV)
+(declare-const old (_ BitVec 64))
+(declare-const value (_ BitVec 64))
+(declare-const init (_ BitVec 8))
+"""
+    script += "".join(f"(push)\n(assert {q})\n(check-sat)\n(pop)\n" for q in tests)
+    answers = subprocess.check_output([solver, "-in"], input=script, text=True, timeout=120)
+    if answers.split() != ["unsat"] * 64 + ["sat"] * 5:
+        raise ValueError("review byte windows and negative controls")
+    print("64 width-specific byte windows and five negative controls verified")
+
+
+if __name__ == "__main__":
+    verify(Path("src/runtime.rs").read_text(), sys.argv[1])

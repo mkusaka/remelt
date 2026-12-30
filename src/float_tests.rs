@@ -234,6 +234,7 @@ fn decimal_conversion_uses_the_exact_end_pointer_and_fuel() {
         ("-0.", -0.0, 3),
         (" \t-90.0125E+1#", -900.125, 13),
         (".5e-1", 0.05, 5),
+        ("09e", 9.0, 2),
         ("09e-", 9.0, 2),
         ("09E+z", 9.0, 2),
         ("+1.E9x", 1e9, 5),
@@ -312,5 +313,12 @@ fn decimal_render_uses_rounded_exponent_and_checks_nul_space() {
         let mut m = Machine::new(500);
         let p = m.alloc(32).unwrap();
         assert!(m.number_io("%1.15g", p, x.to_bits()).is_err());
+    }
+}
+
+#[test]
+fn fpclass_rejects_non_float_widths() {
+    for width in [1, 16, 31, 33, 63] {
+        assert!(cmp("is.fpclass", width, 0, 1).is_err());
     }
 }

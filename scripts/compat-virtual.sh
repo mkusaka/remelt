@@ -26,8 +26,12 @@ struct Sum final: Base {
     using Base::Base;
     __attribute__((noinline)) int eval(int n) const override { return x+n; }
 };
-struct Product final: Base {
+struct Middle: Base {
     using Base::Base;
+    int bump(int n) override { return x+=2*n; }
+};
+struct Product final: Middle {
+    using Middle::Middle;
     __attribute__((noinline)) int eval(int n) const override { return x*n; }
     int bump(int n) override { return x-=n; }
 };
@@ -89,7 +93,8 @@ for rtti in -fno-rtti -frtti; do
     grep -q '^@_ZTV7Product =' linked.ll
     if [[ $rtti == -frtti ]]; then
         grep -q '^@_ZTI3Sum =' linked.ll
-        grep -q '^@_ZTI7Product =' linked.ll
+        grep -q '^@_ZTI7Product = .*ptr @_ZTI6Middle }' linked.ll
+        grep -q '^@_ZTI6Middle = .*ptr @_ZTI4Base }' linked.ll
     fi
     run_comparisons
     cd ..
