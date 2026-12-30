@@ -460,7 +460,7 @@ impl Decoder<'_, '_> {
         scalar: Option<Val>,
     ) -> Parsed<Inst> {
         let (shape, conditions) = if let Some(cond) = scalar {
-            let shape = c.shape()?;
+            let shape = c.operand_shape(true)?;
             (shape, vec![Some(cond); shape.n])
         } else {
             let mask = c.shape()?;
@@ -469,7 +469,7 @@ impl Decoder<'_, '_> {
             }
             let conditions = self.vector_operand(&mut c, mask)?;
             c.expect(",")?;
-            let shape = c.shape()?;
+            let shape = c.operand_shape(true)?;
             if mask.n != shape.n {
                 return Err("mask length mismatch".into());
             }
@@ -477,7 +477,7 @@ impl Decoder<'_, '_> {
         };
         let yes = self.vector_operand(&mut c, shape)?;
         c.expect(",")?;
-        if c.shape()? != shape {
+        if c.operand_shape(true)? != shape {
             return Err("vector select types differ".into());
         }
         let no = self.vector_operand(&mut c, shape)?;
@@ -586,7 +586,10 @@ impl Decoder<'_, '_> {
         mut c: Cursor<'_>,
         dst: Option<usize>,
     ) -> Parsed<Inst> {
-        let mut shape = c.operand_shape(matches!(op, "load" | "store" | "insertelement"))?;
+        let mut shape = c.operand_shape(matches!(
+            op,
+            "load" | "store" | "insertelement" | "extractelement" | "shufflevector" | "phi"
+        ))?;
         let Shape { n, w, .. } = shape;
         let mut lanes = Vec::with_capacity(n);
         match op {
@@ -746,7 +749,7 @@ impl Decoder<'_, '_> {
             "shufflevector" => {
                 let mut sources = self.vector_operand(&mut c, shape)?;
                 c.expect(",")?;
-                if c.shape()? != shape {
+                if c.operand_shape(true)? != shape {
                     return Err("shuffle operand shape mismatch".into());
                 }
                 sources.extend(self.vector_operand(&mut c, shape)?);

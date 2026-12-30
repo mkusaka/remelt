@@ -1338,12 +1338,8 @@ impl Decoder<'_, '_> {
         }
         let s = c.next()?;
         match (ty, s) {
-            (Ty::Ptr, "\x01tolower") => {
-                let slot = self
-                    .constants
-                    .len()
-                    .checked_sub(1)
-                    .ok_or("missing lowercase table")?;
+            (Ty::Ptr, "\x01tolower" | "\x01ctype_b") => {
+                let &slot = self.globals.get(s).ok_or("missing ctype table")?;
                 Ok(Val::Imm((0x8000_0000u64 + slot as u64) << 32))
             }
             (Ty::Ptr | Ty::Addr1, "null") => Ok(Val::Imm(0)),
@@ -3153,11 +3149,14 @@ pub fn parse_with_guest_globals(input: &str, symbols: &[&str]) -> Parsed<Module>
         }
     }
     let sysv = sysv == Some(true) && lp64;
-    if bodies[original_functions..]
-        .iter()
-        .any(|b| b.sig.name == "__ctype_tolower_loc")
-    {
-        install_lowercase(&mut globals, writable.len(), budget)?;
+    for body in &bodies[original_functions..] {
+        install_ctype(
+            body.sig.name,
+            &mut globals,
+            writable.len(),
+            &mut budget,
+            &mut global_ids,
+        )?;
     }
     let number_declarations = variadic::number_declarations(input);
     if uses_spaces && !(sysv && flat_layout) {

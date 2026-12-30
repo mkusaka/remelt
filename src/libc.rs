@@ -31,6 +31,10 @@ entry:
     const CTYPE: &str = "define ptr @__ctype_tolower_loc() {
 entry:
   ret ptr \x01tolower
+}
+define ptr @__ctype_b_loc() {
+entry:
+  ret ptr \x01ctype_b
 }";
     const DECIMAL: &str = "define double @strtod(ptr %s, ptr %end) {
 entry:
@@ -73,7 +77,7 @@ entry:
         };
         let name = name.trim_end();
         if (hooks.contains(name)
-            || (linux_gnu && name == "__ctype_tolower_loc")
+            || (linux_gnu && matches!(name, "__ctype_tolower_loc" | "__ctype_b_loc"))
             || matches!(
                 name,
                 "memcpy"
@@ -166,25 +170,69 @@ fn libc_signature(decl: &str, sig: &Signature<'_>) -> Parsed<bool> {
     Ok(c.take(")"))
 }
 
-// The glibc C locale indexes a 384-entry table at its 128th offset.
-// Entries -128 through -2 map signed char values back to unsigned bytes.
-// EOF (-1) is distinct. Neither guest allocation points into host libc.
-fn install_lowercase(globals: &mut Vec<Vec<u8>>, writable: usize, budget: usize) -> Parsed<()> {
-    if globals.len() + writable > 1022 || budget < 384 * 4 + 8 {
-        return Err("lowercase table exceeds global budget".into());
+// glibc stores the classification bits in network byte order. The C
+// locale leaves every non-ASCII byte, including EOF, unclassified.
+fn class_bits(c: u8) -> [u8; 2] {
+    let flags = [
+        c.is_ascii_uppercase(),
+        c.is_ascii_lowercase(),
+        c.is_ascii_alphabetic(),
+        c.is_ascii_digit(),
+        c.is_ascii_hexdigit(),
+        matches!(c, b' ' | 9..=13),
+        matches!(c, b' '..=b'~'),
+        c.is_ascii_graphic(),
+        matches!(c, b' ' | b'\t'),
+        c.is_ascii_control(),
+        c.is_ascii_punctuation(),
+        c.is_ascii_alphanumeric(),
+    ];
+    flags
+        .into_iter()
+        .enumerate()
+        .fold(0u16, |bits, (i, set)| bits | (u16::from(set) << i))
+        .to_be_bytes()
+}
+
+// Both tables are indexed from -128 to 255 through a guest pointer cell.
+// Negative indices -128..=-2 map to the corresponding unsigned byte.
+// EOF (-1) is distinct in the lowercase mapping.
+fn install_ctype(
+    name: &str,
+    globals: &mut Vec<Vec<u8>>,
+    writable: usize,
+    budget: &mut usize,
+    ids: &mut BTreeMap<&str, usize>,
+) -> Parsed<()> {
+    let (cell, width, table): (_, u64, Vec<u8>) = match name {
+        "__ctype_b_loc" => (
+            "\x01ctype_b",
+            2,
+            (-128i32..256).flat_map(|n| class_bits(n as u8)).collect(),
+        ),
+        "__ctype_tolower_loc" => (
+            "\x01tolower",
+            4,
+            (-128i32..256)
+                .flat_map(|n| {
+                    let mapped = if n == -1 {
+                        -1
+                    } else {
+                        i32::from((n as u8).to_ascii_lowercase())
+                    };
+                    mapped.to_le_bytes()
+                })
+                .collect(),
+        ),
+        _ => return Ok(()),
+    };
+    if globals.len() + writable > 1022 || *budget < table.len() + 8 {
+        return Err("ctype table exceeds global budget".into());
     }
-    let address = ((0x8000_0000u64 + globals.len() as u64) << 32) + 128 * 4;
-    let table = (-128i32..256)
-        .flat_map(|n| {
-            let mapped = if n == -1 {
-                -1
-            } else {
-                i32::from((n as u8).to_ascii_lowercase())
-            };
-            mapped.to_le_bytes()
-        })
-        .collect();
+    *budget -= table.len() + 8;
+    let address = ((0x8000_0000u64 + globals.len() as u64) << 32) + 128 * width;
     globals.push(table);
+    ids.insert(cell, globals.len());
     globals.push(address.to_le_bytes().to_vec());
     Ok(())
 }

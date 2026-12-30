@@ -452,3 +452,72 @@ unsigned more(unsigned a){return a+3;}
         |i| 2 * i + 4,
     );
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn pointer_lanes_keep_the_selected_allocation() {
+    let source = include_str!("new_ir/pointer_lanes.ll");
+    for bad in [
+        source.replace("phi <2 x ptr>", "phi <2 x i64>"),
+        source.replace("extractelement <2 x ptr>", "extractelement <2 x i64>"),
+        source.replace("<2 x ptr> %pair, <2 x i32>", "<2 x i64> %pair, <2 x i32>"),
+        source.replace(
+            "<2 x ptr> %chosen, <2 x ptr>",
+            "<2 x ptr> %chosen, <2 x i64>",
+        ),
+    ] {
+        assert!(parser::parse(&bad).is_err());
+    }
+    let dir = env::temp_dir().join(format!("remelt-lanes-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let w = Workspace(dir);
+    fs::write(w.0.join("input.ll"), source).unwrap();
+    fs::write(
+        w.0.join("client.c"),
+        r#"
+#include <stdio.h>
+unsigned probe(unsigned);
+int main(void) { for(unsigned x=0;x<256;++x) printf("%u\n", probe(x)); }
+"#,
+    )
+    .unwrap();
+    w.run(
+        Command::new(env::var_os("CLANG").unwrap_or_else(|| "clang".into())).args([
+            "-O2",
+            "input.ll",
+            "client.c",
+            "-fuse-ld=mold",
+            "-o",
+            "native",
+        ]),
+    );
+    let bytes = w.run(&mut Command::new(w.0.join("native")));
+    let mut m = parser::parse(source).unwrap();
+    for optimized in [false, true] {
+        if optimized {
+            opt::promote(&mut m);
+            opt::narrow_unsigned(&mut m);
+            opt::fold(&mut m);
+        }
+        let mut results = String::new();
+        for x in 0..256 {
+            let result = interpreter::run(&m, "probe", &[x], 500).unwrap();
+            writeln!(results, "{result}").unwrap();
+        }
+        assert_eq!(results.as_bytes(), bytes);
+        let mut rust = codegen::generate(&m).unwrap();
+        rust.push_str(
+            r#"fn main(){for x in 0..256 {println!("{}",run("probe",&[x],500).unwrap());}}"#,
+        );
+        fs::write(w.0.join("client.rs"), rust).unwrap();
+        w.run(Command::new("rustc").args([
+            "--edition=2024",
+            "client.rs",
+            "-C",
+            "link-arg=-fuse-ld=mold",
+            "-o",
+            "guest",
+        ]));
+        assert_eq!(w.run(&mut Command::new(w.0.join("guest"))), bytes);
+    }
+}

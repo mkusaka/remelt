@@ -100,3 +100,5 @@ jobs:
         run: bash scripts/compat-virtual.sh --all
       - name: Compare QOI memory encoding and decoding
         run: bash scripts/compat-qoi.sh --all
+      - name: Compare inih callbacks and guest C locale tables
+        run: bash scripts/compat-inih.sh --all

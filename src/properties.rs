@@ -361,3 +361,31 @@ fn signed_offsets_preserve_identity_and_reject_wraparound() {
         }
     }
 }
+
+#[test]
+fn unaligned_word_paths_preserve_byte_order_and_error_priority() {
+    for width in 1..=64u32 {
+        let n = width.div_ceil(8) as usize;
+        let mut m = Machine::new(10_000);
+        let p = m.alloc((n + 2) as u64).unwrap();
+        let value = 0x9ac3_8d17_004f_82ff;
+        let expected = value & mask(width);
+        m.store(p, 8, 0xab).unwrap();
+        assert_eq!(m.load(p + 3, width), Err("out of bounds"));
+        assert_eq!(m.store(p + 3, width, value), Err("out of bounds"));
+        for i in 1..=n {
+            assert_eq!(m.load(p + i as u64, 8), Err("uninitialized byte"));
+        }
+        m.store(p + 1 + n as u64, 8, 0xcd).unwrap();
+        m.store(p + 1, width, value).unwrap();
+        assert_eq!(m.load(p + 1, width), Ok(expected));
+        assert_eq!(m.load(p, 8), Ok(0xab));
+        assert_eq!(m.load(p + 1 + n as u64, 8), Ok(0xcd));
+        for i in 0..n {
+            assert_eq!(m.load(p + 1 + i as u64, 8), Ok((expected >> (8 * i)) & 255));
+            m.access(p + 1, n).unwrap()[i] = None;
+            assert_eq!(m.load(p + 1, width), Err("uninitialized byte"));
+            m.store(p + 1, width, value).unwrap();
+        }
+    }
+}

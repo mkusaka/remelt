@@ -136,11 +136,10 @@ cat >> borrowed.rs <<'RS'
 
 #[kani::proof]
 #[kani::unwind(24)]
-fn borrowed_word_checks_address_and_budget() {
+fn borrowed_word_positioned_base() {
     let bytes: [u8; 3] = kani::any();
     let ptr: u64 = kani::any();
     let fuel: u64 = kani::any();
-    let result = direct_buffer("peek", &bytes, &[ptr], fuel).unwrap();
     // Slot one receives the base, regardless of the unused first argument.
     let positioned = direct_positioned::<1>("peek", &bytes, &[ptr], fuel).unwrap();
     if fuel < 8 {
@@ -148,15 +147,49 @@ fn borrowed_word_checks_address_and_budget() {
     } else {
         assert_eq!(positioned, Ok(u64::from(u16::from_le_bytes([bytes[0], bytes[1]]))));
     }
+}
+
+#[kani::proof]
+#[kani::unwind(24)]
+fn borrowed_word_invalid_position() {
+    let bytes: [u8; 3] = kani::any();
+    let ptr: u64 = kani::any();
+    let fuel: u64 = kani::any();
     // Position validation follows the input charge and precedes the load.
     let invalid = direct_positioned::<2>("peek", &bytes, &[ptr], fuel).unwrap();
     assert_eq!(invalid, Err(if fuel < 3 { "out of fuel" } else { "argument count" }));
+}
+
+#[kani::proof]
+#[kani::unwind(24)]
+fn borrowed_word_positioned_result() {
+    let bytes: [u8; 3] = kani::any();
+    let ptr: u64 = kani::any();
+    let fuel: u64 = kani::any();
+    let result = direct_buffer("peek", &bytes, &[ptr], fuel).unwrap();
     // A non-leading token must leave the address in slot zero unchanged.
     // The returned word is the base token on success, with identical traps.
     let positioned = direct_positioned::<1>("after", &bytes, &[ptr], fuel);
     assert_eq!(positioned, Some(result.map(|_| 1u64 << 32)));
+}
+
+#[kani::proof]
+#[kani::unwind(24)]
+fn borrowed_word_region_scalar() {
+    let bytes: [u8; 3] = kani::any();
+    let ptr: u64 = kani::any();
+    let fuel: u64 = kani::any();
+    let result = direct_buffer("peek", &bytes, &[ptr], fuel).unwrap();
     let args = [RegionArg::Offset(0), RegionArg::Scalar(ptr)];
     assert_eq!(direct_region::<false>("peek", &bytes, &args, fuel), Some(result));
+}
+
+#[kani::proof]
+#[kani::unwind(24)]
+fn borrowed_word_region_result() {
+    let bytes: [u8; 3] = kani::any();
+    let ptr: u64 = kani::any();
+    let fuel: u64 = kani::any();
     let ret: u64 = kani::any();
     let args = [RegionArg::Scalar(ptr), RegionArg::Scalar(ret)];
     let returned = direct_region::<true>("after", &bytes, &args, fuel).unwrap();
@@ -175,7 +208,25 @@ fn borrowed_word_checks_address_and_budget() {
     } else {
         assert_eq!(returned, Ok(if ret == 0 { u64::MAX } else { ret as u32 as u64 }));
     }
+}
+
+#[kani::proof]
+#[kani::unwind(24)]
+fn borrowed_word_public_buffer() {
+    let bytes: [u8; 3] = kani::any();
+    let ptr: u64 = kani::any();
+    let fuel: u64 = kani::any();
+    let result = direct_buffer("peek", &bytes, &[ptr], fuel).unwrap();
     assert_eq!(buffer_0(&bytes, &[ptr], fuel), result);
+}
+
+#[kani::proof]
+#[kani::unwind(24)]
+fn borrowed_word_checks_address_and_budget() {
+    let bytes: [u8; 3] = kani::any();
+    let ptr: u64 = kani::any();
+    let fuel: u64 = kani::any();
+    let result = direct_buffer("peek", &bytes, &[ptr], fuel).unwrap();
     let id = ptr >> 32;
     let off = ptr as u32;
     if fuel < 5 {
@@ -220,33 +271,94 @@ cat > division.rs <<'RS'
 mod plain;
 mod optimized;
 
+// Both instructions are charged before division, even on a trap.
+// Each exported entry has the same full input domain and unwind bound.
+fn expected(fuel: u64, value: Option<u8>, trap: &'static str) -> Result<u64, &'static str> {
+    if fuel < 2 {
+        Err("out of fuel")
+    } else {
+        value.map(u64::from).ok_or(trap)
+    }
+}
+
 #[kani::proof]
 #[kani::unwind(32)]
-fn variable_byte_division_and_remainder() {
+fn variable_byte_udiv_plain() {
     let args: [u64; 2] = kani::any();
     let fuel: u64 = kani::any();
     let (a, b) = (args[0] as u8, args[1] as u8);
-    let (x, y) = (a as i8, b as i8);
-    // Both instructions are charged before division, even on a trap.
-    let expected = |value: Option<u8>, trap: &'static str| {
-        if fuel < 2 {
-            Err("out of fuel")
-        } else {
-            value.map(u64::from).ok_or(trap)
-        }
-    };
-    let uq = expected(a.checked_div(b), "division by zero");
-    let ur = expected(a.checked_rem(b), "division by zero");
-    let sq = expected(x.checked_div(y).map(|v| v as u8), "invalid signed division");
-    let sr = expected(x.checked_rem(y).map(|v| v as u8), "invalid signed division");
-    assert_eq!(plain::entry_0(&args, fuel), uq);
-    assert_eq!(plain::entry_1(&args, fuel), ur);
-    assert_eq!(plain::entry_2(&args, fuel), sq);
-    assert_eq!(plain::entry_3(&args, fuel), sr);
-    assert_eq!(optimized::entry_0(&args, fuel), uq);
-    assert_eq!(optimized::entry_1(&args, fuel), ur);
-    assert_eq!(optimized::entry_2(&args, fuel), sq);
-    assert_eq!(optimized::entry_3(&args, fuel), sr);
+    let value = a.checked_div(b);
+    assert_eq!(plain::entry_0(&args, fuel), expected(fuel, value, "division by zero"));
+}
+
+#[kani::proof]
+#[kani::unwind(32)]
+fn variable_byte_urem_plain() {
+    let args: [u64; 2] = kani::any();
+    let fuel: u64 = kani::any();
+    let (a, b) = (args[0] as u8, args[1] as u8);
+    let value = a.checked_rem(b);
+    assert_eq!(plain::entry_1(&args, fuel), expected(fuel, value, "division by zero"));
+}
+
+#[kani::proof]
+#[kani::unwind(32)]
+fn variable_byte_sdiv_plain() {
+    let args: [u64; 2] = kani::any();
+    let fuel: u64 = kani::any();
+    let (a, b) = (args[0] as i8, args[1] as i8);
+    let value = a.checked_div(b).map(|v| v as u8);
+    assert_eq!(plain::entry_2(&args, fuel), expected(fuel, value, "invalid signed division"));
+}
+
+#[kani::proof]
+#[kani::unwind(32)]
+fn variable_byte_srem_plain() {
+    let args: [u64; 2] = kani::any();
+    let fuel: u64 = kani::any();
+    let (a, b) = (args[0] as i8, args[1] as i8);
+    let value = a.checked_rem(b).map(|v| v as u8);
+    assert_eq!(plain::entry_3(&args, fuel), expected(fuel, value, "invalid signed division"));
+}
+
+#[kani::proof]
+#[kani::unwind(32)]
+fn variable_byte_udiv_optimized() {
+    let args: [u64; 2] = kani::any();
+    let fuel: u64 = kani::any();
+    let (a, b) = (args[0] as u8, args[1] as u8);
+    let value = a.checked_div(b);
+    assert_eq!(optimized::entry_0(&args, fuel), expected(fuel, value, "division by zero"));
+}
+
+#[kani::proof]
+#[kani::unwind(32)]
+fn variable_byte_urem_optimized() {
+    let args: [u64; 2] = kani::any();
+    let fuel: u64 = kani::any();
+    let (a, b) = (args[0] as u8, args[1] as u8);
+    let value = a.checked_rem(b);
+    assert_eq!(optimized::entry_1(&args, fuel), expected(fuel, value, "division by zero"));
+}
+
+#[kani::proof]
+#[kani::unwind(32)]
+fn variable_byte_sdiv_optimized() {
+    let args: [u64; 2] = kani::any();
+    let fuel: u64 = kani::any();
+    let (a, b) = (args[0] as i8, args[1] as i8);
+    let value = a.checked_div(b).map(|v| v as u8);
+    assert_eq!(optimized::entry_2(&args, fuel), expected(fuel, value, "invalid signed division"));
+}
+
+#[kani::proof]
+#[kani::unwind(32)]
+fn variable_byte_srem_optimized() {
+    let args: [u64; 2] = kani::any();
+    let fuel: u64 = kani::any();
+    let (a, b) = (args[0] as i8, args[1] as i8);
+    let value = a.checked_rem(b).map(|v| v as u8);
+    assert_eq!(optimized::entry_3(&args, fuel), expected(fuel, value, "invalid signed division"));
 }
 RS
 RUSTFLAGS=--edition=2024 "$verifier" --output-format terse division.rs

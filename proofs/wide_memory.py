@@ -89,15 +89,38 @@ def runtime(source):
         i32::try_from(sum)""")
     require(source, "Ok(pack(ptr, offset as u32))")
     require(source, "(ptr & 0xffff_ffff_0000_0000u64) | (offset as u64)")
-    require(source, """for (out, byte) in buf.iter_mut()
-        .zip(self.access(ptr, width.div_ceil(8) as usize)?) {
-        *out = byte.ok_or("uninitialized byte")?;
-    }
-    Ok(u64::from_le_bytes(buf) & mask(width))""")
-    require(source, """for (out, byte) in self.access(ptr, width.div_ceil(8) as usize)?
-        .iter_mut().zip((value & mask(width)).to_le_bytes()) {
-        *out = Some(byte);
-    }""")
+    # Match every arm in order, including the checked partial-width path.
+    # The symbolic two-word execution below uses the full-width arm.
+    require(source, """let bytes = self.access(ptr, width.div_ceil(8) as usize)?;
+        let get = |b: &Option<u8>| b.ok_or("uninitialized byte");
+        match bytes {
+            [a] if width == 8 => return Ok(get(a)? as u64),
+            [a,b] if width == 16 => return Ok(u16::from_le_bytes([get(a)?,get(b)?]) as u64),
+            [a,b,c,d] if width == 32 => {
+                return Ok(u32::from_le_bytes([get(a)?,get(b)?,get(c)?,get(d)?]) as u64);
+            }
+            [a,b,c,d,e,f,g,h] if width == 64 => {
+                return Ok(u64::from_le_bytes([get(a)?,get(b)?,get(c)?,get(d)?,
+                    get(e)?,get(f)?,get(g)?,get(h)?,]));
+            }
+            _ => {
+                for (out, byte) in buf.iter_mut().zip(bytes) { *out = get(byte)?; }
+            }
+        }
+        Ok(u64::from_le_bytes(buf) & mask(width))""")
+    require(source, """let bytes = self.access(ptr, width.div_ceil(8) as usize)?;
+        match (width,bytes) {
+            (8,[a]) => *a = Some(value as u8),
+            (16,b) => b.copy_from_slice(&(value as u16).to_le_bytes().map(Some)),
+            (32,b) => b.copy_from_slice(&(value as u32).to_le_bytes().map(Some)),
+            (64,b) => b.copy_from_slice(&value.to_le_bytes().map(Some)),
+            (_,b) => {
+                for (out,byte) in b.iter_mut().zip((value & mask(width)).to_le_bytes()) {
+                    *out = Some(byte)
+                }
+            }
+        }
+        Ok(())""")
     require(source, "u64::MAX.checked_shr(64u32.saturating_sub(w)).unwrap_or(0)")
 
 

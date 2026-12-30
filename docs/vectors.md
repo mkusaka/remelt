@@ -24,7 +24,8 @@ to the Rust compiler.
 | Memory | Plain load and store using consecutive little-endian lanes of at least eight bits, or 8 or 16 packed i1 lanes |
 
 Fixed vectors of one through sixteen default-address-space `ptr` lanes
-support plain loads and stores, `insertelement`, `zeroinitializer` and
+support plain loads and stores, `insertelement`, `extractelement`,
+`shufflevector`, scalar or masked `select`, PHIs, `zeroinitializer` and
 `icmp eq` or `icmp ne`. Comparisons use scalar pointer equality in each
 lane and return an i1 mask. Ordered comparisons and reinterpretation as
 integer lanes remain unsupported. A load snapshots all lanes before a
@@ -199,3 +200,17 @@ An unselected poison lane may remain unused, including through a scalar
 select. The usual eager guards still apply to index computations and other
 consumers. Constant out-of-range indices fail during parsing. The fixed
 lane limit also bounds the number of comparisons and selects.
+
+### Pointer lane routing
+
+The [routing fixture](../tests/new_ir/pointer_lanes.ll) creates two
+allocations, reverses their order, applies scalar and per-lane selection,
+joins two paths with a vector PHI and dereferences a dynamic lane.
+The native comparison runs 256 inputs under Clang, the interpreter and
+standalone generated Rust. The [symbolic check](../proofs/pointer_mask.py)
+reads the emitted assignments for this fixture and checks which allocation
+reaches the load for all 32-bit inputs and arbitrary distinct non-null
+allocation tokens. Changing the branch threshold, lane bit, selected
+pointer or poison guard must yield a counterexample. This assumes
+successful allocation, sufficient fuel and the documented memory model.
+It checks the chosen address before the load, not the native allocator.

@@ -237,6 +237,17 @@ impl Machine {
         Ok(u64::from(id) << 32)
     }
 
+    // Keep the stack search and heap map out of the common dense path.
+    // Compacted or sparse storage still resolves through the original maps.
+    #[inline(never)]
+    fn lookup_slot(&self, id: u32) -> Trap<usize> {
+        match self.stack.binary_search_by_key(&id, |item| item.0) {
+            Ok(i) => Ok(self.stack[i].1),
+            Err(_) => self.heap.get(&id).copied().ok_or("invalid allocation"),
+        }
+    }
+
+    #[inline(always)]
     fn locate(&self, ptr: u64, n: usize) -> Trap<(usize, std::ops::Range<usize>)> {
         let id = (ptr >> 32) as u32;
         if readonly_id(id) {
@@ -250,10 +261,7 @@ impl Machine {
         let index = if index < self.storage.len() && self.storage[index].id == id {
             index
         } else {
-            match self.stack.binary_search_by_key(&id, |item| item.0) {
-                Ok(i) => self.stack[i].1,
-                Err(_) => *self.heap.get(&id).ok_or("invalid allocation")?,
-            }
+            self.lookup_slot(id)?
         };
         let end = offset.checked_add(n).ok_or("out of bounds")?;
         if end > self.storage[index].bytes.len() {
@@ -360,22 +368,50 @@ impl Machine {
                 .copy_from_slice(source);
             return Ok(u64::from_le_bytes(buf) & mask(width));
         }
-        for (out, byte) in buf
-            .iter_mut()
-            .zip(self.access(ptr, width.div_ceil(8) as usize)?)
-        {
-            *out = byte.ok_or("uninitialized byte")?;
+        // Resolve the complete range before testing any initialization bit.
+        // Fixed-width arms expose the byte order to the optimizer without
+        // alignment assumptions. Partial-width loads keep the final mask.
+        let bytes = self.access(ptr, width.div_ceil(8) as usize)?;
+        let get = |b: &Option<u8>| b.ok_or("uninitialized byte");
+        match bytes {
+            [a] if width == 8 => return Ok(get(a)? as u64),
+            [a, b] if width == 16 => return Ok(u16::from_le_bytes([get(a)?, get(b)?]) as u64),
+            [a, b, c, d] if width == 32 => {
+                return Ok(u32::from_le_bytes([get(a)?, get(b)?, get(c)?, get(d)?]) as u64);
+            }
+            [a, b, c, d, e, f, g, h] if width == 64 => {
+                return Ok(u64::from_le_bytes([
+                    get(a)?,
+                    get(b)?,
+                    get(c)?,
+                    get(d)?,
+                    get(e)?,
+                    get(f)?,
+                    get(g)?,
+                    get(h)?,
+                ]));
+            }
+            _ => {
+                for (out, byte) in buf.iter_mut().zip(bytes) {
+                    *out = get(byte)?;
+                }
+            }
         }
         Ok(u64::from_le_bytes(buf) & mask(width))
     }
 
     pub(crate) fn store(&mut self, ptr: u64, width: u32, value: u64) -> Trap<()> {
-        for (out, byte) in self
-            .access(ptr, width.div_ceil(8) as usize)?
-            .iter_mut()
-            .zip((value & mask(width)).to_le_bytes())
-        {
-            *out = Some(byte);
+        let bytes = self.access(ptr, width.div_ceil(8) as usize)?;
+        match (width, bytes) {
+            (8, [a]) => *a = Some(value as u8),
+            (16, b) => b.copy_from_slice(&(value as u16).to_le_bytes().map(Some)),
+            (32, b) => b.copy_from_slice(&(value as u32).to_le_bytes().map(Some)),
+            (64, b) => b.copy_from_slice(&value.to_le_bytes().map(Some)),
+            (_, b) => {
+                for (out, byte) in b.iter_mut().zip((value & mask(width)).to_le_bytes()) {
+                    *out = Some(byte)
+                }
+            }
         }
         Ok(())
     }

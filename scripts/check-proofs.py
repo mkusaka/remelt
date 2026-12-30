@@ -62,4 +62,8 @@ for name in sorted(tracked):
     functions = re.findall(r"^ *(?:pub\(crate\) )?(?:proof )?fn (?!main\()(\w+)(?:<[^>]+>)?\(", unit, re.M)
     if not functions or functions != entries[name]["functions"]:
         raise SystemExit(f"review Verus functions in {name}: {functions}")
-print(f"Reviewed {len(sources)} sources, {sum(map(len,kani.values()))} Kani harnesses and {len(tracked)} Verus units")
+obligations = sum(entries[name]["verified_obligations"] for name in tracked)
+runs = sum(prop.get("runs", 1) for suite in inventory["suites"]
+           if suite["tool"].startswith("Kani") for prop in suite["properties"])
+print(f"Reviewed {len(sources)} sources. Expected {sum(map(len, kani.values()))} Kani harnesses "
+      f"in {runs} executions and {obligations} Verus obligations in {len(tracked)} units.")

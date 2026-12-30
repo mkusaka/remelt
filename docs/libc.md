@@ -226,6 +226,10 @@ On the x86-64 Linux GNU target, a matching declaration of
 negative indices. Entries -128 to -2 map to unsigned bytes, -1 stays
 EOF, and only ASCII A to Z change among nonnegative indices. Both
 objects count against the normal global count and byte limits.
+A matching `__ctype_b_loc` declaration installs its own cell and
+384-entry classification table with 16-bit flags in network byte order.
+Non-ASCII input has no flags in this locale. The [inih comparison](inih.md)
+checks the complete contents of both tables against glibc.
 The separate tolower helper accepts the C domain of unsigned bytes and EOF.
 Changing locale and replacing the pointer cell are unsupported.
 

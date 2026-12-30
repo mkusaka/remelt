@@ -210,3 +210,32 @@ one-thread compilation settings as the register-prefix experiment.
 All four executables matched native output for both operations. Each
 row is a single compiler run on a busy host. These figures describe
 build cost and file size. They do not measure codec throughput.
+
+## Guest word accesses
+
+The next comparison changes only the runtime in the LZ4 generated
+source. It keeps the dense allocation check inline, moving the sparse
+lookup into a separate function. Loads and stores of 8, 16, 32 and 64
+bits use fixed byte counts after the ordinary guest range check. The
+load still checks initialization of each byte. Other widths retain
+their mask and byte loop.
+
+Both generated executables use the one-thread optimized settings above.
+The linked size increased from 584,480 to 599,616 bytes. The ordinary
+`bench-codecs.py` runtime comparison provides the same fixture and driver.
+For this trial all processes were pinned to one logical CPU. Each row
+shows the median child CPU time in µs per call and the observed range
+over 12 rounds. The execution order reversed every round. The first
+trial ran only the generated executables. The second included the native
+reference. Every batch matched the native output bytes.
+
+| Operation | Generated calls per batch | Frame locals | With word paths | Native, 16,384 calls |
+| --- | ---: | ---: | ---: | ---: |
+| Compress | 512 | 423.38 (151.88–1,237.30) | 251.28 (128.95–752.03) | — |
+| Expand | 512 | 168.76 (64.67–360.10) | 118.75 (39.63–293.72) | — |
+| Compress | 128 | 908.70 (219.82–1,612.51) | 817.92 (222.84–1,554.36) | 12.98 (5.70–29.33) |
+| Expand | 128 | 308.87 (62.60–642.23) | 194.66 (39.02–508.70) | 2.28 (0.58–7.07) |
+
+The medians improved in both trials, but the ranges overlap on this
+busy host. The native performance gap remains large. These results
+include buffer staging and apply to the measured LZ4 case only.

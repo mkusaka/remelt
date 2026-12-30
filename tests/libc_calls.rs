@@ -825,3 +825,52 @@ fn reject_set_scan_stops_before_an_unneeded_read() {
     }
     assert!(parser::parse(&ir.replace("declare i64", "declare i32")).is_err());
 }
+
+#[test]
+fn c_locale_classification_is_bounded_and_separate_from_lowercase() {
+    let ir = r#"target triple = "x86_64-pc-linux-gnu"
+declare ptr @__ctype_b_loc()
+define i16 @class(i32 %index) {
+  %cell = call ptr @__ctype_b_loc()
+  %base = load ptr, ptr %cell
+  %entry = getelementptr i16, ptr %base, i32 %index
+  %value = load i16, ptr %entry
+  ret i16 %value
+}"#;
+    let both = format!("{ir}\ndeclare ptr @__ctype_tolower_loc()");
+    for input in [ir, &both] {
+        let mut m = parser::parse(input).unwrap();
+        for _ in 0..2 {
+            for (i, bits) in [
+                (-128i32, 0),
+                (-1, 0),
+                (0, 2),
+                (9, 0x2003),
+                (11, 0x2002),
+                (32, 0x6001),
+                (33, 0xc004),
+                (48, 0xd808),
+                (65, 0xd508),
+                (103, 0xc608),
+                (127, 2),
+                (128, 0),
+                (255, 0),
+            ] {
+                assert_eq!(
+                    interpreter::run(&m, "class", &[u64::from(i as u32)], 4096),
+                    Ok(bits)
+                );
+            }
+            for i in [-129i32, 256] {
+                assert!(interpreter::run(&m, "class", &[u64::from(i as u32)], 4096).is_err());
+            }
+            opt::fold(&mut m);
+        }
+    }
+    let write = ir.replace("%value = load", "store i16 0, ptr %entry\n  %value = load");
+    assert!(interpreter::run(&parser::parse(&write).unwrap(), "class", &[9], 4096).is_err());
+    assert!(parser::parse(&ir.replace("linux-gnu", "linux-musl")).is_err());
+    assert!(parser::parse(&ir.replace("declare ptr", "declare i32")).is_err());
+    let huge = format!("{both}\n@big = internal global [1047000 x i8] zeroinitializer");
+    assert!(parser::parse(&huge).unwrap_err().contains("global budget"));
+}

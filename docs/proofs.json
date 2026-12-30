@@ -259,13 +259,78 @@
           "unwind": 12
         },
         {
-          "name": "borrowed_word_checks_address_and_budget",
-          "scope": "Generated i16 little-endian borrowed load on three arbitrary bytes, arbitrary u64 pointer, checked pointer result and fuel. Check ID, null, offset, both scalar positions, input, block and output charges. Check the buffer in slot one with an arbitrary address in slot zero.",
+          "name": "borrowed_word_positioned_base",
+          "scope": "Generated i16 load on three arbitrary bytes, a u64 address and u64 fuel. Loading at the base in slot one ignores slot zero and charges all eight units.",
           "unwind": 24
         },
         {
-          "name": "variable_byte_division_and_remainder",
-          "scope": "Generated udiv, urem, sdiv and srem on two i8 arguments in both emission modes. Any two u64 input words and u64 budget. Check low-byte results, signed overflow, zero divisors and fuel precedence.",
+          "name": "borrowed_word_invalid_position",
+          "scope": "Generated i16 load on three arbitrary bytes, a u64 address and u64 fuel. Invalid position follows the three-byte input charge and precedes the load.",
+          "unwind": 24
+        },
+        {
+          "name": "borrowed_word_positioned_result",
+          "scope": "Generated i16 load on three arbitrary bytes, a u64 address and u64 fuel. Slot zero remains the load address and slot one returns the base, with traps matching direct_buffer.",
+          "unwind": 24
+        },
+        {
+          "name": "borrowed_word_region_scalar",
+          "scope": "Generated i16 load on three arbitrary bytes, a u64 address and u64 fuel. Offset zero with a scalar address matches direct_buffer for success and traps.",
+          "unwind": 24
+        },
+        {
+          "name": "borrowed_word_region_result",
+          "scope": "Generated i16 load on three arbitrary bytes, a u64 address and u64 fuel. For any additional u64 return token, check address traps, null, in-range offsets and return validation before the output charge.",
+          "unwind": 24
+        },
+        {
+          "name": "borrowed_word_public_buffer",
+          "scope": "Generated i16 load on three arbitrary bytes, a u64 address and u64 fuel. The generated buffer entry agrees with direct_buffer for success and traps.",
+          "unwind": 24
+        },
+        {
+          "name": "borrowed_word_checks_address_and_budget",
+          "scope": "Generated i16 load on three arbitrary bytes, a u64 address and u64 fuel. Check the allocation ID, offset, little-endian result and input, block and output charges.",
+          "unwind": 24
+        },
+        {
+          "name": "variable_byte_udiv_plain",
+          "scope": "Generated plain i8 udiv for arbitrary u64 words and fuel. Check the low byte, zero divisor and fuel precedence.",
+          "unwind": 32
+        },
+        {
+          "name": "variable_byte_urem_plain",
+          "scope": "Generated plain i8 urem for arbitrary u64 words and fuel. Check the low byte, zero divisor and fuel precedence.",
+          "unwind": 32
+        },
+        {
+          "name": "variable_byte_sdiv_plain",
+          "scope": "Generated plain i8 sdiv for arbitrary u64 words and fuel. Check the low byte, signed overflow, zero divisor and fuel precedence.",
+          "unwind": 32
+        },
+        {
+          "name": "variable_byte_srem_plain",
+          "scope": "Generated plain i8 srem for arbitrary u64 words and fuel. Check the low byte, signed overflow, zero divisor and fuel precedence.",
+          "unwind": 32
+        },
+        {
+          "name": "variable_byte_udiv_optimized",
+          "scope": "Generated optimized i8 udiv for arbitrary u64 words and fuel. Check the low byte, zero divisor and fuel precedence.",
+          "unwind": 32
+        },
+        {
+          "name": "variable_byte_urem_optimized",
+          "scope": "Generated optimized i8 urem for arbitrary u64 words and fuel. Check the low byte, zero divisor and fuel precedence.",
+          "unwind": 32
+        },
+        {
+          "name": "variable_byte_sdiv_optimized",
+          "scope": "Generated optimized i8 sdiv for arbitrary u64 words and fuel. Check the low byte, signed overflow, zero divisor and fuel precedence.",
+          "unwind": 32
+        },
+        {
+          "name": "variable_byte_srem_optimized",
+          "scope": "Generated optimized i8 srem for arbitrary u64 words and fuel. Check the low byte, signed overflow, zero divisor and fuel precedence.",
           "unwind": 32
         },
         {
@@ -1077,7 +1142,7 @@
       "tool": "Z3 4.16.0",
       "source": "proofs/pointer_mask.py",
       "kind": "symbolic_execution",
-      "scope": "Compare emitted four-lane dynamic pointer insertions, null comparisons, packed masks and out-of-range traps with symbolic pointer and index inputs in both modes. Include negative controls."
+      "scope": "Compare emitted four-lane dynamic pointer insertions, null comparisons, packed masks and out-of-range traps with symbolic pointer and index inputs in both modes. Include negative controls. Check allocation identity across pointer shuffle, select, vector PHI and dynamic extraction for every i32 input of the routing fixture."
     },
     {
       "tool": "Z3 4.16.0",
@@ -1119,18 +1184,18 @@
     "src/leaf.rs": "2cad0408a967457593766f1f9287d5ff02192b4200bab0fde6d70f3de8d85c65",
     "src/leaf_index.rs": "cd5e7419be53feab3faaa04c19746aa83d91d938c261458a287733524e8d4d90",
     "src/lib.rs": "169f9c835d42073968136f4f542e0f1cd46e5924fdf18beaadacd7fee1898615",
-    "src/libc.rs": "4ff3209eea22faf239cf7883db49cfd87bc26a78b4a1b4d6cde04fae0ce6e454",
+    "src/libc.rs": "b567bc2880f96c3ba1d30df8b7b32d9a585f782d94703b2a0b2bf10a425a9a42",
     "src/main.rs": "e3c851d3a838eda0a8a7e0b358470eb40e176296e406df78b9863426fe2ca4af",
     "src/opt.rs": "319d4bf498e60623d340f00d27efc33a3f35ec36db5a68d5e178f6ab142eeb75",
-    "src/parser.rs": "74fa0159135a9a088fd29e462b1efbd934e672cdb40d13fd44228d86dc9db65a",
+    "src/parser.rs": "2aeebfc6907f0c1e14df3dc749e955ee58909a85a6e6e7f3f8c90b5921d6ec68",
     "src/poison.rs": "6ed4b203e9c64a5ad8acb049d8d964e6b9b9cb100fc61eed7f0271b46efa5fff",
     "src/proofs.rs": "6d2b009a736cf2f6fad45798cb750cbc2cac8f3c9dcac1ef50b1032c4b4c5814",
-    "src/properties.rs": "8a2564a9bcab91249485e3619e94768ccb3554bd0edbbf750ff97525e04ea178",
+    "src/properties.rs": "3bacaff5e0a0a3ae3702166a7bc764f65245c1aedd355099d1f9dff9d4be8a9b",
     "src/region.rs": "6169cc1361b730258cf1e49fcd2e6e8166a51040698b36c19faa13556c20a916",
-    "src/runtime.rs": "6939bf9292ca6183f38ad118cd2780c829ccc10e6f633ad606faf908d7aa1de9",
+    "src/runtime.rs": "8ea9118a815a811fd4da95a22710fcfcc1ed4ca642c3666949a1a2b8e506f5ac",
     "src/session.rs": "4993388763397caeef1d7b8c05783d09afd1cc52d6143d9ea1fd67750901455d",
     "src/variadic.rs": "dc2025320fb85a96f1296ae5e70293837e326b18e9c4ac0844e131a57fc13d87",
-    "src/vector.rs": "c54bd3dccbeaa0413cba57ed9ffa615b7f5ff561408b23172d47d1e77144ee8d",
+    "src/vector.rs": "cfab0db1ea2308fbd4e5906086ad3644895e3f227d047602bf95e92944febf4e",
     "src/libc.ll": "e1a0f3a1b678684931bd901992b9d6c48a375de7cde93e296a6389c42cac35cc",
     "src/driver/build_abi.py": "7939eddb530da94000b68351732f2331bdc60f6cec9546786da4df07f3031af3",
     "proofs/atomic.rs": "2007d826137ba67c205da3db50af3e927abff133935795be9980890cbd596787",
@@ -1183,7 +1248,7 @@
     "scripts/prove-c-pair.sh": "8bb824f5a96f3c0746da8ccaa536fb3028276b83d9af7a4fb050afbbb6be955c",
     "scripts/prove-commit.sh": "cde496dd28bfcab7d081d6fc91789e7d973f331776d3de5a059247617aff4b32",
     "scripts/prove-fields.sh": "70e4b053d714c9370d6ec463518b43ec9b27b06260bbae6a7085a9b200a48c3d",
-    "scripts/prove-generated.sh": "19790231319cc823dd8d4483e29bc0b2d36ccab329689efc00714f33d8f9d270",
+    "scripts/prove-generated.sh": "382b49b27fbc63b125d123e044f993dad0467c1bf216b30798edb2bd3597a4cb",
     "scripts/prove-instance.sh": "2b8ddcdc68b5460ad6cfcef8223f33f33704345b9b3db73d6a4fd7b3fd02c1c0",
     "scripts/prove-interpreter.sh": "608bb527f291e670d1bd302fb2a3b65a2e2fa8d9f14039dbf3f3898fad5e091c",
     "scripts/prove-intrinsics.sh": "7801ca1eb67c498f3b04d934c99dc27f917c6f548e93925ceb2a3d739983d44e",
@@ -1226,13 +1291,13 @@
     "src/direct_core.rs": "80071eb0d392c9513cb13062dbaf63ed2459812d11bb99db8542ba170e26bd84",
     "src/wide.rs": "8affd5ea44da2c1bf60a43ca1a3b8f03e0c15c74b1366bed01907eb4c08626a3",
     "proofs/wide.py": "2d5766bab168934f886d663b13fc72203e4a243697af3f71e3833cb53b13f01e",
-    "proofs/wide_memory.py": "8231e94c57f4c3259090bf6be27ae9794d34356b4d4f85bf08d277f672ab3a93",
+    "proofs/wide_memory.py": "ceaddd2bdab1db24e777ee141024d4a4b2f7a43d7986080ae37f5d0efe15d44c",
     "proofs/pointer_cmp.py": "c4fdb4ce0eb53ab251dff76a58ba89543e4f7180bac0b869d1c543f62ba610ff",
     "proofs/vector_phi.py": "2de500e06f20c1c3d3fcea36bacb7dcc9fbc496b92d0cd5c477f46fe94f97a1c",
     "proofs/span.rs": "cb3254367559edb523cb89ae2d6271141106f1ad46d8f97059935e0632205ccd",
     "src/byte_fields.rs": "7e3f7dd845742624aae973c19deff33a445e060d07a7dd78083c62d9f6af95ee",
     "src/class_tables.rs": "f836939e78ac314e2350ecdd1bc005cc77808427878eafe5cf561f584ac5e1fb",
-    "proofs/pointer_mask.py": "90d8a2ad6a67cf76c446fe5ae7650f1615ae174d98cb6edae334de6d6118f7e2",
+    "proofs/pointer_mask.py": "8aff23a089c789119aa0344d1d68ddb4e5462ac8902b360043deec032eec554b",
     "proofs/byte_fields.py": "da26ab36db829005d9e75bf05c380ebdbf6dc43cfa9bc07219f6eaf693a3ce52",
     "src/relative.rs": "3c5bd6bb6073a5da7198e8f16903eaff9a756b76124c61fb73eb194334019597",
     "src/block_locals.rs": "d15666bfd665813b0a3294c7c6c34e742dbdc41ee171a73a7d7baa165d0a676a",
