@@ -44,7 +44,7 @@ A matching digest alone proves no property.
 
 The [result checker](../scripts/check-proof-results.py) also compares
 the per-unit Verus counts and the names and totals from Kani logs to
-the inventory. This revision expects 243 obligations in 31 units and
+the inventory. This revision expects 245 obligations in 31 units and
 57 Kani harnesses in 63 executions. Three lane proofs run in both
 emission modes and the [parity proof](compat-compiler-rt.md) runs four times. CI requires successful exits and matching logs.
 The parser depends on the pinned tool versions. Review changes to
@@ -118,11 +118,11 @@ It does not quantify over arbitrary Rust syntax, arbitrary operand graphs,
 noncanonical LLVM text, arithmetic flags or multi-operation composition.
 This enumeration covers 14 primary opcode names and calls to the four
 integer min/max intrinsics and two unsigned saturation intrinsics. The
-saturation checks match the generated binary helper input masks, both
-arithmetic arms and the output mask. They compare native-width carry and
+saturation checks match each direct expression including input masks
+and the addition clamp. They separately check the interpreter helper. They compare native-width carry and
 borrow with a 65-bit addition clamped to u64 then to the declared width,
 and with subtraction bounded below by zero. These checks rely on the
-standard Rust saturation methods and helper dispatch. The enumeration
+standard Rust saturation methods. The enumeration
 excludes variable shifts, division,
 remainder, pointer casts, vectors, aggregates and arbitrary calls.
 Some have narrower runtime or model checks below.
@@ -130,10 +130,11 @@ Some have narrower runtime or model checks below.
 ### Floating point
 
 - [Predicate checks](../proofs/float.py) extract the 16 predicate expressions
-  from the runtime and both emissions. IEEE comparisons after widening
-  binary32 to binary64 or retaining binary64 must agree with classification
-  using sign and magnitude bits for both input precisions. Zeros of either
-  sign compare equal. NaNs select the unordered truth-table bit.
+  from the runtime and both emissions. The evaluator widens binary32 to
+  binary64 before comparison. Generated Rust compares at the original
+  precision. Each path must agree with classification using raw sign
+  and magnitude bits. Zeros of either sign compare equal. NaNs select
+  the unordered truth-table bit.
 - [Conversion checks](../proofs/conversions.py) compare truncation followed
   by the half-open range check with the smallest representable bit-pattern
   cutoffs for both signs, both precisions and 64 integer widths. All 256

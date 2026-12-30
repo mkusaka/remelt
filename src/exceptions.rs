@@ -35,13 +35,16 @@ fn exception_types(input: &str) -> Parsed<ExceptionTypes<'_>> {
     Ok(types)
 }
 
+include!("enum_exceptions.rs");
+
 // Convert the closed scalar portion of the Itanium exception ABI.
 // Private opcodes cannot be supplied by source text. Ordinary SSA, pointer,
 // call signature and control-flow checks run after normalization.
 fn exception_edges(input: &str) -> Parsed<String> {
     use std::fmt::Write;
     let fail = || "unsupported C++ exception layout".to_string();
-    let types = exception_types(input)?;
+    let mut types = exception_types(input)?;
+    let mut enums = EnumExceptions::parse(input, &mut types)?;
     let linux_x64 = input.lines().any(|line| {
         matches!(
             strip_comment(line).trim(),
@@ -77,6 +80,9 @@ fn exception_edges(input: &str) -> Parsed<String> {
         if s.len() > 65536 || count > MODULE_LINES * 2 || out.len() > 16 * 1024 * 1024 {
             return Err(fail());
         }
+        if enums.metadata.contains(s) {
+            continue;
+        }
         if s.strip_suffix(" = external constant ptr")
             .is_some_and(|name| types.contains_key(name))
         {
@@ -106,6 +112,11 @@ fn exception_edges(input: &str) -> Parsed<String> {
                 lines = tail;
                 continue;
             }
+        }
+        if s.ends_with(':') || s.starts_with("define ") {
+            // A store on only one incoming edge cannot establish a
+            // payload layout for an enum throw in another block.
+            enums.slots.clear();
         }
         if s.starts_with("define ") {
             let sig = header(s)?;
@@ -205,6 +216,9 @@ fn exception_edges(input: &str) -> Parsed<String> {
                 return Err(fail());
             }
         }
+        if !enums.names.is_empty() {
+            enums.observe_store(s);
+        }
         let call = rhs.strip_prefix("tail ").unwrap_or(rhs);
         if let Some(rest) = rhs.strip_prefix("invoke ") {
             if !personality || rethrowing.is_some() {
@@ -250,7 +264,7 @@ fn exception_edges(input: &str) -> Parsed<String> {
                 if !lhs.is_empty() {
                     return Err(fail());
                 }
-                let (object, tag, bytes) = throw_object(invocation, &types)?;
+                let (object, tag, bytes) = throw_object(invocation, &mut types, &enums)?;
                 writeln!(out, "\x01exception.tag {tag} {bytes} ptr %{object}").unwrap();
                 writeln!(out, "\x01invoke \x01throw ptr %{object} to label %{edges}").unwrap();
             } else {
@@ -315,12 +329,21 @@ fn exception_edges(input: &str) -> Parsed<String> {
                 .ok_or_else(fail)?
                 .parse::<u8>()
                 .map_err(|_| fail())?;
-            if !types.values().any(|&(_, n)| n == bytes) || lhs.is_empty() {
+            if !matches!(bytes, 1 | 2 | 4 | 8)
+                || !types.values().any(|&(_, n)| n == bytes || n == 0)
+                || lhs.is_empty()
+            {
                 return Err(fail());
+            }
+            if !enums.names.is_empty() {
+                let object = lhs.strip_prefix('%').ok_or_else(fail)?;
+                if enums.slots.insert(object, (bytes, false)).is_some() {
+                    return Err(fail());
+                }
             }
             writeln!(out, "{lhs} = call ptr @malloc({allocation})").unwrap();
         } else if call.starts_with("call void @__cxa_throw(") {
-            let (object, tag, bytes) = throw_object(call, &types)?;
+            let (object, tag, bytes) = throw_object(call, &mut types, &enums)?;
             writeln!(out, "\x01exception.tag {tag} {bytes} ptr %{object}").unwrap();
             if lines.next() != Some("unreachable") || active.is_some() || !lhs.is_empty() {
                 return Err(fail());
@@ -390,20 +413,32 @@ fn exception_edges(input: &str) -> Parsed<String> {
     Ok(out)
 }
 
-fn throw_object<'a>(call: &'a str, types: &ExceptionTypes<'_>) -> Parsed<(&'a str, u8, u8)> {
+fn throw_object<'a>(
+    call: &'a str,
+    types: &mut ExceptionTypes<'_>,
+    enums: &EnumExceptions<'_>,
+) -> Parsed<(&'a str, u8, u8)> {
     let mut args = Cursor(exception_args(call)?);
     let object = exception_argument(&mut args)?;
     args.expect(",")?;
     args.expect("ptr")?;
     args.attributes()?;
-    let &(tag, bytes) = types
-        .get(args.next()?)
-        .ok_or("unknown exception descriptor")?;
+    let name = args.next()?;
+    let (tag, bytes) = types.get_mut(name).ok_or("unknown exception descriptor")?;
+    if enums.names.contains(name) {
+        let Some(&(size, true)) = enums.slots.get(object) else {
+            return Err("missing enum payload store".into());
+        };
+        if *bytes != 0 && *bytes != size {
+            return Err("inconsistent enum payload size".into());
+        }
+        *bytes = size;
+    }
     args.expect(",")?;
     args.expect("ptr")?;
     args.expect("null")?;
     args.end()?;
-    Ok((object, tag, bytes))
+    Ok((object, *tag, *bytes))
 }
 
 fn exception_args(call: &str) -> Parsed<&str> {

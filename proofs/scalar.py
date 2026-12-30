@@ -71,7 +71,7 @@ class Rule:
 
 def saturated(w):
     # Compare the native result (carry/borrow at width w) to the emitted
-    # helper, which first saturates at 64 bits, then clamps to mask(w).
+    # expression, which first saturates at 64 bits, then clamps to mask(w).
     a, b = lo("x", w), lo("y", w)
     p, q = masked("x", w), masked("y", w)
     maximum = bv((1 << w) - 1, w)
@@ -87,9 +87,13 @@ def saturated(w):
          f"(ite (bvule {p} {q}) {bv(0)} (bvsub {p} {q}))"),
     ):
         target = f"@llvm.{op}.i{w}"
+        method = "saturating_add" if op == "uadd.sat" else "saturating_sub"
+        expression = f"(r[0] & mask({w})).{method}(r[1] & mask({w}))"
+        if op == "uadd.sat":
+            expression += f".min(mask({w}))"
         yield Rule(f"{op.replace('.', '_')}_{w}", (w, w), w,
                    f"call i{w} {target}(i{w} %x0, i{w} %x1)",
-                   f'bin("{op}", {w}, r[0], r[1])?', spec, rust,
+                   expression, spec, rust,
                    f"declare i{w} {target}(i{w}, i{w})\n")
 
 
@@ -178,8 +182,6 @@ def rules(w):
 
 
 def validate_output(group, source):
-    if any(rule.name.startswith(("uadd_sat_", "usub_sat_")) for rule in group):
-        check_saturation_helper(source)
     for i, rule in enumerate(group):
         if source.count(rule.entry(i)) != 1:
             raise ValueError(f"unrecognized entry for {rule.name}")
@@ -210,6 +212,7 @@ def main():
     cli.add_argument("remelt", type=Path)
     cli.add_argument("z3", type=Path)
     args = cli.parse_args()
+    check_saturation_helper(Path("src/runtime.rs").read_text())
     groups = []
     with tempfile.TemporaryDirectory() as tmp:
         file = Path(tmp) / "rules.ll"

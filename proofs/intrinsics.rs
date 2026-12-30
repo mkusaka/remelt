@@ -125,7 +125,92 @@ ret i{w} %r
     panic!("missing return")
 }
 
+// Check the actual lowered SSA of every selected vector position against
+// the scalar operation on a distinct symbolic argument. No lane can be
+// replaced by its neighbour, duplicated or changed to a different opcode.
+fn unary_routes() {
+    use std::fmt::Write;
+    let mut checked = 0;
+    for w in [1u32, 8, 16, 32, 64] {
+        for op in ["abs", "ctpop", "cttz", "ctlz", "bswap", "bitreverse"] {
+            if op == "bswap" && w < 16 {
+                continue;
+            }
+            let flag = if matches!(op, "abs" | "cttz" | "ctlz") {
+                ", i1 false"
+            } else {
+                ""
+            };
+            for n in 1..=16 {
+                let ty = format!("<{n} x i{w}>");
+                let params = (0..n)
+                    .map(|i| format!("i{w} %a{i}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let mut prefix = format!("define i{w} @f({params}) {{\n");
+                let mut prev = String::from("zeroinitializer");
+                for i in 0..n {
+                    writeln!(
+                        prefix,
+                        "%x{i} = insertelement {ty} {prev}, i{w} %a{i}, i32 {i}"
+                    )
+                    .unwrap();
+                    prev = format!("%x{i}");
+                }
+                writeln!(
+                    prefix,
+                    "%y = call {ty} @llvm.{op}.v{n}i{w}({ty} {prev}{flag})"
+                )
+                .unwrap();
+                for i in 0..n {
+                    let text =
+                        format!("{prefix}%r = extractelement {ty} %y, i32 {i}\nret i{w} %r\n}}");
+                    let mut m = parser::parse(&text).unwrap();
+                    for optimized in [false, true] {
+                        if optimized {
+                            opt::promote(&mut m);
+                            opt::narrow_unsigned(&mut m);
+                            opt::fold(&mut m);
+                        }
+                        let f = &m.functions[0];
+                        assert_eq!(f.args, vec![w; n]);
+                        assert_eq!(f.ret, w);
+                        assert_eq!(f.blocks.len(), 1);
+                        let mut terms = vec![None; f.regs];
+                        let mut seen = 0;
+                        for step in &f.blocks[0] {
+                            match step {
+                                Unary(d, name, width, Reg(a)) => {
+                                    assert_eq!((name.as_str(), *width), (op, w));
+                                    assert!(*a < n);
+                                    assert!(*d >= n && terms[*d].replace(*a).is_none());
+                                    seen += 1;
+                                }
+                                Cast(d, name, width, Reg(a), out) if name == "bitcast" => {
+                                    assert_eq!((*width, *out), (w, w));
+                                    let value = terms[*a].unwrap();
+                                    assert!(*d >= n && terms[*d].replace(value).is_none());
+                                }
+                                Nop | Ret(Some(Reg(_))) => (),
+                                _ => panic!("unexpected unary lowering {op} {step:?}"),
+                            }
+                        }
+                        assert_eq!(seen, n);
+                        let Some(Ret(Some(Reg(r)))) = f.blocks[0].last() else {
+                            panic!("missing return")
+                        };
+                        assert_eq!(terms[*r], Some(i));
+                        checked += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(checked, 7616);
+}
+
 fn main() {
+    unary_routes();
     println!("(set-logic QF_BV)");
     let mut total = 0;
     for w in 1u32..=64 {

@@ -45,13 +45,25 @@ mutations = [
     ("mask & (1u16 << tag)", "mask | (1u16 << tag)"),
     ("mask & (1u16 << tag)", "mask & (1u16 >> tag)"),
     ("Some(other) = fallback {\n            other", "Some(_other) = fallback {\n            tag"),
+    ("float_value(a, w)?.trunc()", "float_value(a, w)?.floor()"),
+    ("(lower..limit).contains(&n)", "(lower..=limit).contains(&n)"),
+    ('let is_signed = op == "fptosi";', 'let is_signed = op == "fptoui";'),
+    ("((a & mask(w)) as f32)", "((a & mask(w)) as f64 as f32)"),
+    ("a.is_nan() || b.is_nan()", "a.is_nan() && b.is_nan()"),
+    ("!unordered && a != b", "a != b"),
+    ("f32::from_bits(value as u32).round_ties_even()", "f32::from_bits(value as u32).round()"),
+    ("f64::from_bits(value).round_ties_even()", "f64::from_bits(value).round()"),
+    ("f32::from_bits(a as u32)\n                .mul_add(f32::from_bits(b as u32), f32::from_bits(c as u32))",
+     "(f32::from_bits(a as u32) * f32::from_bits(b as u32) + f32::from_bits(c as u32))"),
+    ("f64::from_bits(a)\n            .mul_add(f64::from_bits(b), f64::from_bits(c))",
+     "(f64::from_bits(a) * f64::from_bits(b) + f64::from_bits(c))"),
 ]
 
 with tempfile.TemporaryDirectory() as tmp:
     work = Path(tmp)
-    for name in ["properties.rs", "global_tests.rs"]:
+    for name in ["properties.rs", "global_tests.rs", "float_tests.rs"]:
         (work / name).write_bytes((root / "src" / name).read_bytes())
-    (work / "suite.rs").write_text("#![forbid(unsafe_code)]\nmod runtime; mod properties; mod global_tests;\n")
+    (work / "suite.rs").write_text("#![forbid(unsafe_code)]\nmod runtime; mod properties; mod global_tests; mod float_tests;\n")
     def run(text):
         (work / "runtime.rs").write_text(text)
         subprocess.run(["rustc", "--edition=2024", "--test", "suite.rs", "-Awarnings",

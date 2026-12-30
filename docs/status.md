@@ -24,6 +24,18 @@ See the [e85560d review](candidate-e85560d.md) for scoped results.
 | M14 | [Platform](portability.md) and [LLVM drift](drift.md) workflows | Windows x64, Linux ARM64 and macOS ARM64 passed on e85560d |
 | M15 | [Linux two-build check](../scripts/release-check.sh) compares CLI binaries and tar archives and emits SHA-256 checksums | Passed [signed provenance](release.md), [external consumption](consumer-check.md) and all 15 jobs on one SHA under the [compatibility policy](compatibility.md) |
 
+## Post-candidate checks
+
+At [d00b52c](https://github.com/mkusaka/remelt/commit/d00b52ce7a1fb008c64a07954a4fec787f48dcfc)
+the local [opcode run](../scripts/opcode_fixtures.py) compared 60 rows
+against native Linux execution. It cross-compiled five Windows rows and
+ran their Rust translations. The Windows native link check must still
+run on the Windows host. The [typed C interface](c-bindings.md) and
+[exception subset](exceptions.md) require application-specific validation.
+The [floating-point benchmark](float-performance.md) compares direct
+lowering to an earlier compiler and Clang, including timing variability.
+None of these results transfers the old candidate signature to this revision.
+
 ## Local validation snapshot
 
 At [743b92f](https://github.com/mkusaka/remelt/commit/743b92f2082ef8494ae5cb9562ff2aadab169617)

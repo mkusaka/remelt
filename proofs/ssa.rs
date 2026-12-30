@@ -194,6 +194,30 @@ proof fn freeze_refines(v: Cell)
         frozen(frozen(v)) == frozen(v),
 {}
 
+// A partial operation must never see a poison or invalid payload.
+// Freeze selects zero when validity itself is poison. The result select
+// still reads the original validity cell, including its shadow flag.
+proof fn masked_conversion(a: Cell, accepts: spec_fn(u64) -> bool, cast: spec_fn(u64) -> u64)
+    requires accepts(0u64),
+    ensures ({
+        let valid = condition(accepts(a.0), a);
+        let safe = frozen(lowered_select(valid, a, (0u64, false)));
+        let result = lowered_select(valid, (cast(safe.0), false), (0u64, true));
+        !safe.1 && accepts(safe.0)
+        && abstract_value(result) ==
+            if a.1 || !accepts(a.0) { None } else { Some(cast(a.0)) }
+    }),
+{}
+
+proof fn exceptional_unary(a: Cell, exceptional: u64, op: spec_fn(u64) -> u64)
+    ensures ({
+        let bad = condition(a.0 == exceptional, a);
+        let result = lowered_select(bad, (0u64, true), (op(a.0), a.1));
+        abstract_value(result) ==
+            if a.1 || a.0 == exceptional { None } else { Some(op(a.0)) }
+    }),
+{}
+
 proof fn guarded_count(a: Cell, b: Cell, w: u64)
     requires 1 <= w <= 64,
     ensures ({

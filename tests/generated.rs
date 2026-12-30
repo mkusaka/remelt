@@ -1056,3 +1056,148 @@ fn main() {
     );
     build_and_run(&code, "ordered-floats");
 }
+
+#[test]
+fn generated_float_predicates_match_interpreter_without_dispatch() {
+    use remelt::{interpreter, parser};
+    use std::fmt::Write;
+    let predicates = [
+        "false", "true", "ord", "uno", "oeq", "one", "olt", "ole", "ogt", "oge", "ueq", "une",
+        "ult", "ule", "ugt", "uge",
+    ];
+    let mut ir = String::new();
+    for ty in ["float", "double"] {
+        for pred in predicates {
+            writeln!(ir, "define i1 @{ty}_{pred}({ty} %x, {ty} %y) {{\n  %v = fcmp {pred} {ty} %x, %y\n  ret i1 %v\n}}").unwrap();
+        }
+        writeln!(
+            ir,
+            "define {ty} @{ty}_neg({ty} %x) {{\n  %v = fneg {ty} %x\n  ret {ty} %v\n}}"
+        )
+        .unwrap();
+    }
+    let module = parser::parse(&ir).unwrap();
+    let mut code = generate(&module).unwrap();
+    assert!(!code.contains("fn cmp("));
+    assert!(!code.contains("fn unary("));
+    code.push_str("fn main(){\n");
+    for ty in ["float", "double"] {
+        let bits = |x: f64| {
+            if ty == "float" {
+                u64::from((x as f32).to_bits())
+            } else {
+                x.to_bits()
+            }
+        };
+        let nan = if ty == "float" {
+            0x7f80_1234u64
+        } else {
+            0xfff0_0000_0000_1234
+        };
+        let values = [
+            bits(0.0),
+            bits(-0.0),
+            bits(-1.0),
+            bits(1.0),
+            bits(f64::INFINITY),
+            bits(f64::NEG_INFINITY),
+            1,
+            nan,
+            bits(f64::NAN),
+        ];
+        writeln!(code, "{{let values: [u64;9] = {values:?};").unwrap();
+        let neg = format!("{ty}_neg");
+        let expected = values.map(|x| interpreter::run(&module, &neg, &[x], 2).unwrap());
+        writeln!(code,"for (x,v) in values.into_iter().zip({expected:?}) {{assert_eq!(run({neg:?},&[x],2),Ok(v));}}").unwrap();
+        for pred in predicates {
+            let name = format!("{ty}_{pred}");
+            let mut expected = Vec::new();
+            for x in values {
+                for y in values {
+                    expected.push(interpreter::run(&module, &name, &[x, y], 2).unwrap());
+                }
+            }
+            writeln!(code,"{{let mut expected={expected:?}.into_iter(); for x in values {{for y in values {{assert_eq!(run({name:?},&[x,y],2), Ok(expected.next().unwrap()));}}}} assert!(run({name:?},&[0,0],1).is_err());}}").unwrap();
+        }
+        code.push_str("}\n");
+    }
+    code.push('}');
+    build_and_run(&code, "float-predicates");
+}
+
+#[test]
+fn bit_intrinsics_use_lane_width_without_dispatch() {
+    use remelt::{interpreter, parser};
+    use std::fmt::Write;
+    let mut ir = String::new();
+    let mut names = Vec::new();
+    for w in [1, 2, 7, 8, 9, 15, 16, 24, 31, 32, 33, 48, 63, 64] {
+        for op in ["ctpop", "ctlz", "cttz", "bitreverse", "bswap"] {
+            if op == "bswap" && w % 16 != 0 {
+                continue;
+            }
+            let name = format!("{op}_{w}");
+            let flag = if matches!(op, "ctlz" | "cttz") {
+                ", i1 false"
+            } else {
+                ""
+            };
+            writeln!(ir, "define i{w} @{name}(i{w} %x) {{\n  %r = call i{w} @llvm.{op}.i{w}(i{w} %x{flag})\n  ret i{w} %r\n}}").unwrap();
+            names.push(name);
+        }
+    }
+    let module = parser::parse(&ir).unwrap();
+    let mut code = generate(&module).unwrap();
+    assert!(!code.contains("fn unary("));
+    code.push_str("fn main(){\n");
+    let inputs = [0, 1, 2, 128, 1 << 63, 0x0102_0304_0506_0708, u64::MAX];
+    writeln!(code, "let inputs: [u64;7] = {inputs:?};").unwrap();
+    for name in names {
+        let expected = inputs.map(|x| interpreter::run(&module, &name, &[x], 2).unwrap());
+        writeln!(code, "for (x,v) in inputs.into_iter().zip({expected:?}) {{assert_eq!(run({name:?},&[x],2),Ok(v));}} assert!(run({name:?},&[0],1).is_err());").unwrap();
+    }
+    code.push('}');
+    build_and_run(&code, "bit-lanes");
+}
+
+#[test]
+fn saturating_and_minmax_entries_use_exact_lane_limits() {
+    use std::fmt::Write;
+    let mut ir = String::new();
+    for w in [1, 7, 8, 13, 24, 32, 48, 63, 64] {
+        for op in [
+            "uadd.sat", "usub.sat", "sadd.sat", "ssub.sat", "umin", "umax", "smin", "smax",
+        ] {
+            writeln!(ir, "define i{w} @{op}_{w}(i{w} %x, i{w} %y) {{\n  %r = call i{w} @llvm.{op}.i{w}(i{w} %x, i{w} %y)\n  ret i{w} %r\n}}").unwrap();
+        }
+    }
+    let mut code = generate(&remelt::parser::parse(&ir).unwrap()).unwrap();
+    assert!(!code.contains("fn bin("));
+    code.push_str(r#"
+fn main() {
+    for w in [1, 7, 8, 13, 24, 32, 48, 63, 64] {
+        let sign = 1i128 << (w - 1);
+        let max = sign * 2 - 1;
+        let signed_word = |v:i128| (v ^ sign) - sign;
+        let cases = [0, 1, sign-1, sign, max-1, max, u64::MAX as i128];
+        for x in cases {
+            for y in cases {
+                let args = [x as u64, y as u64];
+                let (a,b) = (x & max, y & max);
+                let (i,j) = (signed_word(a), signed_word(b));
+                for (op, expected, cost) in [
+                    ("uadd.sat",(a+b).min(max),2), ("usub.sat",(a-b).max(0),2),
+                    ("sadd.sat",(i+j).clamp(-sign,sign-1),9), ("ssub.sat",(i-j).clamp(-sign,sign-1),9),
+                    ("umin",a.min(b),2), ("umax",a.max(b),2), ("smin",i.min(j),2), ("smax",i.max(j),2)
+                ] {
+                    let name = format!("{op}_{w}");
+                    assert_eq!(run(&name,&args,cost),Ok((expected & max) as u64),"{name} {args:?}");
+                    assert!(run(&name,&args,cost-1).is_err());
+                }
+            }
+        }
+    }
+}
+"#);
+    build_and_run(&code, "saturating-lanes");
+}

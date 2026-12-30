@@ -60,12 +60,17 @@ Exploration above 2,048 block visits per graph fails without a result.
 
 ## Private stack storage
 
-For a single basic block the reference can also contain private
+The reference can also contain private entry-block
 `alloca` objects of type i8, i16, i32 or i64. Each object has a separate
 symbolic slot. A full-width store replaces its value and poison condition.
 A load reads the last stored value. The pointer must be the allocation
 base, its alignment must cover the specified access and the load must
-follow a store. Uninitialized loads, different widths, volatile or atomic
+follow a store on every incoming path. At an acyclic join, the checker
+retains only slots initialized on all predecessors. It selects their bits
+and poison conditions with the same edge guards used for PHI nodes.
+With a block bound each path has a separate copy of the current store.
+A repeated load in a loop reads the most recent write on that path.
+Uninitialized loads, different widths, volatile or atomic
 accesses, derived addresses and pointer escapes are outside the model.
 Use the same command on unmodified Clang output from `-O0`.
 
@@ -74,7 +79,10 @@ when rustc can eliminate all storage, and a promoted fixed entry when
 Remelt can eliminate it. The checker still rejects residual memory
 operations in the consumer. A control compares two slots and an
 overwrite against a register-only expression, then requires a mismatch
-for the result of reading a stale value.
+for the result of reading a stale value. Further controls check a
+conditional overwrite against a register select and a loop against the
+closed form of its increments. They reject a missing initialization on
+one branch, stale loads and a bound that misses the second iteration.
 
 ### Reproduce the private-slot checks
 

@@ -156,8 +156,107 @@ def selectors(solver):
     check(solver, query.replace("ite matches tag fallback", "ite matches tag #x0000"), "sat")
 
 
+def enum_tags(solver):
+    # The bit set represents both built-in and previously admitted types.
+    # Prove one insertion for arbitrary occupancy, including exhaustion.
+    source = Path("src/enum_exceptions.rs").read_text()
+    require(source, """let tag = (1..=14)
+                .find(|id| types.values().all(|(used, _)| used != id))
+                .ok_or("too many exception descriptors")?;
+            if types.insert(symbol, (tag, 0)).is_some() {
+                return Err(fail());
+            }""")
+    types = Path("src/exceptions.rs").read_text()
+    ids = re.findall(r'"([a-zA-Z]+)" => \((\d+), [1248]\),', types.split("if types.insert",1)[0])
+    if sorted(int(tag) for _,tag in ids) != list(range(1,16)) or ("PKc","15") not in ids:
+        raise ValueError("review reserved scalar exception tags")
+
+    def choice(last, test):
+        term = "#x0000"
+        for tag in range(last,0,-1):
+            bit = f"#x{1 << tag:04x}"
+            term = f"(ite (= (bvand used {bit}) {test}) {bit} {term})"
+        return term
+
+    query = """(set-logic QF_BV)
+(declare-const used (_ BitVec 16))
+(define-fun free () (_ BitVec 16) (bvand (bvnot used) #x7ffe))
+(define-fun selected () (_ BitVec 16) CHOICE)
+(assert (or (distinct selected (bvand free (bvneg free)))
+            (distinct (bvand used selected) #x0000)
+            (distinct (= selected #x0000) (= free #x0000))))
+(check-sat)"""
+    check(solver, query.replace("CHOICE", choice(14, "#x0000")), "unsat")
+    for wrong in [choice(13, "#x0000"), choice(15, "#x0000"), choice(14, "#x0002")]:
+        check(solver, query.replace("CHOICE", wrong), "sat")
+
+
+def mixed_catches(solver):
+    # Preserve the same SSA object across a rethrow. Only the ordinary
+    # end_catch path emits a free. Check the fragments before projecting
+    # the tag of that object through the two handlers below.
+    parser = Path("src/exceptions.rs").read_text()
+    require(parser, '"x" => (11, 8), "y" => (12, 8),')
+    require(parser, """let &(tag, _) = types.get(name).ok_or_else(fail)?;
+        let bit = 1u16 << tag;
+        if mask & bit != 0 { return Err(fail()); }
+        mask |= bit;""")
+    require(parser, r'''if invocation.starts_with("void @__cxa_rethrow(") {
+        let object = active.take().ok_or_else(fail)?;''')
+    require(parser, r'''*n += 1;
+        writeln!(out, "\x01invoke \x01throw ptr %{object} to label %{edges}").unwrap();
+    } else if invocation.starts_with("void @__cxa_throw(") {''')
+    require(parser, r'''if let Some(count) = rethrowing.take() {
+        writeln!(out, "\x01catch.edges {count}").unwrap();
+    } else {
+        let obj = active.take().ok_or_else(fail)?;
+        writeln!(out, "call void @free(ptr %{obj})").unwrap();
+    }''')
+    require(Path("src/interpreter.rs").read_text(), """RaiseTo(object, _, target) => {
+        m.exception = Some(r(object)); prev = pc; pc = *target; continue 'blocks;
+    }""")
+    require(Path("src/codegen.rs").read_text(), '''RaiseTo(v,_,to) => writeln!(s,
+        "m.exception = Some({}); fr.prev = {block}; fr.pc = ({id},{to},0);", expr(v)),''')
+
+    # One-hot bits use the insertion rule established by enum_tags.
+    # The input kind is nominal and independent of the assigned bit.
+    # 00 = cache, 01 = store, 10 = long long, 11 = unsigned long long.
+    query = """(set-logic QF_BV)
+(declare-const used (_ BitVec 16))
+(declare-const kind (_ BitVec 2))
+(define-fun fresh ((taken (_ BitVec 16))) (_ BitVec 16)
+  (let ((free (bvand (bvnot taken) #x7ffe))) (bvand free (bvneg free))))
+(define-fun x () (_ BitVec 16) #x0800)
+(define-fun y () (_ BitVec 16) #x1000)
+(define-fun occupied () (_ BitVec 16) (bvor used x y))
+(define-fun cache () (_ BitVec 16) (fresh occupied))
+(define-fun store () (_ BitVec 16) (fresh (bvor occupied cache)))
+(assert (distinct store #x0000))
+(define-fun thrown () (_ BitVec 16)
+  (ite (= kind #b00) cache (ite (= kind #b01) store (ite (= kind #b10) x y))))
+(define-fun selected () (_ BitVec 16) (bvand thrown (bvor cache x)))
+(define-fun inner () Bool (distinct selected #x0000))
+(define-fun resumed () (_ BitVec 16) (ite inner selected thrown))
+(define-fun outer () (_ BitVec 2)
+  (ite (= resumed store) #b01 (ite (= resumed cache) #b00
+    (ite (= resumed x) #b10 #b11))))
+(assert (or (distinct inner (or (= kind #b00) (= kind #b10)))
+            (distinct outer kind)
+            (= (bvand resumed (bvor store cache x y)) #x0000)))
+(check-sat)"""
+    check(solver, query, "unsat")
+    for old, new in [("fresh (bvor occupied cache)", "fresh occupied"),
+                     ("bvor cache x", "bvor cache y"),
+                     ("ite inner selected thrown", "ite inner x thrown")]:
+        if query.count(old) != 1:
+            raise ValueError("review mixed catch negative control")
+        check(solver, query.replace(old, new), "sat")
+
+
 def main(solver):
+    enum_tags(solver)
     selectors(solver)
+    mixed_catches(solver)
     query = model(source())
     check(solver, query, "unsat")
     # Distinguish the caller's own mark from its callee's entry mark,

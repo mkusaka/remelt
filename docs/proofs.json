@@ -684,7 +684,7 @@
       "kind": "model",
       "source": "proofs/ssa.rs",
       "contract": "docs/proof-ssa.md",
-      "verified_obligations": 15,
+      "verified_obligations": 17,
       "functions": [
         "staged_suffix",
         "parallel_phi",
@@ -697,6 +697,8 @@
         "dynamic_extract",
         "dynamic_insert",
         "freeze_refines",
+        "masked_conversion",
+        "exceptional_unary",
         "guarded_count"
       ]
     },
@@ -855,7 +857,7 @@
       "tool": "Z3 4.16.0",
       "source": "proofs/intrinsics.rs",
       "kind": "symbolic_execution",
-      "scope": "Check 9,344 scalar intrinsic and 2,720 signed saturating vector lowerings against bit-vector semantics."
+      "scope": "Check 9,344 scalar intrinsic and 2,720 signed saturating vector lowerings against bit-vector semantics. Separately check 7,616 unary SSA routes with distinguishable inputs."
     },
     {
       "tool": "Z3 4.16.0",
@@ -867,7 +869,7 @@
       "tool": "Z3 4.16.0",
       "source": "proofs/float.py",
       "kind": "predicate",
-      "scope": "All 16 predicates for each precision compared with raw IEEE order and classification."
+      "scope": "Runtime and both generated modes: 16 comparison predicates for both precisions against raw IEEE order and classification."
     },
     {
       "tool": "Z3 4.16.0",
@@ -925,7 +927,7 @@
       "kind": "bounded_model_check",
       "source": "proofs/unwind.py",
       "contract": "docs/exceptions.md",
-      "scope": "Nearest handler selection, restored stack depth and exceptional target through 63 suspended callers with arbitrary nondecreasing entry marks."
+      "scope": "Fresh enum tag selection under arbitrary occupancy, nearest handler selection, restored stack depth and exceptional target through 63 suspended callers with arbitrary nondecreasing entry marks."
     },
     {
       "tool": "Z3 4.16.0",
@@ -953,6 +955,13 @@
       "properties": 23,
       "negative_controls": 7,
       "scope": "Element-count and record-array return checks with bridge stubs. Arbitrary unsigned 64-bit int32_t element counts and nullness. Three visible Point elements within four initialized elements and result offsets zero through 32."
+    },
+    {
+      "tool": "Z3 4.16.0",
+      "source": "proofs/unary.py",
+      "kind": "translation_validation",
+      "contract": "docs/intrinsics.md",
+      "scope": "Check 520 full fixed-entry bodies and prove zero-padding corrections at all 60 non-native widths."
     }
   ],
   "reviewed_sources": {
@@ -963,7 +972,7 @@
     "src/buffer.rs": "50f243c974f6642201fada62b63899a8e42582dbc3b21a3229ea8fbe59525fc6",
     "src/buffer_position.rs": "691df9b2715254677621de9126154f063a62e43c94eea2891e4a4e69c8efffbf",
     "src/cleanup.rs": "83962d558b118842d8f57d5839bc8b9ae14651629ccb1a50331cbbb7ca311e2b",
-    "src/codegen.rs": "a2f9fc5f9637fc0a4bbbad04e3ca15eb0264124272cae251601c0e781feb1184",
+    "src/codegen.rs": "db53c2f6ca8f25e01e77ad1b1b1d1e2030b0d88330fee42ab727884f22695dd0",
     "src/counted.rs": "f8692dabbfdad1661ecc8910fed00d724b23c323221c82aed2aec5faa9c77135",
     "src/dag.rs": "d1e9a03d54661528fab9eab6bd41797aa6d3ae094cfccbc0ceb1f58b56872b00",
     "src/dominance.rs": "db12e57a2764e8913b2a93f3d9afe5ea130974900fdcb799588932ebdbaa735c",
@@ -1006,22 +1015,22 @@
     "proofs/dominance.rs": "7daabd1ddd034fae81f80879168a89349467bd6a72dad9ac96da585b7086b115",
     "proofs/fields.rs": "1c7d02eaf4ad47d2182f6af77522e5efed0e26d9b65810ca2eaef473ef8cd35e",
     "proofs/forward.rs": "246aab437a72337f305a500e6b7ba2d6b64e7344f975823015302d486251dfee",
-    "proofs/intrinsics.rs": "f4b5774901b4cebaec866d44816dc6bad2f0231cdaa766fd3c26c13a9f88fe3e",
+    "proofs/intrinsics.rs": "7bc9cede14956c875bcb558f744a4f8eee53af63ae66f5ef75330d45dc808c6c",
     "proofs/layout.rs": "90796d8b30e69f6323ff9ec2ec136811a672259dd507c2a890228bb2e771a795",
     "proofs/memory.rs": "d23d1d5dbc72ff2bdcd7dc88f88c910d42f64ad8a15af18253f476c38539321a",
     "proofs/overflow.rs": "f2ad8084f7b93e5b752d4d32aa7f7f450cceedccefcabdfe0a25071da78790c7",
     "proofs/session.rs": "7d036fa0efaf2131459a5b50accb494bc8059d9764c5955a1ef1486c0c68651e",
     "proofs/slots.rs": "b88cd73c37e0e53cf5d2662f24cd4a02da983aa38b85402968ceb494ac3170d2",
-    "proofs/ssa.rs": "dd752f3490d16e2c94511aa8925e48921039e87f529522944f6ea4f06fde32aa",
+    "proofs/ssa.rs": "c35d3c9f82f3ec05cbfe8601ce61c1ad4692f3c6ba08f4a04509b9d9ec38d211",
     "proofs/translation.rs": "4f61941c1338a4821310eb015d8863bb5c429168650885948f24412faa3963b0",
     "proofs/worklist.rs": "a37f49242bb8fb75c08aae33dc79ed23e0dc0390c706c2a803c420ce05aafedd",
     "proofs/address.py": "9a58de570220e315451549449895d267b3a034ec159f879d52359c9fedcda002",
     "proofs/byte_steps.py": "a7c7d2d794217998e99791fba8fa4a21df508cb47d65f0dfccbf055365353840",
-    "proofs/controls.py": "3ff4ed020cf4d70f5688f1454936973d25d80ca44f2d7cbeeb04be1534da28bd",
+    "proofs/controls.py": "e8ff1619c853c02c7caa4e948f0537f123a286978f8867d59dd66a71f009f7c6",
     "proofs/conversions.py": "51ff9b91a42e01227b91a82910ed9a3698f1b074da421fc9ad5ea86f96714ba0",
     "proofs/dispatch.py": "96db45935f7f69d687e4c8ebeebf2f573fb59ba3941a9c8dfcad75d9ac4944c7",
     "proofs/division_identity.py": "533b2cb2cb730dfc9df8a1cf086dafb283384344e0a758e50d1b4217f28e2b58",
-    "proofs/float.py": "59d839940e316191f597f8cea737092f04117319410251ae55a40a1cb50f7141",
+    "proofs/float.py": "d63cb71777d865dc3b0437e1005b0a599dfcc0e900fb62c220ee72b9fdd9e891",
     "proofs/global.py": "79c1a1e3a35d853f203b38b4481d623a89238267c6f0b16d8a07325c2f0eac68",
     "proofs/labels.py": "b4316d9c2b9216680689410b3d76d3b85c21fcaadc133f06765b92aab3945f22",
     "proofs/leaf.py": "c07031c54c3cefe483c8616d09c927509aaf4611c626ab0f5ffc7fdb60785f0d",
@@ -1035,7 +1044,7 @@
     "proofs/recursive.py": "7aeeee43a35359a7882f6843e5733585eb8e28d3fc27da52405903a95ce20022",
     "proofs/roundtrip.py": "9188dd520cd55fa1cd6460db48594de078489fe4c48dc3787fc1c87a51a581ea",
     "proofs/runtime.py": "c4d31882b43b008a2876bf911df2400d51f854c33b04bdc106c1d6c304d0f359",
-    "proofs/scalar.py": "191576332c99febcffab9a7dc79c6e923e3db87cfa4ccfe8896282c5d6b98757",
+    "proofs/scalar.py": "75fe2a93b2b170111a1504932cd1563687cedc87de935a0ca09c40de5370dfa5",
     "proofs/variadic.py": "fca3d93073900ed67d4b86224cce991d9e2208e7213e462ffbd6b3399840b487",
     "scripts/prove-abi.sh": "a68fa11141fe9d9064bcbe1a4115403ddffb507b413e5843a7e9578db899fe4c",
     "scripts/prove-arithmetic.sh": "37c649365aab78a2fdcee7cbc5f23a3f7581626e438091cc7d68e7ae62d76e3d",
@@ -1049,7 +1058,7 @@
     "scripts/prove-generated.sh": "19790231319cc823dd8d4483e29bc0b2d36ccab329689efc00714f33d8f9d270",
     "scripts/prove-instance.sh": "2b8ddcdc68b5460ad6cfcef8223f33f33704345b9b3db73d6a4fd7b3fd02c1c0",
     "scripts/prove-interpreter.sh": "608bb527f291e670d1bd302fb2a3b65a2e2fa8d9f14039dbf3f3898fad5e091c",
-    "scripts/prove-intrinsics.sh": "b1a55633d5034ab5d887d4e791a9394420559cde6a47a5ea088921eaed6bfd5e",
+    "scripts/prove-intrinsics.sh": "dc1cc2aade3a6ad68b84522492d40818971ddd90d949eb17669cff319db640d5",
     "scripts/prove-leaf.sh": "b0731bd5e12a0757467d3684d4bc78b034e91e2e3f8fe727374a13c7eb969787",
     "scripts/prove-models.sh": "d0f36686027042686192a7ae9877142f8edc922bc14f6b4501f2a9702dd1b8d2",
     "scripts/prove-parity-input.sh": "2c02abfd280278ea31464d3e58be0ce23a60e15e00c8375f441092916dd6efaf",
@@ -1057,15 +1066,15 @@
     "scripts/prove-promotion.sh": "1b3c2d78e4fb5bb84cf3347b37b51bf6ee2189ae46685a90cf60d7f85f92435a",
     "scripts/prove-scalar-buffer.sh": "a369ca27bd5989de32a33bf71aedda4cb2c73cfd79e9b6c0cd91b873d74d7e6a",
     "scripts/prove-shift.sh": "5072fbe10806a33022bbb556f12c072c0a1f549625eab2423af8b5b98f5c4e3e",
-    "scripts/prove-symbolic.sh": "776d1b41229a28798aeae2a41a74d73b24e1cedf132b6fa9bf7fd7cc9f6a37f7",
+    "scripts/prove-symbolic.sh": "21a8687fbad68645fc766bab1a8fe7cbddc65a6e0e2c96c14b6de2e4a5e67608",
     "scripts/prove-vector.sh": "82d5b952c823c80a5376f2166b498eb96318b54fb9323d848c2d7f070e78f937",
     "src/callbr.rs": "77245fb9d6dc78e5d055b7ec4a8f6d983bd03924d3bf772c764c1fbaf5f30f55",
-    "proofs/validate.py": "656a219826b437c24b9da60d19d4fb1265abcf1e680f6ed2147be9cc92119a80",
+    "proofs/validate.py": "1b8ddc2ce9a59847636ba12f79ba41d807ef7c680736a89e59b83bb46196e511",
     "src/driver/abi_spans.rs": "63fb43b272debc4e39fc558ba1cb9eb51c665342ad23d5b87f2f30cdeba823d9",
     "src/driver/abi_span_pure.rs": "66c02cae0ba5a17e60b8f6b9b71ba403a591c994779e56fb3ad4b379a1844cf4",
     "src/driver/abi_span_machine.rs": "969a0e5537ef3c9b1018910e3f0a946b9df401dbdc0469cd3aba644f633b7814",
     "src/driver/abi_host.rs": "023a0a39fbb06088648dc461f1aa399a394c6cc4ce94787bb6e1361f2fb7f7ff",
-    "src/exceptions.rs": "c198f049a4346cb964b19e87a382f33c7779c74d32a27ad8b18b2359bcf2a3d0",
+    "src/exceptions.rs": "0067e5e622931584dd2478de76b10351188d3b1b674bd97070db353b74ab8915",
     "proofs/stack.py": "1271a8064baca2f1d77f35487bdc291d8852593e39ce3330631ee557848a39f9",
     "src/driver/bindings.py": "2f6a4d218934ed17ec08d87ced58cfdbcb31756ab7b4e123e65abf9628086e55",
     "src/funclets.rs": "c166207b2e6d2f5e3eb89dcaaa54a47fa6b5e6ae0917d6f28e09f87bc5836ae0",
@@ -1074,12 +1083,14 @@
     "proofs/order.py": "d15cd781b51dedd1c4edb9670d501a39753df066201e3eed2cba0b9e005ce66a",
     "proofs/heapsort.py": "e019eab38c8430f51a47cd63e22d196d9c84bed8220e6dc0737e38d4469b8c07",
     "src/record_abi.rs": "cf46dcef2d5ac03f5c1f549fc4fcb9644995401966e9b4972cc893a5555c1602",
-    "proofs/unwind.py": "b7cd529871a9951b06d736138c61897cd698e1d1137790afc404124dedd92771",
+    "proofs/unwind.py": "32a3776e1dc467554076bb342ba4a5e803f30f04c4e36f3f2c6f0532e97fd0d5",
     "src/pair.rs": "49cc3830e9c5e76b51d73498581c80ac66b4c3fec109b44ab9c2e3e4be19cfd4",
     "src/pair_entry.rs": "c9bce718e651e022fc08241f6876a0d6b9071df9439a30fb1ef3133347cb1f34",
     "proofs/pair_span.py": "05e42bcdb94f6a934fb411714345f5f93278f9fd5c92126e455d1c208de77ac2",
     "proofs/integer_records.py": "da01b70f39a56c5bff38a7be8c3dda17d285e747bef1842f34fbed1ea898e897",
-    "proofs/element_count.py": "e52f30ceacaf94b6235fad45ae6530bb5dbfa0dbb6f36b02324d64b1a324d2ad"
+    "proofs/element_count.py": "e52f30ceacaf94b6235fad45ae6530bb5dbfa0dbb6f36b02324d64b1a324d2ad",
+    "src/enum_exceptions.rs": "96db8b5d5aeab4876f73fc4de19651ef1b857a0c469edab1e159ae1f58d63417",
+    "proofs/unary.py": "c42d2b73db2b9d4bae88576e02071f3b10e0392aa59751a37c093553c994e39a"
   },
   "not_proven": [
     "Universal correctness of arbitrary LLVM input, parsing, code generation or lowering.",

@@ -375,11 +375,26 @@ def returned(block, end, ret, ranges):
 
 
 class PrivateSlots:
-    """Straight-line, nonescaping stack objects accessed at their base only."""
+    """Nonescaping entry allocations with a separate store per path."""
 
-    def __init__(self):
-        self.layout = {}
-        self.contents = {}
+    def __init__(self, layout, entry, contents):
+        self.layout = layout
+        self.entry = entry
+        self.contents = contents
+
+    @staticmethod
+    def join(block, outputs):
+        # A missing store on even one predecessor prevents a later load,
+        # unless the join overwrites the slot first. Pick bits and poison
+        # together using the same edge predicates as the SSA operands.
+        incoming = iter(block.incoming.items())
+        first, _ = next(incoming)
+        contents = outputs[first].copy()
+        for predecessor, guard in incoming:
+            other = outputs[predecessor]
+            contents = {p: block.pick(guard, other[p], value)
+                        for p, value in contents.items() if p in other}
+        return contents
 
     def access(self, pointer, width, alignment):
         require(int(alignment) > 0, "invalid stack alignment")
@@ -390,6 +405,7 @@ class PrivateSlots:
 
     def step(self, block, line):
         if " = alloca " in line:
+            require(self.entry, "allocation outside entry block")
             reg, width, alignment = match(
                 rf"(%{NAME}) = alloca {TYPE}, align (\d+)", line)
             require(width in ("8", "16", "32", "64"), "unsupported private slot width")
@@ -406,7 +422,8 @@ class PrivateSlots:
                 rf"(%{NAME}) = load {TYPE}, ptr (%{NAME}), align (\d+)", line)
             self.access(pointer, width, alignment)
             require(pointer in self.contents, "uninitialized private slot")
-            require(reg not in self.layout and reg not in block.env, "duplicate register")
+            # A repeated visit in a loop redefines the previous load result.
+            require(reg not in self.layout, "duplicate register")
             # Preserve both the stored bit pattern and its poison condition.
             block.env[reg] = self.contents[pointer]
         else:
@@ -425,13 +442,17 @@ def graph(formula, fn, source=False):
                 predecessors[target].add(b)
     entry = next(iter(blocks))
     incoming = defaultdict(dict)
+    layout, outputs = {}, {}
     defined, result = [], bv(0, 128)
     for b in TopologicalSorter(predecessors).static_order():
         edges = incoming[b]
         require((b == entry) == (not edges), "unreachable block")
         active = formula.bind("(or " + " ".join(edges.values()) + ")") if edges else "true"
         block = Block(formula, env, edges, active)
-        slots = PrivateSlots() if source and len(blocks) == 1 else None
+        slots = None
+        if source:
+            outputs[b] = PrivateSlots.join(block, outputs) if edges else {}
+            slots = PrivateSlots(layout, b == entry, outputs[b])
         for line in blocks[b][:-1]:
             if slots is not None and slots.step(block, line):
                 continue
@@ -459,11 +480,12 @@ def execution(f, fn, limit, source=False):
     """
     _, params, ret, blocks, ranges = fn
     initial = {reg: Word(w, low(f"x{i}", w)) for i, (w, reg) in enumerate(params)}
-    pending = [(next(iter(blocks)), None, initial, "true", limit)]
+    layout = {}
+    pending = [(next(iter(blocks)), None, initial, {}, "true", limit)]
     defined, result, frontier = [], bv(0, 128), []
     visits = 0
     while pending:
-        b, predecessor, prior, active, remaining = pending.pop()
+        b, predecessor, prior, memory, active, remaining = pending.pop()
         if not remaining:
             frontier.append(active)
             continue
@@ -472,9 +494,10 @@ def execution(f, fn, limit, source=False):
         env = prior.copy()
         block = Block(f, env, {}, active)
         phi = True
-        slots = PrivateSlots() if source and len(blocks) == 1 else None
+        slots = PrivateSlots(layout, predecessor is None, memory.copy()) if source else None
         for line in blocks[b][:-1]:
             if slots is not None and slots.step(block, line):
+                phi = False
                 continue
             reg, expr = match(rf"(%{NAME}) = (.*)", line)
             if expr.startswith("phi "):
@@ -493,7 +516,8 @@ def execution(f, fn, limit, source=False):
             result = f.bind(f"(ite {block.active} {value} {result})", 128)
         else:
             for dst, guard in transfer(end).guards(block):
-                pending.append((dst, b, env, guard, remaining - 1))
+                pending.append((dst, b, env, slots.contents if source else {},
+                                guard, remaining - 1))
     require(defined, "no return within the block bound")
     done = f.bind("(or " + " ".join(defined) + ")")
     live = f.bind("(or " + " ".join(frontier) + ")") if frontier else "false"
@@ -697,6 +721,51 @@ PRIVATE = """define i64 @overwrite(i64 %x, i64 %y) {
 """
 
 
+def private_path_controls(solver):
+    header = "define i64 @choose(i64 %x, i64 %y) {"
+    branch = [
+        "entry:", "%p = alloca i64, align 8", "store i64 %x, ptr %p, align 8",
+        "%c = icmp ult i64 %x, %y", "br i1 %c, label %write, label %join",
+        "write:", "store i64 %y, ptr %p, align 8", "br label %join",
+        "join:", "%v = load i64, ptr %p, align 8", "ret i64 %v",
+    ]
+    source = function(header, branch)
+    larger = function(header, ["%c = icmp ult i64 %x, %y",
+                               "%r = select i1 %c, i64 %y, i64 %x", "ret i64 %r"])
+    for limit in (0, 3):
+        prove(solver, source, larger, limit=limit)
+        for stale in ("%x", "%y"):
+            prove(solver, source, function(header, ["ret i64 " + stale]),
+                  negative=True, limit=limit)
+        missing = function(header, branch[:2] + branch[3:])
+        try:
+            if limit:
+                execution(Formula(), missing, limit, source=True)
+            else:
+                graph(Formula(), missing, source=True)
+        except ValueError as error:
+            require(str(error) == "uninitialized private slot", str(error))
+        else:
+            raise ValueError("accepted a load initialized on only one path")
+
+    loop = function(header, [
+        "entry:", "%p = alloca i64, align 8", "store i64 %x, ptr %p, align 8",
+        "%n = and i64 %y, 1", "br label %loop",
+        "loop:", "%i = phi i64 [ 0, %entry ], [ %j, %loop ]",
+        "%v = load i64, ptr %p, align 8", "%next = add i64 %v, 1",
+        "store i64 %next, ptr %p, align 8", "%j = add i64 %i, 1",
+        "%again = icmp ult i64 %i, %n", "br i1 %again, label %loop, label %exit",
+        "exit:", "%r = load i64, ptr %p, align 8", "ret i64 %r",
+    ])
+    reference = function(header, ["%n = and i64 %y, 1", "%a = add i64 %x, 1",
+                                  "%r = add i64 %a, %n", "ret i64 %r"])
+    prove(solver, loop, reference, limit=4)
+    prove(solver, loop, reference, limit=3, incomplete=True)
+    stale = function(header, ["%a = add i64 %x, 1", "ret i64 %a"])
+    prove(solver, loop, stale, negative=True, limit=4)
+    print("Private slot branch and loop controls passed")
+
+
 def private_controls(solver):
     header, *body, _ = PRIVATE.splitlines()
     source = function(header, body)
@@ -801,6 +870,7 @@ def main():
             controls(args.z3)
             switch_controls(args.z3)
             private_controls(args.z3)
+            private_path_controls(args.z3)
             # Straight-line and DAG entries can use different lowering paths.
             for i, body in enumerate(SMOKE.split("define ")[1:]):
                 fixture = work / "fixture.ll"

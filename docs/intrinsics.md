@@ -66,3 +66,29 @@ forms. [Native comparisons](../tests/computed_goto.rs) use Clang's rotate
 and signed saturation builtins in a single C function at -O0, -O1, -O2,
 -O3, -Os and -Oz. Each generated LLVM module runs unchanged under Clang,
 the interpreter and both emitted Rust modes for 256 inputs.
+
+The same runner checks 7,616 unary lane selections structurally. Each
+argument is a different SSA input. For each vector length from 1 to 16
+and each extraction position, the result must depend on that input
+through exactly the requested unary operation at the right width.
+The check covers both emission modes for ctpop, ctlz, cttz, abs and
+bitreverse at i1, i8, i16, i32 and i64, and bswap at i16, i32 and i64.
+Optional poison flags are false here. These routing checks assume scalar
+operation semantics. They are separate from the bit-vector solver totals.
+
+[Integer unary entry checks](../proofs/unary.py) match the full Rust
+body, including the fuel test and input and result masks. They cover
+ctpop, ctlz, cttz and bitreverse for widths 1 through 64, plus bswap
+for 16, 32, 48 and 64 bits. Each of the two modes provides 260 entries.
+The checker rejects changes to a count direction, clamp and fuel test.
+
+At widths 8, 16, 32 and 64 the emitter uses the corresponding unsigned
+Rust type. For the other 60 widths it uses a masked u64. Z3 checks
+the corrections after zero extension against operations on the original
+width, including the subtraction precondition for leading zeros and the
+zero-input case for trailing zeros. These checks assume the semantics
+of Rust's integer methods. They do not cover LLVM's true poison flag.
+
+On a slower machine, REMELT_INTRINSIC_TIMEOUT sets the Z3 wall-clock
+limit in seconds for the batched intrinsic queries. The default is 240.
+All 64 answers must still be unsat.

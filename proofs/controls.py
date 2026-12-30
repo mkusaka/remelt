@@ -37,6 +37,14 @@ def main(z3):
     rejects(scalar.validate_output, [rule], source.replace("wrapping_add", "wrapping_sub"))
     rejects(scalar.validate_output, [rule], source.replace("=> entry_0", "=> entry_1"))
 
+    # Removing a narrow clamp or exchanging add/sub must break the
+    # generated entry contract, independently of the interpreter helper.
+    for sat in scalar.saturated(13):
+        emitted = sat.entry(0) + route.replace(rule.name, sat.name)
+        scalar.validate_output([sat], emitted)
+        broken = emitted.replace(".min(mask(13))", "").replace("saturating_sub", "saturating_add")
+        rejects(scalar.validate_output, [sat], broken)
+
     runtime = Path("src/runtime.rs").read_text()
     scalar.check_saturation_helper(runtime)
     for op, wrong in (("a.saturating_add(b).min(m)", "a.saturating_add(b)"),

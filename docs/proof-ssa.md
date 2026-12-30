@@ -1,7 +1,7 @@
 # SSA and control-flow proof boundary
 
 Run `verus proofs/ssa.rs` from the repository root. Verus
-`0.2026.12.27.fb52791` reported **14 verified, 0 errors** for
+`0.2026.12.27.fb52791` reported **17 verified, 0 errors** for
 [the model](../proofs/ssa.rs), including termination obligations. These are
 proofs over mathematical sequences, register files and normalized payloads.
 The production Rust code is outside the Verus translation unit.
@@ -102,3 +102,19 @@ index. The proof covers arbitrary other poisoned lanes. The implementation
 uses zero-extended unsigned indices and a maximum of sixteen lanes.
 The [lane tests](../tests/vectors.rs) separately exercise the generated
 scalar instruction sequence and its optimization.
+
+## Partial vector operations
+
+The masked conversion lemma models the two selects and freeze in
+[the lane lowering](../src/vector.rs). For an arbitrary acceptance
+predicate admitting zero, the scalar conversion receives a concrete,
+accepted argument. An invalid or poisoned source still gives a poisoned
+result. The [range proof](../proofs/conversions.py) separately checks
+the floating-point predicate. This lemma assumes the implementation
+returns the specified payload for every accepted argument.
+
+For the true-flag forms of ctlz, cttz and abs, the exceptional unary
+lemma proves that a poisoned input or a match with the exceptional
+bit pattern makes the lane poison. Otherwise it preserves the unary
+result. The payload operation is total, including on the exceptional
+input. The proof is independent of the other lanes.

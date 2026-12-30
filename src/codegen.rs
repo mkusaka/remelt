@@ -671,6 +671,38 @@ fn scalar(s: &mut String, inst: &Inst) -> std::fmt::Result {
         Fma(d, w, a, b, c) => {
             writeln!(s, "r[{d}] = fma({w},{},{},{})?;", expr(a), expr(b), expr(c))
         }
+        Unary(d, ref op, w @ (32 | 64), a) if op == "fneg" => {
+            let sign = 1u64 << (w - 1);
+            writeln!(s, "r[{d}] = ({} & mask({w})) ^ {sign}u64;", expr(a))
+        }
+        Unary(d, ref op, w @ 1..=64, a)
+            if matches!(op.as_str(), "ctpop" | "ctlz" | "cttz" | "bitreverse")
+                || (op == "bswap" && w % 16 == 0) =>
+        {
+            // Use a native lane where possible. For odd widths, mask before
+            // counting and discard the padding after reversing the bits.
+            let value = expr(a);
+            let method = match op.as_str() {
+                "ctpop" => "count_ones",
+                "ctlz" => "leading_zeros",
+                "cttz" => "trailing_zeros",
+                "bitreverse" => "reverse_bits",
+                _ => "swap_bytes",
+            };
+            if matches!(w, 8 | 16 | 32 | 64) {
+                return writeln!(s, "r[{d}] = u64::from(({value} as u{w}).{method}());");
+            }
+            let adjust = match op.as_str() {
+                "ctpop" => String::new(),
+                "ctlz" => format!(" - {}", 64 - w),
+                "cttz" => format!(".min({w})"),
+                _ => format!(" >> {}", 64 - w),
+            };
+            writeln!(
+                s,
+                "r[{d}] = u64::from(({value} & mask({w})).{method}(){adjust});"
+            )
+        }
         Unary(d, ref op, w, a) => writeln!(s, "r[{d}] = unary({op:?}, {w}, {})?;", expr(a)),
         // Preserve the original precision and evaluation order, including the
         // explicit seed and every rounding step of ordered vector reductions.
@@ -719,6 +751,36 @@ fn scalar(s: &mut String, inst: &Inst) -> std::fmt::Result {
                 expr(b)
             )
         }
+        Cmp(d, ref op, w @ (32 | 64), a, b) if op.starts_with('f') => {
+            // Ordered inequality must exclude NaNs. Unordered predicates can
+            // negate the complementary ordered relation, including for NaNs.
+            let predicate = match op.as_str() {
+                "ffalse" => "false",
+                "ftrue" => "true",
+                "ford" => "!x.is_nan() && !y.is_nan()",
+                "funo" => "x.is_nan() || y.is_nan()",
+                "foeq" => "x == y",
+                "fone" => "!x.is_nan() && !y.is_nan() && x != y",
+                "folt" => "x < y",
+                "fole" => "x <= y",
+                "fogt" => "x > y",
+                "foge" => "x >= y",
+                "fueq" => "x.is_nan() || y.is_nan() || x == y",
+                "fune" => "x != y",
+                "fult" => "!(x >= y)",
+                "fule" => "!(x > y)",
+                "fugt" => "!(x <= y)",
+                "fuge" => "!(x < y)",
+                _ => return writeln!(s, "r[{d}]=cmp({op:?},{w},{},{})?;", expr(a), expr(b)),
+            };
+            let bits = if w == 32 { " as u32" } else { "" };
+            writeln!(
+                s,
+                "r[{d}] = {{let x=f{w}::from_bits({}{bits});let y=f{w}::from_bits({}{bits});u64::from({predicate})}};",
+                expr(a),
+                expr(b)
+            )
+        }
         Cmp(d, ref op, w, a, b) => {
             let symbol = match op.as_str() {
                 "eq" => "==",
@@ -753,6 +815,23 @@ fn scalar(s: &mut String, inst: &Inst) -> std::fmt::Result {
                     "r[{d}] = ({} & mask({w})).{method}({} & mask({w}));",
                     expr(a),
                     expr(b)
+                )
+            }
+        }
+        Bin(d, ref op, w @ 1..=64, a, b) if matches!(op.as_str(), "uadd.sat" | "usub.sat") => {
+            let lhs = expr(a);
+            let rhs = expr(b);
+            // Saturation at the u64 limit precedes the narrower guest limit.
+            // Subtraction already stays below the masked first operand.
+            if op == "uadd.sat" {
+                writeln!(
+                    s,
+                    "r[{d}] = ({lhs} & mask({w})).saturating_add({rhs} & mask({w})).min(mask({w}));"
+                )
+            } else {
+                writeln!(
+                    s,
+                    "r[{d}] = ({lhs} & mask({w})).saturating_sub({rhs} & mask({w}));"
                 )
             }
         }

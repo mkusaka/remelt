@@ -73,3 +73,23 @@ or imply SIMD execution.
 The cross-crate regression in `tests/zero_copy.rs` checks that the ordered
 sum retains four float additions without dispatch. `tests/generated.rs`
 exercises the runtime results and fuel boundaries.
+
+## Negation and comparisons
+
+For f32 and f64, emitted `fneg` toggles just the sign bit. The frontend
+already lowers `fabs` and `copysign` to integer masks, so both keep that
+path. All sixteen `fcmp` predicates use the original precision. Ordered
+inequality excludes NaNs, whereas unordered equality accepts either NaN
+input. The generated comparison test checks every ordered pair among nine
+values at each precision, including both signed zeros, infinities, the
+smallest positive subnormal and signaling and quiet NaNs. It compares
+2,592 results and 18 negations with the interpreter.
+
+A separate consumer used fixed entries with exact fuel for four functions:
+f32 negation, f64 ordered less-than, f64 absolute value and f32 sign copy.
+Under the same Linux x86-64 build settings as the reduction experiment,
+the generated source went from 16,641 to 8,548 bytes. Together the
+optimized consumer bodies went from 34 instructions and two calls to
+11 instructions with no calls. The Clang reference also had 11 instructions.
+The change removed calls to the generic unary and comparison helpers.
+Absolute value and sign copy already compiled to bitwise operations.

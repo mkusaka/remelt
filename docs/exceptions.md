@@ -13,6 +13,29 @@ Clang targets the accepted payloads are
 | 4 | `int`, `unsigned int`, `float` |
 | 8 | `long`, `unsigned long`, `long long`, `unsigned long long`, `double`, `const char *` |
 
+Clang's named enum types are distinct from each other and from
+their underlying integers. The frontend checks the enum type-info table,
+the length-prefixed name, both COMDAT declarations and the descriptor
+layout. Each enum gets a free non-pointer selector from 1 through 14.
+Modules requiring more selectors fail before execution. The type-info
+record carries no integer width, so allocation, a direct integer store
+and the throw must share a block. The allocation must match the store
+and all throws of that enum must agree on the width. Namespace-qualified
+names retain their full Itanium encoding. The frontend accepts up to eight
+length-prefixed ASCII components of at most 128 bytes each and a total
+encoded length of 240 bytes. Local and anonymous enums, template
+encodings, substitutions and general class type-info are excluded.
+The [enum test](../tests/exception_enums.rs) compares five enums and
+signed and unsigned `long long` with native Clang at -O0 and -O2.
+Six types carry the same 64-bit value but select different catches,
+including `app::cache::Error` and `app::store::Error`. An inner handler
+catches the cache enum and signed `long long` by reference, records
+the address, updates the payload and rethrows. The outer handler checks
+both the address and the updated high bits. The store enum and unsigned
+`long long` must bypass the inner handler. Each return must leave the
+generated instance with no live bytes, allocation slots, heap or stack
+entries, or pending exception.
+
 For a by-value `const char *` catch the runtime loads the pointer from
 the eight-byte exception allocation. A scalar catch receives the
 address of its object even when the scalar and pointer have the same
@@ -161,3 +184,18 @@ does not establish the source-to-model correspondence, object lifetimes,
 destructor behavior, instruction semantics or full compiler correctness.
 The [split dispatch test](../tests/generated.rs) exercises real generated
 code at the depth limit, including a depth trap that must bypass a handler.
+
+The [unwind checks](../proofs/unwind.py) model the enum tag search with
+an arbitrary 16-bit occupancy mask. One insertion must pick the lowest
+free bit among tags 1 through 14 or report exhaustion. The checks exclude
+the cleanup and string-pointer tags and exercise three incorrect search
+variants. This property concerns allocation of type identifiers. Parsing
+the descriptor and inferring its payload width are tested separately.
+
+For the two nested enum types and both `long long` types, a second
+bit-vector query checks the inner and outer catches with arbitrary
+occupied tags and space for both enums. Its negative controls reuse
+an enum tag, swap signedness in the inner mask or change the tag on
+rethrow. Source checks guard the rethrow and end-catch transitions.
+The model assumes the object survives rethrow. The native comparison
+tests that assumption and checks release after the final catch.
