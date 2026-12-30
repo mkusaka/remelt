@@ -239,3 +239,82 @@ reference. Every batch matched the native output bytes.
 The medians improved in both trials, but the ranges overlap on this
 busy host. The native performance gap remains large. These results
 include buffer staging and apply to the measured LZ4 case only.
+
+## Forward copy loops
+
+The [loop matcher](../src/copy_loop.rs) checks the two pointer PHIs,
+their backedges, constant increments, the exact load/store or intrinsic
+copy sequence, and the unsigned destination bound. On eligible loops the
+[generated helper](../src/copy_prefix.rs) copies complete iterations
+before the final one. Executing the final iteration normally preserves
+live-out values, the exit comparison and any final trap.
+
+The helper checks the full ranges and fuel before changing the machine.
+A source in immutable guest storage is disjoint from writable memory.
+For forward overlap, copying the original range once can change the
+result. The helper repeats the already available prefix, doubling the
+available length at each step. If the gap is smaller than the stride,
+or a required scalar load would see an uninitialized byte, execution
+falls back to the original loop. Intrinsic copies transport initialization
+state along with the data.
+
+The [symbolic model](../proofs/copy_prefix.py) checks progress, fuel and
+pointwise memory effects under the matched-loop and validated-range
+assumptions. The [generated tests](../tests/generated.rs) compare guest
+memory and outcomes at fuel boundaries, reject near matches and exercise
+the immutable-source guards. These are bounded fixtures and conditional
+lemmas. The implementation of the matcher is outside the induction.
+
+## Forward copy loops
+
+The general backend batches complete prefix iterations of matched forward
+copies and retains the final scalar iteration for its live results and exit
+test. Guards check fuel, address ranges and overlap. When the destination
+follows the source within the copied range, the helper repeatedly copies
+from the growing prefix in disjoint chunks. The single-iteration transfer
+must fit within the gap. Scalar loads require an initialized seed. The
+intrinsic path transports initialization bits. A failed guard leaves the
+ordinary loop in control.
+
+This LZ4 comparison reused the word-access executable above. The new Rust
+source differed only in the helper and ten call sites, four in compression
+and six in expansion. The same driver and optimized one-thread settings
+produced a 602,536-byte executable, up from 599,616 bytes. One build used
+16.00 child CPU seconds and 209,860 KiB peak RSS.
+
+The experiment used the fixture above with 512 generated or 16,384 native
+calls per process. All processes ran on the same logical CPU. Each of 12
+rounds ran native, previous and candidate in that order or the reverse,
+alternating every round. All final byte comparisons passed. Values are
+median child CPU µs per call and the observed range.
+
+| Operation | Native | Previous | Copy prefix |
+| --- | ---: | ---: | ---: |
+| Compress | 9.81 (3.80–20.38) | 346.88 (101.24–683.74) | 200.54 (100.59–492.93) |
+| Expand | 1.40 (0.60–13.67) | 127.36 (39.68–361.66) | 88.15 (29.91–463.14) |
+
+The ranges overlap substantially between generated versions. Only six of
+the twelve expansion rounds favored the candidate. These timings cannot
+establish a reliable speedup on the shared host.
+
+A separate untimed build counted dynamic block entries on one call in
+each direction. To reproduce the counts, instrument each literal
+`m.charge(N)?;` block entry in the generated dispatcher with a counter
+keyed by source line. At each `let advance=copy_prefix(...)` record
+`advance` and divide by the fifth argument (stride) to count the skipped
+iterations. Run the same driver with a batch of one and check the output
+against the native fixture. Counts include blocks inside local loops.
+
+| Operation | Executed blocks | Skipped iterations | Batched bytes |
+| --- | ---: | ---: | ---: |
+| Compress | 4,346 | 42 | 336 |
+| Expand | 1,700 | 4 | 32 |
+
+This fixture spends few iterations in eligible copies. In compression,
+blocks 12 and 13 of `LZ4_compress_fast_extState` accounted for 2,160
+entries. They already share a local loop. Each pass through block 13
+checks three loads and a store. One opportunity is to reuse the validated
+location of the first load for the same-address store if no intervening
+operation can change storage. The intervening load must still run before
+the store, including when it traps. Both directions also stage and commit
+the entire host region, even when the output is much shorter.

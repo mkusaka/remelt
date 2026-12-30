@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exercise the portable 8-bit, accurate integer 8x8 transforms.
+# Exercise the portable 8-bit, integer forward and inverse transforms.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/compare-guest.sh
@@ -45,53 +45,69 @@ cat >client.c <<'C'
 #include "jpeglib.h"
 #include "jdct.h"
 _Static_assert(sizeof(DCTELEM)==4 && sizeof(JCOEF)==2, "portable integer sizes");
-unsigned forward(unsigned char *data) {
+unsigned forward(unsigned char *data, unsigned fast) {
     DCTELEM block[64];
     for (unsigned i=0;i<64;i++) block[i]=(int)data[i]-128;
-    jpeg_fdct_islow(block);
+    if (fast) jpeg_fdct_ifast(block);
+    else jpeg_fdct_islow(block);
     memcpy(data+128,block,sizeof block);
     return sizeof block;
 }
-unsigned inverse(unsigned char *data) {
+unsigned inverse(unsigned char *data, unsigned mode) {
     struct jpeg_decompress_struct info;
     jpeg_component_info component;
     JCOEF block[64];
     ISLOW_MULT_TYPE quant[64];
+    IFAST_MULT_TYPE scaled[64];
     JSAMPLE range[128+1024];
     JSAMPROW rows[8];
     memcpy(block,data,sizeof block);
-    for (unsigned i=0;i<64;i++) quant[i]=1+(i&3);
-    component.dct_table=quant;
+    for (unsigned i=0;i<64;i++) {
+        quant[i]=1+(i&3);
+        scaled[i]=quant[i]<<IFAST_SCALE_BITS;
+    }
+    component.dct_table=mode ? quant : scaled;
     // Masked 10-bit signed values, recentered and clamped to 8 bits.
     for (int i=0;i<1024;i++) {
         int x=(i<512 ? i : i-1024)+128;
         range[128+i]=x<0 ? 0 : x>255 ? 255 : x;
     }
     info.sample_range_limit=range;
-    for (unsigned i=0;i<8;i++) rows[i]=data+128+8*i;
-    jpeg_idct_islow(&info,&component,block,rows,0);
-    return 64;
+    unsigned size=mode ? mode : 8;
+    for (unsigned i=0;i<size;i++) rows[i]=data+128+size*i;
+    switch (mode) {
+        case 0: jpeg_idct_ifast(&info,&component,block,rows,0); break;
+        case 1: jpeg_idct_1x1(&info,&component,block,rows,0); break;
+        case 2: jpeg_idct_2x2(&info,&component,block,rows,0); break;
+        case 4: jpeg_idct_4x4(&info,&component,block,rows,0); break;
+        case 8: jpeg_idct_islow(&info,&component,block,rows,0); break;
+        default: return 0;
+    }
+    return size*size;
 }
 C
-units=("$src/jfdctint.c" "$src/jidctint.c" client.c)
+units=("$src/jfdctint.c" "$src/jidctint.c" "$src/jfdctfst.c" "$src/jidctfst.c" "$src/jidctred.c" client.c)
 for file in "${units[@]}"; do
     "$CLANG" -I. -I"$src" "-O$JPEG_OPT" -fno-vectorize -fno-slp-vectorize -emit-llvm -c "$file"
 done
-"$LLVM_LINK" jfdctint.bc jidctint.bc client.bc -o linked.bc
+"$LLVM_LINK" jfdctint.bc jidctint.bc jfdctfst.bc jidctfst.bc jidctred.bc client.bc -o linked.bc
 "$OPT" -S -passes=internalize,globaldce -internalize-public-api-list=forward,inverse linked.bc -o linked.ll
 cat >native.c <<'C'
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-unsigned forward(unsigned char *);
-unsigned inverse(unsigned char *);
+unsigned forward(unsigned char *, unsigned);
+unsigned inverse(unsigned char *, unsigned);
 static uint32_t state=1234567;
 static unsigned next(void) {
     state=state*1664525u+1013904223u;
     return state>>24;
 }
 int main(void) {
-    for (unsigned mode=0;mode<2;mode++) for (unsigned i=0;i<96;i++) {
+    const unsigned args[]={0,8,1,0,4,2,1};
+    for (unsigned kernel=0;kernel<7;kernel++) for (unsigned i=0;i<96;i++) {
+        unsigned mode=kernel!=0 && kernel!=2;
+        unsigned arg=args[kernel];
         unsigned char data[400],original[400];
         memset(data,0xa5,sizeof data);
         for (unsigned j=0;j<64;j++) {
@@ -110,8 +126,9 @@ int main(void) {
             }
         }
         memcpy(original,data,sizeof data);
-        unsigned n=mode ? inverse(data) : forward(data);
-        if(n!=(mode ? 64 : 256) || memcmp(data,original,128) ||
+        unsigned n=mode ? inverse(data,arg) : forward(data,arg);
+        unsigned size=arg ? arg : 8;
+        if(n!=(mode ? size*size : 256) || memcmp(data,original,128) ||
            memcmp(data+128+n,original+128+n,sizeof data-128-n)) return 1;
         if(i==(mode ? 0 : 1)) for(unsigned j=0;j<n;j++)
             if(data[128+j]!=(mode ? 128 : 0)) return 2;
@@ -126,15 +143,18 @@ C
 cat >compare.rs <<'RS'
 fn compare(run: impl Fn(&str, &mut [u8], &[u64], u64) -> Result<u64,String>) {
     let answers=include_bytes!("answers");
-    assert_eq!(answers.len(),192*800);
+    assert_eq!(answers.len(),672*800);
     for (i,row) in answers.chunks_exact(800).enumerate() {
         let (input,expected)=row.split_at(400);
-        let (name,n)=if i<96 {("forward",256)} else {("inverse",64)};
+        let (name,arg,n)=[
+            ("forward",0,256),("inverse",8,64),("forward",1,256),
+            ("inverse",0,64),("inverse",4,16),("inverse",2,4),("inverse",1,1),
+        ][i/96];
         let mut data=input.to_vec();
-        assert_eq!(run(name,&mut data,&[],1_000_000),Ok(n),"{name} case {}",i%96);
-        assert_eq!(data,expected,"{name} case {}",i%96);
+        assert_eq!(run(name,&mut data,&[arg],1_000_000),Ok(n),"{name}({arg}) case {}",i%96);
+        assert_eq!(data,expected,"{name}({arg}) case {}",i%96);
     }
-    println!("libjpeg-turbo: 96 forward and 96 inverse 8x8 blocks matched native C");
+    println!("libjpeg-turbo: 192 forward and 480 inverse blocks matched native C");
 }
 RS
 run_comparisons

@@ -1705,3 +1705,136 @@ fn main() {
     );
     build_and_run(&code, "owned-globals");
 }
+
+#[test]
+fn forward_copy_prefix_preserves_edges_fuel_and_overlap() {
+    let words = r#"
+define i64 @words(ptr %base, i64 %src, i64 %dst, i64 %n) {
+entry:
+ %s0 = getelementptr i8, ptr %base, i64 %src
+ %d0 = getelementptr i8, ptr %base, i64 %dst
+ %end = getelementptr i8, ptr %d0, i64 %n
+ br label %loop
+loop:
+ %s = phi ptr [ %s0, %entry ], [ %sn, %loop ]
+ %d = phi ptr [ %d0, %entry ], [ %dn, %loop ]
+ %v = load i64, ptr %s, align 1
+ store i64 %v, ptr %d, align 1
+ %dn = getelementptr i8, ptr %d, i64 8
+ %sn = getelementptr i8, ptr %s, i64 8
+ %more = icmp ult ptr %dn, %end
+ br i1 %more, label %loop, label %exit
+exit:
+ ret i64 %v
+}
+"#;
+    let anchor = "@anchor = private constant i8 1\n";
+    let emit =
+        |ir: &str| generate(&remelt::parser::parse(&format!("{anchor}{ir}")).unwrap()).unwrap();
+    for modified in [
+        words.replace("icmp ult", "icmp ule"),
+        words.replace("%s, i64 8", "%s, i64 7"),
+        words.replace("[ %sn,", "[ %dn,"),
+        words.replace("%dn, %end", "%dn, %s"),
+        words.replace("label %loop, label %exit", "label %exit, label %loop"),
+    ] {
+        assert!(!emit(&modified).contains("copy_prefix("));
+    }
+    let body = &words[words.find(" %v = load").unwrap()..words.find(" %more =").unwrap()];
+    let bytes = words
+        .replace("@words", "@bytes")
+        .replace(
+            body,
+            r#" %sn = getelementptr i8, ptr %s, i64 1
+ %v = load i8, ptr %s, align 1
+ %dn = getelementptr i8, ptr %d, i64 1
+ store i8 %v, ptr %d, align 1
+"#,
+        )
+        .replace("ret i64 %v", "%out = zext i8 %v to i64\n ret i64 %out");
+    let pair = words
+        .replace("@words", "@pair")
+        .replace(
+            body,
+            r#" call void @llvm.memcpy.p0.p0.i64(ptr %d, ptr %s, i64 16, i1 false)
+ %dh = getelementptr i8, ptr %d, i64 16
+ %sh = getelementptr i8, ptr %s, i64 16
+ call void @llvm.memcpy.p0.p0.i64(ptr %dh, ptr %sh, i64 16, i1 false)
+ %dn = getelementptr i8, ptr %d, i64 32
+ %sn = getelementptr i8, ptr %s, i64 32
+"#,
+        )
+        .replace("ret i64 %v", "ret i64 0");
+    let ir = format!("{anchor}{words}{bytes}{pair}");
+    let module = remelt::parser::parse(&ir).unwrap();
+    let mut code = generate(&module).unwrap();
+    assert_eq!(code.matches("let advance=copy_prefix(").count(), 3);
+    code.push_str("fn main(){\nlet cases: &[(&str,[u64;3],u64,Result<u64,&str>,[u8;256])] = &[\n");
+    for name in ["words", "bytes", "pair"] {
+        for args in [
+            [0, 128, 113],
+            [35, 0, 121],
+            [0, 35, 121],
+            [0, 8, 120],
+            [0, 3, 99],
+            [0, 0, 99],
+            [0, 136, 121],
+            [167, 0, 120],
+            [0, 128, 0],
+        ] {
+            let run = |fuel| {
+                let mut data = std::array::from_fn::<_, 256, _>(|i| i as u8);
+                let result =
+                    remelt::interpreter::run_with_buffer(&module, name, &mut data, &args, fuel);
+                (result, data)
+            };
+            let ample = run(5000);
+            let mut low = 0;
+            let mut high = 5000;
+            while high - low > 1 {
+                let mid = (low + high) / 2;
+                if run(mid) == ample {
+                    high = mid;
+                } else {
+                    low = mid;
+                }
+            }
+            for fuel in [low, high] {
+                let (result, data) = run(fuel);
+                code.push_str(&format!(
+                    "({name:?},{args:?},{fuel},{result:?},{data:?}),\n"
+                ));
+            }
+        }
+    }
+    code.push_str(
+        r#"];
+for &(name,args,fuel,expected,bytes) in cases {
+    let mut data: [u8;256] = std::array::from_fn(|i|i as u8);
+    let result = run_with_buffer(name,&mut data,&args,fuel);
+    assert_eq!(result,expected.map_err(String::from),"{name} {args:?} {fuel}");
+    assert_eq!(data,bytes);
+}
+let mut m = Machine::new(5000);
+let base = m.alloc(64).unwrap();
+let before = m.fuel;
+assert_eq!(copy_prefix(&mut m,base,base+3,base+36,1,8,true),Ok(0));
+assert_eq!(m.fuel,before);
+m.access(base,3).unwrap().copy_from_slice(&[Some(1),Some(2),Some(3)]);
+assert_eq!(copy_prefix(&mut m,base,base+3,base+36,1,8,true),Ok(32));
+assert_eq!(m.fuel,before-256);
+assert_eq!(m.access(base+34,2).unwrap(),&[Some(2),None]);
+m.install_global(&[47; 33]).unwrap();
+let rom = u64::from(GLOBAL_BASE) << 32;
+let left = m.fuel;
+for (src,dst) in [(rom+2,base),(rom,base+33),(rom,rom)] {
+    assert_eq!(copy_prefix(&mut m,src,dst,dst+33,8,8,true),Ok(0));
+    assert_eq!(m.fuel,left);
+}
+assert_eq!(copy_prefix(&mut m,rom+1,base,base+33,8,8,true),Ok(32));
+assert_eq!(m.fuel,left-32);
+assert_eq!(m.access(base,32).unwrap(),&[Some(47);32]);
+}"#,
+    );
+    build_and_run(&code, "forward-copy");
+}

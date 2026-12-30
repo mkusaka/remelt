@@ -2,6 +2,8 @@
 use crate::{Inst, Module, Val};
 #[path = "block_locals.rs"]
 mod block_locals;
+#[path = "copy_loop.rs"]
+mod copy_loop;
 #[path = "dag.rs"]
 mod dag;
 #[path = "direct_core.rs"]
@@ -484,6 +486,7 @@ impl Default for Instance { fn default()->Self { Self::new() } }
     }
     // Bound the size of each rustc MIR body for large Clang units.
     const GROUP: usize = 32;
+    let mut copies = false;
     let split = module
         .functions
         .iter()
@@ -578,6 +581,9 @@ impl Default for Instance { fn default()->Self { Self::new() } }
                     }
                 }
                 s.push_str("for (dst, val) in phis.drain(..) { r[dst] = val; }\n");
+            }
+            if leaf.is_none() && phis == 2 && copy_loop::emit(&mut s, block, insts).is_some() {
+                copies = true;
             }
             for (pos, inst) in insts.iter().enumerate().skip(phis) {
                 use Inst::*;
@@ -714,6 +720,9 @@ let mut child=Frame::new(id,count,m.mark());
     }
     if !split {
         s.push_str(END);
+    }
+    if copies {
+        s.push_str(include_str!("copy_prefix.rs"));
     }
     if s.len() > SOURCE_LIMIT {
         return Err("generated source size limit".into());

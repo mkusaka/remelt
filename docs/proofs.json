@@ -1155,6 +1155,12 @@
       "source": "proofs/relative.py",
       "kind": "symbolic_execution",
       "scope": "Check private relative tables by prefix induction over up to 256 entries and compare the generated three-entry example in both modes. Include stride, tag, lookup and guard mutations."
+    },
+    {
+      "tool": "Z3 4.16.0",
+      "source": "proofs/copy_prefix.py",
+      "kind": "predicate",
+      "scope": "Check guarded copy-loop progress, fuel accounting, pointwise frame preservation, disjoint reads and periodic forward overlap by induction. Assume validated ranges, matched loop shape and runtime copy semantics."
     }
   ],
   "reviewed_sources": {
@@ -1165,7 +1171,7 @@
     "src/buffer.rs": "50f243c974f6642201fada62b63899a8e42582dbc3b21a3229ea8fbe59525fc6",
     "src/buffer_position.rs": "691df9b2715254677621de9126154f063a62e43c94eea2891e4a4e69c8efffbf",
     "src/cleanup.rs": "83962d558b118842d8f57d5839bc8b9ae14651629ccb1a50331cbbb7ca311e2b",
-    "src/codegen.rs": "d950d280f0337928f9c6a1878012982444432afb3a315a06b6744e1bf8e3a04c",
+    "src/codegen.rs": "ad56872723d1997aa9bc28f0f0e848f849f162aaa968d03764136b71bc6035c4",
     "src/counted.rs": "356e0e1edee619d7760e3b2b008ce344b9412a70e047ee7a1fb7f9a2f3168a0d",
     "src/dag.rs": "a2817f8b9d861ec5b412b24e90c0f38e4cf9838c7f2579c2c64f14dc35db3ef7",
     "src/dominance.rs": "db12e57a2764e8913b2a93f3d9afe5ea130974900fdcb799588932ebdbaa735c",
@@ -1259,7 +1265,7 @@
     "scripts/prove-promotion.sh": "1b3c2d78e4fb5bb84cf3347b37b51bf6ee2189ae46685a90cf60d7f85f92435a",
     "scripts/prove-scalar-buffer.sh": "a369ca27bd5989de32a33bf71aedda4cb2c73cfd79e9b6c0cd91b873d74d7e6a",
     "scripts/prove-shift.sh": "5072fbe10806a33022bbb556f12c072c0a1f549625eab2423af8b5b98f5c4e3e",
-    "scripts/prove-symbolic.sh": "bf61c81d50497ad2f5a6075ec7f1cac2c11f31de0b2414b5d5e246f56ad66261",
+    "scripts/prove-symbolic.sh": "15b97284c3b875a5e68320faa1aff1de11ddecdcda1344198253ae9a7d16de40",
     "scripts/prove-vector.sh": "82d5b952c823c80a5376f2166b498eb96318b54fb9323d848c2d7f070e78f937",
     "src/callbr.rs": "171dc9d3e542b0b7f19b1a829beeeca43d735fc02cdd2ce4bdd4917d8bbb3547",
     "proofs/validate.py": "5966c8392b3e5fa8cc4b7e92387a6256e8eb3f20fd4289fe23c02c1c07b449f3",
@@ -1301,7 +1307,10 @@
     "proofs/byte_fields.py": "da26ab36db829005d9e75bf05c380ebdbf6dc43cfa9bc07219f6eaf693a3ce52",
     "src/relative.rs": "3c5bd6bb6073a5da7198e8f16903eaff9a756b76124c61fb73eb194334019597",
     "src/block_locals.rs": "d15666bfd665813b0a3294c7c6c34e742dbdc41ee171a73a7d7baa165d0a676a",
-    "proofs/relative.py": "20d08f7c10c4ddd1aefdaca0b2edbd546eb85fe9f2fcf87fdfcbfd346238ce7a"
+    "proofs/relative.py": "20d08f7c10c4ddd1aefdaca0b2edbd546eb85fe9f2fcf87fdfcbfd346238ce7a",
+    "src/copy_loop.rs": "2676d2a817f87a0d4f28f164089d4b4615ee7511b6d918264f8865ade742a254",
+    "src/copy_prefix.rs": "2edff90fff66cc8163f1c915b1937cad06402441690a080ce72d614df43c8f7f",
+    "proofs/copy_prefix.py": "e409d229b5b3ccc3445aebe9eef62d476e3730343eb5362813584ebe99156620"
   },
   "not_proven": [
     "Universal correctness of arbitrary LLVM input, parsing, code generation or lowering.",

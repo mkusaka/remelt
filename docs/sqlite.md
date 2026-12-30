@@ -1,4 +1,4 @@
-# SQLite lexical and pattern operations
+# SQLite lexical, pattern and integer operations
 
 Run `bash scripts/compat-sqlite.sh --all` with LLVM 19 on x86-64 Linux.
 The [driver](../scripts/compat-sqlite.sh) checks the SHA-256 digest of the
@@ -18,6 +18,11 @@ The driver checks the complete 512-byte buffer as well as the return code.
   of token codes and byte lengths. Inputs include comments, a trigger,
   incomplete strings and UTF-8 identifiers.
 - 864 cases compare GLOB, LIKE with escape, stricmp and strnicmp.
+- 512 cases encode and decode unsigned 64-bit varints at every length
+  from one through nine bytes. Inputs include boundaries around powers
+  of two and deterministic pseudorandom values. A separate Rust encoder
+  checks the native variable-length representation. The test also
+  checks saturation of the 32-bit decoder and big-endian 4-byte storage.
 
 This does not exercise query planning, VDBE execution, database files,
 concurrency or the complete SQLite test suite.

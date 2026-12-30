@@ -48,6 +48,18 @@ int probe(char *data, unsigned op, unsigned i) {
         memcpy(other,word,n);
         return sqlite3_keyword_check(word,n) ? n : -3;
     }
+    case 8: {
+        u8 *p=(u8 *)other;
+        u64 value, decoded;
+        u32 small;
+        memcpy(&value,data,sizeof value);
+        int n=sqlite3PutVarint(p,value);
+        if (n<1 || n>9 || sqlite3GetVarint(p,&decoded)!=n || decoded!=value) return -5;
+        if (getVarint32(p,small)!=n || small!=(value>SQLITE_MAX_U32 ? SQLITE_MAX_U32 : value)) return -6;
+        sqlite3Put4byte(p+16,small);
+        if (sqlite3Get4byte(p+16)!=small) return -7;
+        return n;
+    }
     default: {
         unsigned j=0, pos=0;
         while(data[j]) {
@@ -73,7 +85,7 @@ int main(void) {
     while (fread(args,8,1,stdin)==1) {
         if (fread(data,512,1,stdin)!=1) return 1;
         int32_t result=probe(data,args[0],args[1]);
-        if ((args[0]==6 && args[1]<147 && result<=0) || (args[0]==7 && result<0)) return 2;
+        if ((args[0]==6 && args[1]<147 && result<=0) || (args[0]>=7 && result<0)) return 2;
         fwrite(&result,4,1,stdout);
         fwrite(data,512,1,stdout);
     }
@@ -99,6 +111,16 @@ for pattern in ["", "*", "a*", "*a?b", "[A-Z]*", "[^b]*", "[", "?", "%", "a%", "
     for value in ["", "a", "ab", "AB", "a/b", "A_B", "%", "_", "AAAb", "a表b", "é", "Éa"]:
         for op in (1,2,3,4):
             emit(op,len(value.encode())%4,pattern,value)
+# Exercise one to nine bytes, including the ninth byte's eight data bits.
+values=set(range(128))
+for bit in range(7,64):
+    values.update(((1<<bit)-1,1<<bit,(1<<bit)+1))
+x=(1<<64)-1
+while len(values)<512:
+    values.add(x)
+    x=(x*6364136223846793005+1) % (1<<64)
+for x in sorted(values):
+    stdout.buffer.write(pack('<IIQ248x',8,0,x)+b'\xa5'*256)
 PY
 "$CLANG" -O0 -Xclang -disable-O0-optnone -emit-llvm -c client.c -o all.bc
 "${OPT:-opt}" -passes="internalize,globaldce,default<O$SQLITE_OPT>" --internalize-public-api-list=probe -S all.bc -o linked.ll
@@ -109,16 +131,39 @@ cat >compare.rs <<'RS'
 fn compare(run: impl Fn(&str, &mut [u8], &[u64], u64) -> Result<u64,String>) {
     let inputs=include_bytes!("inputs");
     let answers=include_bytes!("answers");
-    assert_eq!(inputs.len(),1319*520);
-    assert_eq!(answers.len(),1319*516);
+    assert_eq!(inputs.len(),1831*520);
+    assert_eq!(answers.len(),1831*516);
     let number=|s:&[u8]| u32::from_le_bytes(s[..4].try_into().unwrap()) as u64;
     for (i,(src,dst)) in inputs.chunks_exact(520).zip(answers.chunks_exact(516)).enumerate() {
         let mut data=src[8..].to_vec();
         let args=[number(src),number(&src[4..])];
+        if args[0]==8 {
+            let x=u64::from_le_bytes(data[..8].try_into().unwrap());
+            let mut remaining=x;
+            let mut bytes=vec![];
+            if x>=1<<56 {
+                bytes.push(x as u8);
+                remaining>>=8;
+            } else {
+                bytes.push((x & 127) as u8);
+                remaining>>=7;
+            }
+            while remaining!=0 || (x>=1<<56 && bytes.len()<9) {
+                bytes.push(0x80 | (remaining & 127) as u8);
+                remaining>>=7;
+            }
+            bytes.reverse();
+            let mut expected=data.clone();
+            expected[256..256+bytes.len()].copy_from_slice(&bytes);
+            let small=u32::try_from(x).unwrap_or(u32::MAX);
+            expected[272..276].copy_from_slice(&small.to_be_bytes());
+            assert_eq!(number(dst),bytes.len() as u64);
+            assert!(expected==&dst[4..],"native encoding for {x}");
+        }
         assert_eq!(run("probe",&mut data,&args,2_000_000),Ok(number(dst)),"case {i}, {args:?}");
         assert!(data==&dst[4..],"buffer mismatch, case {i}, {args:?}");
     }
-    println!("1,319 SQLite lexical and pattern checks matched native C");
+    println!("1,831 SQLite lexical, pattern and integer checks matched native C");
 }
 RS
 run_comparisons
