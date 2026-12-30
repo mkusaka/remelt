@@ -51,6 +51,37 @@ fn view_call(
 }
 
 #[inline(always)]
+fn direct_buffer(name: &str, bytes: &[u8], args: &[u64], fuel: u64) -> Option<Trap<u64>> {
+    direct_positioned::<0>(name, bytes, args, fuel)
+}
+
+// N is the validated register-bounded arity, never the caller's input length.
+// Keep the zero-position case free of argument staging. For other positions
+// move just the words and leave the caller's bytes in place.
+#[inline(always)]
+fn view_positioned<const POS: usize, const N: usize>(
+    bytes: &[u8],
+    args: &[u64],
+    fuel: u64,
+    execute: impl FnOnce(&[u8], u64, &[u64], &mut u64) -> Trap<u64>,
+) -> Trap<u64> {
+    if POS == 0 {
+        return view_call(bytes, args, fuel, execute);
+    }
+    view_call(bytes, args, fuel, |bytes, base, args, remaining| {
+        let mut words = [0; N];
+        let (first, rest) = words.split_first_mut().ok_or("argument count")?;
+        if args.len() != rest.len() {
+            return Err("argument count");
+        }
+        *first = base;
+        rest.copy_from_slice(args);
+        position_buffer(&mut words, POS)?;
+        execute(bytes, words[0], &words[1..], remaining)
+    })
+}
+
+#[inline(always)]
 fn view_region<const POINTER: bool>(
     bytes: &[u8],
     args: &[RegionArg],

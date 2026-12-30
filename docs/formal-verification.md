@@ -45,7 +45,7 @@ A matching digest alone proves no property.
 The [result checker](../scripts/check-proof-results.py) also compares
 the per-unit Verus counts and the names and totals from Kani logs to
 the inventory. This revision expects 229 obligations in 31 units and
-48 Kani harnesses in 54 executions. Three lane proofs run in both
+49 Kani harnesses in 55 executions. Three lane proofs run in both
 emission modes and the [parity proof](compat-compiler-rt.md) runs four times. CI requires successful exits and matching logs.
 The parser depends on the pinned tool versions. Review changes to
 summary formats before accepting new evidence.
@@ -152,6 +152,15 @@ These checks trust rustc and LLVM. They exclude variable divisors,
 exceptional division, non-native widths and multi-operation graphs.
 An exploratory i4 wrapper retained extra masks and sign extension, so
 a single-instruction identity check would not apply.
+
+The [generated Kani harness](../scripts/prove-generated.sh) separately
+checks variable i8 divisors in both emission modes. For arbitrary u64
+argument words and budgets, it compares the four entries with Rust's
+checked byte operations. It checks high-bit truncation, the two-instruction
+fuel threshold and exact errors, including fuel exhaustion before an
+arithmetic trap. Zero divisors and signed minimum divided by minus one
+follow Remelt's trap policy. These cases do not define LLVM behavior.
+The harness covers single-operation entries, with unwind bound 32.
 
 ### Guest pointer arithmetic
 

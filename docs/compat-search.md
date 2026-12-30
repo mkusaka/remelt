@@ -40,7 +40,7 @@ excludes host callbacks, unsorted input and unterminated byte sequences.
 
 When a module has no globals, a direct buffer call can use the host slice
 as an immutable view of guest allocation 1. The emitter considers nonvariadic
-functions with a 64-bit first argument, one to 64 reachable blocks, at
+functions with at least one argument, one to 64 reachable blocks, at
 most 128 registers, at least one load, register operations, checked GEPs
 and ordinary branches or returns. Calls, allocation, writes, memory
 intrinsics and other unsupported instructions rule out the view. Dynamic
@@ -51,6 +51,14 @@ allocations and the string span's writable bit set retain the full machine.
 [The adapter](../src/borrowed.rs) checks the argument limit, input fuel
 and guest memory limit before the function checks its arity. For the legacy
 buffer API the first argument remains the virtual token `1 << 32`.
+`run_with_buffer_at::<POS>` can place this token in any argument slot.
+For nonzero positions the view stages only the argument words in a
+fixed-size array bounded by the 128-register eligibility limit. It checks
+arity and position after the input charge and memory check. The original
+first scalar receives the same width mask as all other scalar arguments.
+The generated test compares positions, arity errors, loads and fuel traps
+with the full machine. The cross-crate test also checks constant-name
+dispatch on a one-byte load. The timings below predate these changes.
 [Region calls](region-performance.md) use the same kernels with an
 explicit first word. Every load checks that
 the pointer names this allocation before validating the offset and width.

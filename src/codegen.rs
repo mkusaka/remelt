@@ -86,11 +86,12 @@ fn dispatch(name:&str,args:&[u64],fuel:u64)->Result<u64,String>{
     execute(name, args, &mut Machine::new(fuel)).map_err(String::from)
 }
 
+#[inline(always)]
 pub fn run_with_buffer(name:&str,bytes:&mut [u8],args:&[u64],fuel:u64)->Result<u64,String>{
     run_with_buffer_at::<0>(name,bytes,args,fuel)
 }
 
-#[inline]
+#[inline(always)]
 pub fn run_with_buffer_at<const POS: usize>(name:&str,bytes:&mut [u8],args:&[u64],fuel:u64)->Result<u64,String>{
 "#;
 
@@ -368,7 +369,7 @@ impl Default for Instance { fn default()->Self { Self::new() } }
         s.push_str(PRELUDE);
     }
     if matches!(backend, dag::Backend::WithViews) {
-        s.push_str("    if POS == 0 { if let Some(value)=direct_buffer(name,bytes,args,fuel){return value.map_err(String::from)} }\n");
+        s.push_str("    if let Some(value)=direct_positioned::<POS>(name,bytes,args,fuel){return value.map_err(String::from)}\n");
     }
     s.push_str(EXECUTE);
     if matches!(backend, dag::Backend::WithViews) {

@@ -31,6 +31,19 @@ pub fn get_byte(input:&[u8;128],index:u8)->u8 {
     );
     assert_eq!(body.matches(" load i8,").count(), 1, "{body}");
     assert_eq!(body.matches(" load ").count(), 1, "{body}");
+    let body = optimized_consumer(
+        "named_byte",
+        &code,
+        r#"
+#![forbid(unsafe_code)]
+#[inline(never)]
+pub fn named_byte(input:&mut [u8;128],index:u8)->u8 {
+    borrowed::run_with_buffer("byte",input,&[u64::from(index & 127)],259).unwrap_or(0) as u8
+}
+"#,
+    );
+    assert_eq!(body.matches(" load i8,").count(), 1, "{body}");
+    assert_eq!(body.matches(" load ").count(), 1, "{body}");
 }
 
 #[test]

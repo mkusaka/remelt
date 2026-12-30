@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verify three actual emissions, including the internal fast and dispatcher paths.
+# Verify generated entries, including the internal fast and dispatcher paths.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ -z ${REMELT:-} ]]; then
@@ -180,3 +180,59 @@ fn borrowed_word_checks_address_and_budget() {
 }
 RS
 RUSTFLAGS=--edition=2024 "$verifier" --output-format terse borrowed.rs
+
+cat > division.ll <<'IR'
+define i8 @unsigned_q(i8 %x, i8 %y) {
+  %r = udiv i8 %x, %y
+  ret i8 %r
+}
+define i8 @unsigned_r(i8 %x, i8 %y) {
+  %r = urem i8 %x, %y
+  ret i8 %r
+}
+define i8 @signed_q(i8 %x, i8 %y) {
+  %r = sdiv i8 %x, %y
+  ret i8 %r
+}
+define i8 @signed_r(i8 %x, i8 %y) {
+  %r = srem i8 %x, %y
+  ret i8 %r
+}
+IR
+"$compiler" emit division.ll -o plain.rs
+"$compiler" emit division.ll --opt -o optimized.rs
+cat > division.rs <<'RS'
+#![forbid(unsafe_code)]
+mod plain;
+mod optimized;
+
+#[kani::proof]
+#[kani::unwind(32)]
+fn variable_byte_division_and_remainder() {
+    let args: [u64; 2] = kani::any();
+    let fuel: u64 = kani::any();
+    let (a, b) = (args[0] as u8, args[1] as u8);
+    let (x, y) = (a as i8, b as i8);
+    // Both instructions are charged before division, even on a trap.
+    let expected = |value: Option<u8>, trap: &'static str| {
+        if fuel < 2 {
+            Err("out of fuel")
+        } else {
+            value.map(u64::from).ok_or(trap)
+        }
+    };
+    let uq = expected(a.checked_div(b), "division by zero");
+    let ur = expected(a.checked_rem(b), "division by zero");
+    let sq = expected(x.checked_div(y).map(|v| v as u8), "invalid signed division");
+    let sr = expected(x.checked_rem(y).map(|v| v as u8), "invalid signed division");
+    assert_eq!(plain::entry_0(&args, fuel), uq);
+    assert_eq!(plain::entry_1(&args, fuel), ur);
+    assert_eq!(plain::entry_2(&args, fuel), sq);
+    assert_eq!(plain::entry_3(&args, fuel), sr);
+    assert_eq!(optimized::entry_0(&args, fuel), uq);
+    assert_eq!(optimized::entry_1(&args, fuel), ur);
+    assert_eq!(optimized::entry_2(&args, fuel), sq);
+    assert_eq!(optimized::entry_3(&args, fuel), sr);
+}
+RS
+RUSTFLAGS=--edition=2024 "$verifier" --output-format terse division.rs

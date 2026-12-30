@@ -25,6 +25,10 @@ execution model needs. It is not a general replacement for the LLVM verifier.
   16-digit binary64 notation, including widened binary32 constants. Narrowing
   a NaN literal requires a representable payload. Scalar arithmetic, comparisons
   and conversions use default floating behavior. Fast-math flags are rejected.
+  Scalar `llvm.fabs` and `llvm.copysign` accept matching `f32` and `f64`
+  suffixes. They clear or replace only the sign bit, including on signed
+  zeros and signaling NaNs. The lowering uses one or three integer bitwise
+  instructions respectively, so fuel follows those operations.
   Scalar `llvm.fma` and `llvm.fmuladd` calls accept matching `f32` and `f64`
   suffixes. Both use a single rounding. A native compiler can choose separate
   rounding for `llvm.fmuladd` and produce a different low bit or a different

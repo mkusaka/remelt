@@ -36,7 +36,7 @@ fn order(f: &Function) -> Option<Plan> {
         .iter()
         .flatten()
         .any(|i| matches!(i, Inst::Load(..)));
-    if borrowed && f.args.first() != Some(&64) || !borrowed && f.blocks.len() == 1 {
+    if borrowed && f.args.is_empty() || !borrowed && f.blocks.len() == 1 {
         return None;
     }
     let mut edges = vec![Vec::new(); f.blocks.len()];
@@ -154,14 +154,18 @@ pub(super) fn emit(out: &mut String, module: &Module) -> Result<Backend, String>
         out.push_str(include_str!("borrowed.rs"));
         for (signature, call) in [
             (
-                "direct_buffer(name:&str,bytes:&[u8],args:&[u64]",
-                "view_call",
+                "direct_positioned<const POS:usize>(name:&str,bytes:&[u8],args:&[u64]",
+                "view_positioned",
             ),
             (
                 "direct_region<const POINTER:bool>(name:&str,bytes:&[u8],args:&[RegionArg]",
                 "view_region::<POINTER>",
             ),
         ] {
+            // Expose constant names to downstream crates for small dispatch tables.
+            if items.len() <= 4 {
+                out.push_str("#[inline(always)]\n");
+            }
             writeln!(
                 out,
                 "fn {signature},fuel:u64)->Option<Trap<u64>>{{match name {{"
@@ -169,6 +173,11 @@ pub(super) fn emit(out: &mut String, module: &Module) -> Result<Backend, String>
             .unwrap();
             for (id, f, plan) in &items {
                 if plan.borrowed {
+                    let call = if call == "view_positioned" {
+                        format!("view_positioned::<POS,{}>", f.args.len())
+                    } else {
+                        call.to_owned()
+                    };
                     writeln!(out, "{:?}=>Some({call}(bytes,args,fuel,view{id})),", f.name).unwrap();
                 }
             }
@@ -183,7 +192,7 @@ pub(super) fn emit(out: &mut String, module: &Module) -> Result<Backend, String>
             if f.blocks.len() <= 16 && f.blocks.iter().map(Vec::len).sum::<usize>() <= 96 {
                 out.push_str("#[inline(always)]\n");
             }
-            writeln!(out,"fn view{id}(bytes:&[u8],first:u64,args:&[u64],fuel:&mut u64)->Trap<u64>{{if args.len()!={}{{return Err(\"argument count\")}} let mut r=[0u64;{}];r[0]=first;",f.args.len()-1,f.regs).unwrap();
+            writeln!(out,"fn view{id}(bytes:&[u8],first:u64,args:&[u64],fuel:&mut u64)->Trap<u64>{{if args.len()!={}{{return Err(\"argument count\")}} let mut r=[0u64;{}];r[0]=first&mask({});",f.args.len()-1,f.regs,f.args[0]).unwrap();
         } else {
             super::entry_header(out, id, f);
             writeln!(

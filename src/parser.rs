@@ -1015,6 +1015,61 @@ impl Decoder<'_, '_> {
         Ok(d)
     }
 
+    fn float_sign(
+        &mut self,
+        mut c: Cursor<'_>,
+        dst: Option<usize>,
+        ret: Ty,
+        kind: &str,
+        suffix: &str,
+    ) -> Parsed<Inst> {
+        let width = ret.float_width()?;
+        if !matches!((width, suffix), (32, "f32") | (64, "f64")) {
+            return Err("invalid sign intrinsic precision".into());
+        }
+        c.expect("(")?;
+        let mut operand = |c: &mut Cursor<'_>| {
+            if c.ty()? != ret {
+                return Err("sign intrinsic argument type mismatch".into());
+            }
+            c.attributes()?;
+            self.value(c, ret)
+        };
+        let x = operand(&mut c)?;
+        let source = if kind == "copysign" {
+            c.expect(",")?;
+            Some(operand(&mut c)?)
+        } else {
+            None
+        };
+        c.expect(")")?;
+        if c.0.trim_start().starts_with('#') {
+            c.next()?;
+        }
+        c.end()?;
+
+        // Keep the original bits, including signaling NaNs, outside host FP arithmetic.
+        let result = self.define(dst, ret)?;
+        let sign = 1u64 << (width - 1);
+        let mask = Val::Imm(sign - 1);
+        let Some(y) = source else {
+            return Ok(Inst::Bin(result, "and".into(), width, x, mask));
+        };
+        let magnitude = self.temp_reg()?;
+        let polarity = self.temp_reg()?;
+        self.lowered_prefix
+            .push(Inst::Bin(magnitude, "and".into(), width, x, mask));
+        self.lowered_prefix
+            .push(Inst::Bin(polarity, "and".into(), width, y, Val::Imm(sign)));
+        Ok(Inst::Bin(
+            result,
+            "or".into(),
+            width,
+            Val::Reg(magnitude),
+            Val::Reg(polarity),
+        ))
+    }
+
     fn unary_call(
         &mut self,
         c: &mut Cursor<'_>,
@@ -1609,6 +1664,12 @@ impl Decoder<'_, '_> {
                             return Err("invalid vector reduction declaration".into());
                         }
                         return self.vector_reduce(kind, c, dst, ret);
+                    }
+                    if let Some((op @ ("fabs" | "copysign"), suffix)) = intrinsic.split_once('.') {
+                        if fast || self.signatures.contains_key(name) {
+                            return Err("invalid sign intrinsic declaration".into());
+                        }
+                        return self.float_sign(c, dst, ret, op, suffix);
                     }
                     if let Some(("fma" | "fmuladd", suffix)) = intrinsic.split_once('.') {
                         let width = ret.float_width()?;

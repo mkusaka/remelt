@@ -807,6 +807,12 @@ define i8 @update(ptr %buf, i8 %x) {
   store i8 %x, ptr %buf
   ret i8 %v
 }
+define i8 @middle(i8 %k, ptr %buf, i64 %offset) {
+  %p = getelementptr i8, ptr %buf, i64 %offset
+  %v = load i8, ptr %p
+  %sum = add i8 %v, %k
+  ret i8 %sum
+}
 "#,
     );
     let mut code = generate(&remelt::parser::parse(&ir).unwrap()).unwrap();
@@ -852,6 +858,25 @@ fn main(){
     check("alias",&[],0);
     check("alias",&[],100);
     check("alias",&vec![0;65536],0);
+    fn positioned<const POS:usize>(data:&mut [u8],args:&[u64],fuel:u64) {
+        let direct=direct_positioned::<POS>("middle",data,args,fuel).expect("positioned view");
+        let general=with_buffer(data,args,fuel,|m,all|{
+            position_buffer(all,POS)?;
+            execute("middle",all,m)
+        });
+        assert_eq!(direct,general,"{POS} {args:?} {fuel}");
+        assert_eq!(run_with_buffer_at::<POS>("middle",data,args,fuel),general.map_err(String::from));
+    }
+    for fuel in 0..=24 {
+        for offset in [0,8,9,u64::MAX] {
+            positioned::<1>(&mut data,&[0x1ff,offset],fuel);
+        }
+        positioned::<1>(&mut data,&[],fuel);
+        positioned::<2>(&mut data,&[0,1<<32],fuel);
+        positioned::<3>(&mut data,&[0,0],fuel);
+    }
+    positioned::<1>(&mut data,&vec![0;65536],0);
+    assert_eq!(data,input);
     assert_eq!(run_with_buffer("read1",&mut [],&[0],3),Err("out of bounds".into()));
     assert!(direct_buffer("update",&data,&[27],50).is_none());
     assert_eq!(run_with_buffer("update",&mut data,&[27],20),Err("out of fuel".into()));
