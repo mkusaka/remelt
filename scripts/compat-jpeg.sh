@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# Exercise the portable 8-bit, accurate integer 8x8 transforms.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+source scripts/compare-guest.sh
+: "${CLANG:=clang}" "${LLVM_LINK:=llvm-link}" "${OPT:=opt}" "${JPEG_OPT:=s}"
+if [[ -n ${JPEG_ARCHIVE:-} ]]; then JPEG_ARCHIVE=$(realpath "$JPEG_ARCHIVE"); fi
+case ${1:-} in
+    --all) modes=(--interpret --whole --opt);;
+    --interpret|--whole|--opt) modes=("$1");;
+    *) echo 'Use --all, --interpret, --whole or --opt' >&2; exit 2;;
+esac
+case $JPEG_OPT in 0|1|2|3|s|z) ;; *) echo 'Invalid JPEG_OPT' >&2; exit 2;; esac
+cargo build --offline --locked --quiet --bin remelt --lib
+remelt=$(realpath "${CARGO_TARGET_DIR:-target}/debug/remelt")
+library=$(realpath "${CARGO_TARGET_DIR:-target}/debug/libremelt.rlib")
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+if [[ -n ${JPEG_ARCHIVE:-} ]]; then
+    cp "$JPEG_ARCHIVE" jpeg.tgz
+else
+    curl -fsSL --retry 2 --max-time 120 https://codeload.github.com/libjpeg-turbo/libjpeg-turbo/tar.gz/refs/tags/3.1.1 -o jpeg.tgz
+fi
+echo '304165ae11e64ab752e9cfc07c37bfdc87abd0bfe4bc699e59f34036d9c84f72  jpeg.tgz' | sha256sum -c --status
+tar -xzf jpeg.tgz libjpeg-turbo-3.1.1/src
+src=libjpeg-turbo-3.1.1/src
+# Supply build configuration headers separately from the upstream sources.
+cat >jconfig.h <<'C'
+#define JPEG_LIB_VERSION 62
+#define LIBJPEG_TURBO_VERSION 3.1.1
+#define LIBJPEG_TURBO_VERSION_NUMBER 3001001
+#define BITS_IN_JSAMPLE 8
+#define MEM_SRCDST_SUPPORTED 1
+C
+cat >jconfigint.h <<'C'
+#define INLINE inline
+#define HIDDEN
+#define THREAD_LOCAL _Thread_local
+#define SIZEOF_SIZE_T __SIZEOF_SIZE_T__
+C
+cat >client.c <<'C'
+#define JPEG_INTERNALS
+#include "jinclude.h"
+#include "jpeglib.h"
+#include "jdct.h"
+_Static_assert(sizeof(DCTELEM)==4 && sizeof(JCOEF)==2, "portable integer sizes");
+unsigned forward(unsigned char *data) {
+    DCTELEM block[64];
+    for (unsigned i=0;i<64;i++) block[i]=(int)data[i]-128;
+    jpeg_fdct_islow(block);
+    memcpy(data+128,block,sizeof block);
+    return sizeof block;
+}
+unsigned inverse(unsigned char *data) {
+    struct jpeg_decompress_struct info;
+    jpeg_component_info component;
+    JCOEF block[64];
+    ISLOW_MULT_TYPE quant[64];
+    JSAMPLE range[128+1024];
+    JSAMPROW rows[8];
+    memcpy(block,data,sizeof block);
+    for (unsigned i=0;i<64;i++) quant[i]=1+(i&3);
+    component.dct_table=quant;
+    // Masked 10-bit signed values, recentered and clamped to 8 bits.
+    for (int i=0;i<1024;i++) {
+        int x=(i<512 ? i : i-1024)+128;
+        range[128+i]=x<0 ? 0 : x>255 ? 255 : x;
+    }
+    info.sample_range_limit=range;
+    for (unsigned i=0;i<8;i++) rows[i]=data+128+8*i;
+    jpeg_idct_islow(&info,&component,block,rows,0);
+    return 64;
+}
+C
+units=("$src/jfdctint.c" "$src/jidctint.c" client.c)
+for file in "${units[@]}"; do
+    "$CLANG" -I. -I"$src" "-O$JPEG_OPT" -fno-vectorize -fno-slp-vectorize -emit-llvm -c "$file"
+done
+"$LLVM_LINK" jfdctint.bc jidctint.bc client.bc -o linked.bc
+"$OPT" -S -passes=internalize,globaldce -internalize-public-api-list=forward,inverse linked.bc -o linked.ll
+cat >native.c <<'C'
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+unsigned forward(unsigned char *);
+unsigned inverse(unsigned char *);
+static uint32_t state=1234567;
+static unsigned next(void) {
+    state=state*1664525u+1013904223u;
+    return state>>24;
+}
+int main(void) {
+    for (unsigned mode=0;mode<2;mode++) for (unsigned i=0;i<96;i++) {
+        unsigned char data[400],original[400];
+        memset(data,0xa5,sizeof data);
+        for (unsigned j=0;j<64;j++) {
+            unsigned checker=(j^(j>>3))&1;
+            if (!mode) {
+                unsigned v=i<3 ? (unsigned[]){0,128,255}[i] :
+                    i==3 ? checker*255 : i==4 ? 4*j :
+                    i==5 ? 32*(j&7) : i==6 ? 32*(j>>3) :
+                    i==7 ? 255-4*j : i<72 ? (j==i-8 ? 255 : 128) : next();
+                data[j]=v;
+            } else {
+                int16_t c=i<5 ? (j ? 0 : (int[]){0,-1024,1016,-256,256}[i]) :
+                    i==5 ? (checker ? 16 : -16) : i==6 ? 1 : i==7 ? -1 :
+                    i<72 ? (j==i-8 ? 37 : 0) : (int)(next()>>3)-16;
+                memcpy(data+2*j,&c,2);
+            }
+        }
+        memcpy(original,data,sizeof data);
+        unsigned n=mode ? inverse(data) : forward(data);
+        if(n!=(mode ? 64 : 256) || memcmp(data,original,128) ||
+           memcmp(data+128+n,original+128+n,sizeof data-128-n)) return 1;
+        if(i==(mode ? 0 : 1)) for(unsigned j=0;j<n;j++)
+            if(data[128+j]!=(mode ? 128 : 0)) return 2;
+        if(fwrite(original,1,sizeof data,stdout)!=sizeof data ||
+           fwrite(data,1,sizeof data,stdout)!=sizeof data) return 3;
+    }
+    return 0;
+}
+C
+"$CLANG" -I. -I"$src" -O2 -fuse-ld=mold "${units[@]}" native.c -o native
+./native >answers
+cat >compare.rs <<'RS'
+fn compare(run: impl Fn(&str, &mut [u8], &[u64], u64) -> Result<u64,String>) {
+    let answers=include_bytes!("answers");
+    assert_eq!(answers.len(),192*800);
+    for (i,row) in answers.chunks_exact(800).enumerate() {
+        let (input,expected)=row.split_at(400);
+        let (name,n)=if i<96 {("forward",256)} else {("inverse",64)};
+        let mut data=input.to_vec();
+        assert_eq!(run(name,&mut data,&[],1_000_000),Ok(n),"{name} case {}",i%96);
+        assert_eq!(data,expected,"{name} case {}",i%96);
+    }
+    println!("libjpeg-turbo: 96 forward and 96 inverse 8x8 blocks matched native C");
+}
+RS
+run_comparisons

@@ -316,9 +316,16 @@ fn ordered_pointer_comparisons_require_one_allocation() {
                 match op {
                     "eq" => assert_eq!(cmp(&pred, 64, x, other), Ok(0)),
                     "ne" => assert_eq!(cmp(&pred, 64, x, other), Ok(1)),
-                    _ => assert!(cmp(&pred, 64, x, other).is_err()),
+                    _ => assert_eq!(
+                        cmp(&pred, 64, x, other),
+                        Err("unsupported guest pointer ordering")
+                    ),
                 }
-                assert!(cmp(&pred, 32, x, y).is_err());
+                assert_eq!(cmp(&pred, 32, x, y), Err("invalid pointer width"));
+                // Cross the sign boundary in both the offset and allocation.
+                let tag = 0xffff_ffff_0000_0000;
+                assert_eq!(cmp(&pred, 64, tag | a, tag | b), cmp(op, 64, a, b));
+                assert_eq!(cmp(&pred, 64, a, b), cmp(op, 64, a, b));
             }
         }
     }

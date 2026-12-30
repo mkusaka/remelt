@@ -784,3 +784,44 @@ fn libm_remainder_uses_truncation_and_preserves_signed_zero() {
         }
     }
 }
+
+#[test]
+fn reject_set_scan_stops_before_an_unneeded_read() {
+    let ir = "declare i64 @strcspn(ptr, ptr)
+    define i64 @probe(ptr %text, i64 %offset) {
+        %set = getelementptr i8, ptr %text, i64 %offset
+        %n = call i64 @strcspn(ptr %text, ptr %set)
+        ret i64 %n
+    }";
+    let mut module = parser::parse(ir).unwrap();
+    for _ in 0..2 {
+        for (source, reject) in [
+            (&b"abc"[..], &b""[..]),
+            (b"", b"a"),
+            (b"hello", b"oxl"),
+            (b"aba", b"bbb"),
+            (b"\xff\x80z", b"\x80"),
+        ] {
+            let expected = source.iter().take_while(|c| !reject.contains(c)).count();
+            let mut bytes = [source, &[0], reject, &[0]].concat();
+            let original = bytes.clone();
+            assert_eq!(
+                interpreter::run_with_buffer(
+                    &module,
+                    "probe",
+                    &mut bytes,
+                    &[source.len() as u64 + 1],
+                    5000
+                ),
+                Ok(expected as u64)
+            );
+            assert_eq!(bytes, original);
+        }
+        assert!(
+            interpreter::run_with_buffer(&module, "probe", &mut [97, 0, 122], &[2], 5000).is_err()
+        );
+        assert!(interpreter::run_with_buffer(&module, "probe", &mut [1; 32], &[16], 2).is_err());
+        opt::fold(&mut module);
+    }
+    assert!(parser::parse(&ir.replace("declare i64", "declare i32")).is_err());
+}

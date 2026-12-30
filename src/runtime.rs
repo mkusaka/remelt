@@ -662,6 +662,9 @@ fn fpclass(x: u64, w: u32, classes: u64) -> bool {
     flag & classes != 0
 }
 
+// Generated callers pass a literal predicate. Keep the pointer path small
+// so they can discard string dispatch without inlining the numeric table.
+#[inline(always)]
 pub(crate) fn cmp(op: &str, w: u32, a: u64, b: u64) -> Trap<u64> {
     if let Some(predicate) = op.strip_prefix('p') {
         if w != 64 {
@@ -670,10 +673,17 @@ pub(crate) fn cmp(op: &str, w: u32, a: u64, b: u64) -> Trap<u64> {
         return match predicate {
             "eq" => Ok(u64::from(a == b)),
             "ne" => Ok(u64::from(a != b)),
-            "ult" | "ule" | "ugt" | "uge" if a >> 32 == b >> 32 => cmp(predicate, 64, a, b),
+            "ult" if a >> 32 == b >> 32 => Ok(u64::from(a < b)),
+            "ule" if a >> 32 == b >> 32 => Ok(u64::from(a <= b)),
+            "ugt" if a >> 32 == b >> 32 => Ok(u64::from(a > b)),
+            "uge" if a >> 32 == b >> 32 => Ok(u64::from(a >= b)),
             _ => Err("unsupported guest pointer ordering"),
         };
     }
+    numeric_cmp(op, w, a, b)
+}
+
+fn numeric_cmp(op: &str, w: u32, a: u64, b: u64) -> Trap<u64> {
     let (a, b) = (a & mask(w), b & mask(w));
     Ok(u64::from(match op {
         "is.fpclass" if matches!(w, 32 | 64) => fpclass(a, w, b),

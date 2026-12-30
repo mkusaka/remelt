@@ -272,6 +272,31 @@ step:
 done:
   ret ptr %best
 }
+define i64 @strcspn(ptr %a, ptr %reject) {
+entry:
+  br label %outer
+outer:
+  %i = phi i64 [ 0, %entry ], [ %next, %step ]
+  %p = getelementptr i8, ptr %a, i64 %i
+  %x = load i8, ptr %p
+  %end = icmp eq i8 %x, 0
+  br i1 %end, label %done, label %inner
+inner:
+  %j = phi i64 [ 0, %outer ], [ %more, %advance ]
+  %q = getelementptr i8, ptr %reject, i64 %j
+  %y = load i8, ptr %q
+  %hit = icmp eq i8 %x, %y
+  br i1 %hit, label %done, label %advance
+advance:
+  %more = add i64 %j, 1
+  %last = icmp eq i8 %y, 0
+  br i1 %last, label %step, label %inner
+step:
+  %next = add i64 %i, 1
+  br label %outer
+done:
+  ret i64 %i
+}
 declare ptr @malloc(i64)
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1 immarg)
 declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1 immarg)

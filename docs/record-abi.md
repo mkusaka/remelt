@@ -31,10 +31,14 @@ header uses spans for both pointer positions. Do not cast this function
 to the original source prototype.
 
 Clang may use a global initializer as the source for a by-value copy.
-Named records support explicit ordered integer and floating-point
-initializers. Every field must match the declared type. Layout padding
-uses zero bytes. Nested records, pointers and arrays are excluded from
-this initializer syntax. The runtime still enforces read-only storage.
+Global arrays can contain named records or naturally aligned literal
+records. Every element must use the same named type or the same ordered
+field types, respectively. A matching byte size alone is insufficient.
+Integer, floating-point, pointer and fixed scalar array fields use
+the guest layout. A named record can also contain named record fields.
+Layout padding and zero-initialized entries use zero bytes. The runtime
+still enforces read-only storage for constant tables. The [layout tests](../tests/layout_limits.rs)
+include a table with a callable guest function pointer and a null entry.
 
 ## Two-field register results
 

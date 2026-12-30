@@ -261,3 +261,65 @@ for original, changed in [("%i, 1", "%i, 2"), ("icmp eq i8", "icmp ne i8"),
                           ("icmp eq ptr", "icmp ne ptr"), ("%next, i1", "%i, i1")]:
     check_duplicate(duplicate.replace(original, changed), "sat")
 print("9 guest byte scans, strcpy and strdup transitions and negative controls verified")
+
+
+def check_reject_span(body, expected):
+    # Pin both load addresses, all branch destinations, PHIs and the return.
+    # Compare the state after one nested iteration with a first-match scan.
+    pattern = r"""entry:
+  br label %outer
+outer:
+  %i = phi i64 \[ 0, %entry \], \[ %next, %step \]
+  %p = getelementptr i8, ptr %a, i64 %i
+  %x = load i8, ptr %p
+  %end = icmp (eq|ne) i8 %x, 0
+  br i1 %end, label %done, label %inner
+inner:
+  %j = phi i64 \[ 0, %outer \], \[ %more, %advance \]
+  %q = getelementptr i8, ptr %reject, i64 %j
+  %y = load i8, ptr %q
+  %hit = icmp (eq|ne) i8 %x, %y
+  br i1 %hit, label %done, label %advance
+advance:
+  %more = add i64 %j, ([12])
+  %last = icmp (eq|ne) i8 %y, 0
+  br i1 %last, label %step, label %inner
+step:
+  %next = add i64 %i, ([12])
+  br label %outer
+done:
+  ret i64 %i"""
+    match = re.fullmatch(pattern, body)
+    if not match:
+        raise ValueError("review the strcspn loop")
+    end, hit, more, last, step = match.groups()
+    op = {"eq": "=", "ne": "distinct"}
+    query = f"""(set-logic QF_BV)
+(declare-const i (_ BitVec 64))
+(declare-const j (_ BitVec 64))
+(declare-const x (_ BitVec 8))
+(declare-const y (_ BitVec 8))
+(assert (bvult i #x0000000001000000))
+(assert (bvult j #x0000000001000000))
+(define-fun end () Bool ({op[end]} x #x00))
+(define-fun hit () Bool ({op[hit]} x y))
+(define-fun last () Bool ({op[last]} y #x00))
+(define-fun stop () Bool (or end hit))
+(define-fun advance () Bool (and (not stop) last))
+(assert (or (distinct (not end) (distinct x #x00))
+            (distinct stop (or (= x #x00) (= x y)))
+            (distinct advance (and (distinct x #x00) (= y #x00)))
+            (and advance (distinct (bvadd i (_ bv{step} 64)) (bvadd i (_ bv1 64))))
+            (and (not stop) (not last)
+                 (distinct (bvadd j (_ bv{more} 64)) (bvadd j (_ bv1 64))))))
+(check-sat)"""
+    answer = subprocess.check_output([sys.argv[1], "-in"], input=query, text=True, timeout=20)
+    if answer.strip() != expected:
+        raise ValueError(f"strcspn: expected {expected}, got {answer}")
+
+
+span, = re.findall(r"^define i64 @strcspn\(ptr %a, ptr %reject\) \{\n(.*?)\n\}", ir, re.M | re.S)
+check_reject_span(span, "unsat")
+for key in ("%end = icmp eq", "%hit = icmp eq", "%last = icmp eq", "%i, 1", "%j, 1"):
+    check_reject_span(span.replace(key, key.replace("eq", "ne").replace("1", "2")), "sat")
+print("strcspn nested scan transition and five controls verified")

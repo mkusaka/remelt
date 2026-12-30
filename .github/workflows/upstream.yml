@@ -89,3 +89,11 @@ jobs:
           for mode in --interpret --whole --opt; do
             bash scripts/compat-libpng.sh "$mode"
           done
+      - name: Replay Git wildmatch expectations
+        run: bash scripts/compat-git.sh --all
+      - name: Compare libjpeg-turbo integer forward and inverse transforms
+        run: bash scripts/compat-jpeg.sh --all
+      - name: Compare SQLite tokens and pattern operations
+        run: bash scripts/compat-sqlite.sh --all
+      - name: Compare C++ expected operations and typed exceptions
+        run: bash scripts/compat-expected.sh --all

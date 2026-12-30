@@ -900,7 +900,7 @@
       "tool": "Z3 4.16.0",
       "source": "proofs/byte_steps.py",
       "kind": "symbolic_execution",
-      "scope": "Eight first-stop byte loops, a last-match loop, strcpy and strdup, including transition, load and write checks with negative controls."
+      "scope": "Eight first-stop byte loops, a last-match loop, strcpy, strdup and the nested strcspn scan, including transition, load and write checks with negative controls."
     },
     {
       "tool": "Z3 4.16.0",
@@ -1047,6 +1047,29 @@
       "source": "proofs/wide_memory.py",
       "kind": "symbolic_execution",
       "scope": "Extract the high-word offset, check range and initialization conditions including partial stores, and verify both emissions of a little-endian 16-byte copy and high-word return with negative controls."
+    },
+    {
+      "tool": "Z3 4.16.0",
+      "source": "proofs/pointer_cmp.py",
+      "kind": "predicate",
+      "scope": "Check the six guest pointer predicates on all pairs of 64-bit tokens against 32-bit allocation IDs and offsets. Validate width rejection structurally."
+    },
+    {
+      "tool": "Z3 4.16.0",
+      "source": "proofs/vector_phi.py",
+      "kind": "symbolic_execution",
+      "scope": "Check the emitted poison flags and defined data of two-lane literal and register PHIs in both modes with and without a later lane overwrite, including four controls per emission."
+    },
+    {
+      "tool": "Verus 0.2026.12.27.fb52791",
+      "kind": "model",
+      "source": "proofs/span.rs",
+      "contract": "docs/libc.md",
+      "verified_obligations": 4,
+      "functions": [
+        "inner_scan",
+        "first_rejection"
+      ]
     }
   ],
   "reviewed_sources": {
@@ -1076,19 +1099,19 @@
     "src/leaf.rs": "2cad0408a967457593766f1f9287d5ff02192b4200bab0fde6d70f3de8d85c65",
     "src/leaf_index.rs": "cd5e7419be53feab3faaa04c19746aa83d91d938c261458a287733524e8d4d90",
     "src/lib.rs": "169f9c835d42073968136f4f542e0f1cd46e5924fdf18beaadacd7fee1898615",
-    "src/libc.rs": "c654a52b0cd13512372af4e4bd0399ceee81483b191cb32cfdbb52a569da807a",
+    "src/libc.rs": "4ff3209eea22faf239cf7883db49cfd87bc26a78b4a1b4d6cde04fae0ce6e454",
     "src/main.rs": "e3c851d3a838eda0a8a7e0b358470eb40e176296e406df78b9863426fe2ca4af",
     "src/opt.rs": "319d4bf498e60623d340f00d27efc33a3f35ec36db5a68d5e178f6ab142eeb75",
-    "src/parser.rs": "80f1fc7d08aa0895dcd1e30177702c345d3efd684c2ed0583cbc4ec41c18a335",
+    "src/parser.rs": "b6069349da5b795d41438cd0a8e31003212266600f1a9b2f8749174cb3a67712",
     "src/poison.rs": "6ed4b203e9c64a5ad8acb049d8d964e6b9b9cb100fc61eed7f0271b46efa5fff",
     "src/proofs.rs": "6d2b009a736cf2f6fad45798cb750cbc2cac8f3c9dcac1ef50b1032c4b4c5814",
-    "src/properties.rs": "84d49dd491f5ee16306b4f1f6ffc0d4c0e0a4d520c44df44a2723b8b9604ebca",
+    "src/properties.rs": "8a2564a9bcab91249485e3619e94768ccb3554bd0edbbf750ff97525e04ea178",
     "src/region.rs": "6169cc1361b730258cf1e49fcd2e6e8166a51040698b36c19faa13556c20a916",
-    "src/runtime.rs": "01233be946c61f7a51d552792b06f260898fa8d481ea30f2a69464f9075481f1",
+    "src/runtime.rs": "6939bf9292ca6183f38ad118cd2780c829ccc10e6f633ad606faf908d7aa1de9",
     "src/session.rs": "4993388763397caeef1d7b8c05783d09afd1cc52d6143d9ea1fd67750901455d",
     "src/variadic.rs": "dc2025320fb85a96f1296ae5e70293837e326b18e9c4ac0844e131a57fc13d87",
     "src/vector.rs": "8d34306e26ce4cb893cd2a5320fefbd5b915bc1a3e19481dff397b812b35878e",
-    "src/libc.ll": "a36bfc1f304c097407b4390b15134bab73930ad47bcc20c40f74051b47bf6aa5",
+    "src/libc.ll": "e1a0f3a1b678684931bd901992b9d6c48a375de7cde93e296a6389c42cac35cc",
     "src/driver/build_abi.py": "7939eddb530da94000b68351732f2331bdc60f6cec9546786da4df07f3031af3",
     "proofs/atomic.rs": "2007d826137ba67c205da3db50af3e927abff133935795be9980890cbd596787",
     "proofs/borrowed.rs": "fa7501d991ed0268a0449c08951d87fd0874efc2e9bef3119ed60088e2c79d7c",
@@ -1110,7 +1133,7 @@
     "proofs/translation.rs": "2fcde9b1f7f6fd15ac4a7b4cf1b42538044cc03a274147f334748c489bdac88f",
     "proofs/worklist.rs": "a37f49242bb8fb75c08aae33dc79ed23e0dc0390c706c2a803c420ce05aafedd",
     "proofs/address.py": "a522edb4e98f4c643e1267d6b394e4dc292d884a6421fd223c54e825b87fc25a",
-    "proofs/byte_steps.py": "d46f2560fc67e91a486d9fce8babc3a082431bdd3f5509ee9608f219a4d2ccfa",
+    "proofs/byte_steps.py": "04c696e6c5eaaff773b699ec6b95bd4b76d139d53a53e2fa2dde5d540c0f2a29",
     "proofs/controls.py": "e8ff1619c853c02c7caa4e948f0537f123a286978f8867d59dd66a71f009f7c6",
     "proofs/conversions.py": "51ff9b91a42e01227b91a82910ed9a3698f1b074da421fc9ad5ea86f96714ba0",
     "proofs/dispatch.py": "96db45935f7f69d687e4c8ebeebf2f573fb59ba3941a9c8dfcad75d9ac4944c7",
@@ -1151,7 +1174,7 @@
     "scripts/prove-promotion.sh": "1b3c2d78e4fb5bb84cf3347b37b51bf6ee2189ae46685a90cf60d7f85f92435a",
     "scripts/prove-scalar-buffer.sh": "a369ca27bd5989de32a33bf71aedda4cb2c73cfd79e9b6c0cd91b873d74d7e6a",
     "scripts/prove-shift.sh": "5072fbe10806a33022bbb556f12c072c0a1f549625eab2423af8b5b98f5c4e3e",
-    "scripts/prove-symbolic.sh": "6983154e1a5e027428a38037718bf3dcb516d5a6484473cefd7a55b25a4de31a",
+    "scripts/prove-symbolic.sh": "ffbb97ab5df8509bf03a716f919b360af3fbdcc09ccf80094363fcb75cc1c33b",
     "scripts/prove-vector.sh": "82d5b952c823c80a5376f2166b498eb96318b54fb9323d848c2d7f070e78f937",
     "src/callbr.rs": "171dc9d3e542b0b7f19b1a829beeeca43d735fc02cdd2ce4bdd4917d8bbb3547",
     "proofs/validate.py": "5966c8392b3e5fa8cc4b7e92387a6256e8eb3f20fd4289fe23c02c1c07b449f3",
@@ -1167,7 +1190,7 @@
     "src/libc-order.ll": "00627399009f9e91ada85eaee39058f347a356b14f9ea570450b098c9c69fa27",
     "proofs/order.py": "d15cd781b51dedd1c4edb9670d501a39753df066201e3eed2cba0b9e005ce66a",
     "proofs/heapsort.py": "e019eab38c8430f51a47cd63e22d196d9c84bed8220e6dc0737e38d4469b8c07",
-    "src/record_abi.rs": "cb53ef711994c6bfa14e99aa601d32d651c1c14bac6c66dc0bc0aebc8927303b",
+    "src/record_abi.rs": "f8f908ba2f62a83053a7c5826f1bb47db40487d92327d36ba99949b118842bf8",
     "proofs/unwind.py": "32a3776e1dc467554076bb342ba4a5e803f30f04c4e36f3f2c6f0532e97fd0d5",
     "src/pair.rs": "f7d60554c9419cdfadd86ac0b84ee49d42b6a042502fdd6af37fa8398eab23a7",
     "src/pair_entry.rs": "c9bce718e651e022fc08241f6876a0d6b9071df9439a30fb1ef3133347cb1f34",
@@ -1183,7 +1206,10 @@
     "src/direct_core.rs": "80071eb0d392c9513cb13062dbaf63ed2459812d11bb99db8542ba170e26bd84",
     "src/wide.rs": "8affd5ea44da2c1bf60a43ca1a3b8f03e0c15c74b1366bed01907eb4c08626a3",
     "proofs/wide.py": "2d5766bab168934f886d663b13fc72203e4a243697af3f71e3833cb53b13f01e",
-    "proofs/wide_memory.py": "8231e94c57f4c3259090bf6be27ae9794d34356b4d4f85bf08d277f672ab3a93"
+    "proofs/wide_memory.py": "8231e94c57f4c3259090bf6be27ae9794d34356b4d4f85bf08d277f672ab3a93",
+    "proofs/pointer_cmp.py": "c4fdb4ce0eb53ab251dff76a58ba89543e4f7180bac0b869d1c543f62ba610ff",
+    "proofs/vector_phi.py": "2de500e06f20c1c3d3fcea36bacb7dcc9fbc496b92d0cd5c477f46fe94f97a1c",
+    "proofs/span.rs": "cb3254367559edb523cb89ae2d6271141106f1ad46d8f97059935e0632205ccd"
   },
   "not_proven": [
     "Universal correctness of arbitrary LLVM input, parsing, code generation or lowering.",

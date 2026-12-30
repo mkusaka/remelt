@@ -44,7 +44,7 @@ A matching digest alone proves no property.
 
 The [result checker](../scripts/check-proof-results.py) also compares
 the per-unit Verus counts and the names and totals from Kani logs to
-the inventory. This revision expects 315 obligations in 34 units and
+the inventory. This revision expects 319 obligations in 35 units and
 57 Kani harnesses in 63 executions. Three lane proofs run in both
 emission modes and the [parity proof](compat-compiler-rt.md) runs four times. CI requires successful exits and matching logs.
 The parser depends on the pinned tool versions. Review changes to
@@ -126,6 +126,20 @@ standard Rust saturation methods. The enumeration
 excludes variable shifts, division,
 remainder, pointer casts, vectors, aggregates and arbitrary calls.
 Some have narrower runtime or model checks below.
+
+### Missing lanes in vector PHIs
+
+[The PHI checker](../proofs/vector_phi.py) checks the decoder's treatment
+of missing literal and register lanes and the construction of scalar
+poison flags. It reads the emitted predecessor selection, parallel copies,
+scalar selects and return guard in both modes. A two-lane i8 probe has a
+missing low lane on the direct edge and a missing high lane on the other.
+A second probe overwrites the high lane after the merge. Z3 checks the
+trap decision and every defined result for both predecessor choices, both
+lane selections and arbitrary input bytes. Four mutations per emission
+test the flag, operand and selection checks. This covers the two named
+control-flow shapes with sufficient fuel, without quantifying over other
+vector widths, loops or generated backends.
 
 ### Unsigned widening products
 

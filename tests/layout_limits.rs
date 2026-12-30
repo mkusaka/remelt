@@ -153,3 +153,98 @@ fn heap_calls_require_external_lp64_names() {
         "expected external LP64 allocator",
     );
 }
+
+#[test]
+fn nested_integer_tables_preserve_dimensions_and_row_order() {
+    let ir = "@data = internal constant [2 x [2 x [2 x i16]]] [\
+        [2 x [2 x i16]] zeroinitializer, \
+        [2 x [2 x i16]] [[2 x i16] [i16 1, i16 2], [2 x i16] [i16 258, i16 4]]]
+define i16 @lookup(i64 %plane, i64 %row, i64 %column) {
+    %p = getelementptr [2 x [2 x [2 x i16]]], ptr @data, i64 0, i64 %plane, i64 %row, i64 %column
+    %v = load i16, ptr %p
+    ret i16 %v
+}";
+    let m = parse(ir).unwrap();
+    assert_eq!(
+        m.globals[0],
+        [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 2, 1, 4, 0]
+    );
+    for (i, value) in [0, 0, 0, 0, 1, 2, 258, 4].into_iter().enumerate() {
+        let k = i as u64;
+        assert_eq!(
+            run(&m, "lookup", &[k / 4, (k / 2) % 2, k % 2], 100),
+            Ok(value)
+        );
+    }
+    for row in ["[1 x [4 x i16]]", "[2 x [4 x i8]]", "[4 x i16]"] {
+        reject(
+            &ir.replace(
+                "[2 x [2 x i16]] zeroinitializer",
+                &format!("{row} zeroinitializer"),
+            ),
+            "global row shape mismatch",
+        );
+    }
+    let table = |n| {
+        format!(
+            "@g = private constant {}i8{} zeroinitializer\n{MAIN}",
+            "[1 x ".repeat(n),
+            "]".repeat(n)
+        )
+    };
+    assert_eq!(parse(&table(16)).unwrap().globals[0], [0]);
+    reject(&table(17), "global array nesting limit");
+    reject(
+        &format!("@g = private constant [2 x [1024 x [257 x i16]]] zeroinitializer\n{MAIN}"),
+        "global byte budget exceeded",
+    );
+    reject(
+        &format!(
+            "@g = private constant [2 x [{} x [2 x i16]]] zeroinitializer\n{MAIN}",
+            usize::MAX
+        ),
+        "global byte budget exceeded",
+    );
+}
+
+#[test]
+fn literal_record_table_checks_field_types_and_keeps_function_pointers() {
+    let ir = r#"target triple = "x86_64-pc-linux-gnu"
+%Row = type { ptr, i32 }
+@ops = internal constant [2 x { ptr, i8, i8, i8, i8 }] [\
+{ ptr, i8, i8, i8, i8 } zeroinitializer, \
+{ ptr, i8, i8, i8, i8 } { ptr @inc, i8 41, i8 0, i8 0, i8 0 }]
+define internal i32 @inc(i32 %n) {
+    %v = add i32 %n, 1
+    ret i32 %v
+}
+define i32 @lookup(i64 %i) {
+    %entry = getelementptr [2 x %Row], ptr @ops, i64 0, i64 %i
+    %fn = load ptr, ptr %entry
+    %p = getelementptr %Row, ptr %entry, i64 0, i32 1
+    %n = load i32, ptr %p
+    %v = call i32 %fn(i32 %n)
+    ret i32 %v
+}
+"#;
+    let ir = ir.replace("\\\n", "");
+    let m = parse(&ir).unwrap();
+    assert_eq!(m.globals[0].len(), 32);
+    assert_eq!(&m.globals[0][..16], &[0; 16]);
+    assert_eq!(&m.globals[0][24..], &[41, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(run(&m, "lookup", &[1], 100), Ok(42));
+    assert!(run(&m, "lookup", &[0], 100).is_err());
+    for ty in ["{ ptr, i32 }", "{ ptr, [4 x i8] }", "%Row"] {
+        reject(
+            &ir.replace(
+                "{ ptr, i8, i8, i8, i8 } zeroinitializer",
+                &format!("{ty} zeroinitializer"),
+            ),
+            "global record element type mismatch",
+        );
+    }
+    reject(
+        &ir.replace("[2 x { ptr", "[65537 x { ptr"),
+        "global byte budget exceeded",
+    );
+}

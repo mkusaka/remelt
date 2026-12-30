@@ -2,6 +2,7 @@
 # Compare unmodified Lua binary serialization with a native loader and VM.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/compare-guest.sh
 : "${CLANG:=clang}"
 if [[ -n ${LUA_ARCHIVE:-} ]]; then LUA_ARCHIVE=$(realpath "$LUA_ARCHIVE"); fi
 : "${LLVM_LINK:=llvm-link}" "${OPT:=opt}" "${LUA_OPT:=2}"
@@ -110,32 +111,7 @@ C
     llex.c lmem.c lobject.c lopcodes.c lparser.c lstate.c lstring.c ltable.c ltm.c lundump.c \
     lvm.c lzio.c lauxlib.c client.c native.c -lm -o native
 ./native > answers
-for mode in "${modes[@]}"; do
-rm -f probe.rs
-args=()
-if [[ $mode == --interpret ]]; then
-    args=(--extern "remelt=$library")
-    cat > probe.rs <<'RS'
-#![forbid(unsafe_code)]
-fn main() {
-    let mut m = remelt::parser::parse(&std::fs::read_to_string("linked.ll").unwrap()).unwrap();
-    for optimized in [false, true] {
-        if optimized {
-            remelt::opt::promote(&mut m);
-            remelt::opt::narrow_unsigned(&mut m);
-            remelt::opt::fold(&mut m);
-        }
-        compare(|name, data, args, fuel| remelt::interpreter::run_with_buffer(&m, name, data, args, fuel));
-    }
-}
-RS
-else
-    if [[ $mode == --opt ]]; then args=(--opt); fi
-    "$remelt" emit linked.ll "${args[@]}" -o probe.rs
-    echo 'fn main() { compare(run_with_buffer); }' >> probe.rs
-    args=()
-fi
-cat >>probe.rs <<'RS'
+cat >compare.rs <<'RS'
 fn compare(run: impl Fn(&str, &mut [u8], &[u64], u64) -> Result<u64, String>) {
     let rows=include_bytes!("answers");
     assert_eq!(rows.len(),256*260);
@@ -149,6 +125,4 @@ fn compare(run: impl Fn(&str, &mut [u8], &[u64], u64) -> Result<u64, String>) {
     println!("256 Lua chunk writer cases matched native C");
 }
 RS
-rustc --edition=2024 -Dwarnings -C link-arg=-fuse-ld=mold "${args[@]}" probe.rs -o probe
-./probe
-done
+run_comparisons

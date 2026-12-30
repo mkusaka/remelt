@@ -196,7 +196,7 @@ struct Storage {
     fields: Vec<(usize, Member)>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 enum Member {
     Scalar(Ty),
     PackedMask,
@@ -884,19 +884,36 @@ impl GlobalInit<'_, '_> {
     }
 }
 
-fn integer_row(c: &mut Cursor<'_>) -> Parsed<(usize, Ty)> {
-    c.expect("[")?;
-    let n = c
-        .next()?
-        .parse::<usize>()
-        .map_err(|_| "invalid row length")?;
-    c.expect("x")?;
+// Keep each extent for structural checks. Equal byte counts do not imply
+// equal row types. Match the existing sixteen-dimensional GEP bound.
+fn integer_row(c: &mut Cursor<'_>) -> Parsed<(Vec<usize>, Ty)> {
+    let mut dims = Vec::new();
+    loop {
+        c.expect("[")?;
+        if dims.len() == 15 {
+            return Err("global array nesting limit".into());
+        }
+        let n = c
+            .next()?
+            .parse::<usize>()
+            .map_err(|_| "invalid row length")?;
+        if n == 0 {
+            return Err("expected nonempty integer row".into());
+        }
+        dims.push(n);
+        c.expect("x")?;
+        if c.peek() != Some("[") {
+            break;
+        }
+    }
     let ty = c.ty()?;
-    if n == 0 || !matches!(ty, Ty::Int(8 | 16 | 32 | 64)) {
+    if !matches!(ty, Ty::Int(8 | 16 | 32 | 64)) {
         return Err("expected nonempty integer row".into());
     }
-    c.expect("]")?;
-    Ok((n, ty))
+    for _ in &dims {
+        c.expect("]")?;
+    }
+    Ok((dims, ty))
 }
 
 fn constant_array(c: &mut Cursor<'_>, budget: usize, env: &GlobalInit<'_, '_>) -> Parsed<Vec<u8>> {
@@ -908,7 +925,7 @@ fn constant_array(c: &mut Cursor<'_>, budget: usize, env: &GlobalInit<'_, '_>) -
         .parse::<usize>()
         .map_err(|_| "invalid constant array length")?;
     c.expect("x")?;
-    if c.0.trim_start().starts_with('%') {
+    if c.0.trim_start().starts_with('%') || c.peek() == Some("{") {
         return global_record_array(c, count, budget, env);
     }
     if c.peek() == Some("[") {
@@ -916,7 +933,8 @@ fn constant_array(c: &mut Cursor<'_>, budget: usize, env: &GlobalInit<'_, '_>) -
         c.expect("]")?;
         let size = row
             .0
-            .checked_mul(row.1.bytes()?)
+            .iter()
+            .try_fold(row.1.bytes()?, |size, n| size.checked_mul(*n))
             .and_then(|n| n.checked_mul(count))
             .filter(|&n| n <= budget)
             .ok_or("global byte budget exceeded")?;

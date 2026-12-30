@@ -196,8 +196,9 @@ GEPs. At most 16 nested expressions are accepted. Each expression
 can step by the padded size of its source type and optionally select
 one array element or a constant i32 record field. The optional inbounds,
 nusw and nuw flags are accepted on the defined-input domain and do
-not remove any guest range checks. Two-dimensional integer tables accept complete typed
-rows or zero initialization. Other
+not remove any guest range checks. Integer tables up to sixteen dimensions accept complete typed
+rows or zero initialization. Each inner extent must be nonzero and match
+the declared shape, even if another shape occupies the same bytes. Other
 relocations and nested pointer arrays are outside this contract.
 Each initializer must match the declared length and element type exactly.
 

@@ -153,3 +153,31 @@ File bytes refer to the complete linked executable.
 Each row is one compilation on the same busy host. The unoptimized
 peak RSS rose slightly. Repeated runs are needed to quantify timing
 differences. This measures the Rust build, separately from execution.
+
+## Guest pointer comparisons
+
+The LZ4 match search advances the read pointer and checks it against
+the input limit on each attempt. A constant ordering predicate can
+compare two 64-bit guest tokens directly after checking that their high
+32 bits match. Equality and inequality compare the whole token even
+when the allocation IDs differ. The symbolic check in
+`proofs/pointer_cmp.py` compares the six runtime arms with a reference
+using allocation IDs and unsigned 32-bit offsets.
+
+For the fixed-prefix LZ4 trial above, replacing only the comparison
+implementation removed all 107 static calls to `generated::cmp` in the
+optimized binary (`objdump -Cd`). GNU `size` reported 428,262 and 427,046
+text bytes before and after. Both executables matched the native bytes.
+
+The following CPU medians use the same driver, alternating the order
+of the two executables in each round. Each cell is in µs per call.
+
+| Calls per round | Rounds | Compress before | Compress after | Expand before | Expand after |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 128 | 12 | 429.86 | 410.36 | 109.73 | 154.74 |
+| 1,024 | 8 | 505.59 | 493.39 | 117.09 | 84.94 |
+
+The longer compression runs ranged from 180.89 to 1,325.08 µs before
+and 161.40 to 832.19 µs after. The expansion medians changed direction
+between trials. The measurements establish a smaller executable and
+fewer call sites but leave the overall speed impact uncertain.

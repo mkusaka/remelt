@@ -2,6 +2,7 @@
 # Exercise unmodified Lua numeric and source-location utilities.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/compare-guest.sh
 : "${CLANG:=clang}"
 if [[ -n ${LUA_ARCHIVE:-} ]]; then LUA_ARCHIVE=$(realpath "$LUA_ARCHIVE"); fi
 : "${LLVM_LINK:=llvm-link}" "${OPT:=opt}" "${LUA_OPT:=2}"
@@ -136,32 +137,7 @@ for file in lvm lcode lobject lctype client; do
 done
 "$LLVM_LINK" lvm.bc lcode.bc lobject.bc lctype.bc client.bc -o all.bc
 "$OPT" -passes=internalize,globaldce --internalize-public-api-list=probe -S all.bc -o linked.ll
-for mode in "${modes[@]}"; do
-rm -f probe.rs
-args=()
-if [[ $mode == --interpret ]]; then
-    args=(--extern "remelt=$library")
-    cat > probe.rs <<'RS'
-#![forbid(unsafe_code)]
-fn main() {
-    let mut m = remelt::parser::parse(&std::fs::read_to_string("linked.ll").unwrap()).unwrap();
-    for optimized in [false, true] {
-        if optimized {
-            remelt::opt::promote(&mut m);
-            remelt::opt::narrow_unsigned(&mut m);
-            remelt::opt::fold(&mut m);
-        }
-        compare(|name, data, args, fuel| remelt::interpreter::run_with_buffer(&m, name, data, args, fuel));
-    }
-}
-RS
-else
-    if [[ $mode == --opt ]]; then args=(--opt); fi
-    "$remelt" emit linked.ll "${args[@]}" -o probe.rs
-    echo 'fn main() { compare(run_with_buffer); }' >> probe.rs
-    args=()
-fi
-cat >>probe.rs <<'RS'
+cat >compare.rs <<'RS'
 fn compare(run: impl Fn(&str, &mut [u8], &[u64], u64) -> Result<u64, String>) {
     let rows=include_bytes!("answers");
     assert_eq!(rows.len(),1705*424);
@@ -175,6 +151,4 @@ fn compare(run: impl Fn(&str, &mut [u8], &[u64], u64) -> Result<u64, String>) {
     println!("1,705 Lua value, source and bytecode cases matched native C");
 }
 RS
-rustc --edition=2024 -Dwarnings -C link-arg=-fuse-ld=mold "${args[@]}" probe.rs -o probe
-./probe
-done
+run_comparisons

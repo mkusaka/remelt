@@ -84,6 +84,7 @@ entry:
                     | "strdup"
                     | "strlen"
                     | "strnlen"
+                    | "strcspn"
                     | "strtod"
                     | "fmod"
                     | "fmodf"

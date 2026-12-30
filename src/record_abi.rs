@@ -162,8 +162,17 @@ fn global_record_array(
     budget: usize,
     env: &GlobalInit<'_, '_>,
 ) -> Parsed<Vec<u8>> {
-    let name = c.name('%')?;
-    let record = env.types.get(name).ok_or("unknown global record type")?;
+    let literal;
+    let (name, record) = if c.peek() == Some("{") {
+        literal = c.storage(env.layout, env.types)?;
+        (None, &literal)
+    } else {
+        let name = c.name('%')?;
+        (
+            Some(name),
+            env.types.get(name).ok_or("unknown global record type")?,
+        )
+    };
     c.expect("]")?;
     if count == 0 || record.size == 0 {
         return Err("empty array of records".into());
@@ -181,7 +190,15 @@ fn global_record_array(
         if i != 0 {
             c.expect(",")?;
         }
-        if c.name('%')? != name {
+        // Named records use identity. Literal records must match every
+        // field type and offset, including any fixed array lengths.
+        let same = match name {
+            Some(name) => c.name('%')? == name,
+            None => {
+                c.peek() == Some("{") && c.storage(env.layout, env.types)?.fields == record.fields
+            }
+        };
+        if !same {
             return Err("global record element type mismatch".into());
         }
         if c.take("zeroinitializer") {

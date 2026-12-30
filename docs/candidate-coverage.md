@@ -204,3 +204,39 @@ suites. All 71 tests passed. With the original profiles retained, the
 combined result was 8,825/8,991 lines (98.15%) and 2,763/2,996 branch
 outcomes (92.22%). These figures include the initial test executions.
 They describe a development snapshot, not the current release candidate.
+
+## Wide operations and packed memory snapshot
+
+The follow-up Linux branch-instrumented run used the same tool versions.
+The final Rust source and test fingerprint, using the command above, is
+`da47061e3d6c9ac1c61646360e6c11d2beec114b410ce9ed96cb6e2404f41331`.
+This was an intermediate local snapshot before the Lua, libyaml and dispatch
+changes. The two replayed tests include the split exception payload client
+and the updated fastcc convention check.
+
+| Scope | Lines | Branches |
+| --- | ---: | ---: |
+| Host implementation selected by [coverage-report.sh](../scripts/coverage-report.sh) | 9,551 / 9,739 (98.07%) | 3,058 / 3,288 (93.00%) |
+
+The initial run passed 376 tests and ignored one local timing test.
+Two failed. The C++ scalar payload client's rustc process exited without
+a diagnostic. Splitting the generated client into groups of at most four
+types retained every comparison. The other test rejected a newly supported
+fastcc pair definition. It now checks the hidden result argument and
+rejects the variadic form. Both passed on instrumented replay. The report
+combines counters from both runs, measuring the same implementation.
+The scope excludes tests, proof harnesses and Rust templates compiled
+only in generated programs.
+
+```bash
+export CARGO_TARGET_DIR="$PWD/target-coverage"
+export LLVM_PROFILE_FILE="$PWD/profiles/%p-%m.profraw"
+mkdir -p profiles
+export RUSTFLAGS="-C link-arg=-fuse-ld=mold -C instrument-coverage -Zcoverage-options=branch"
+cargo +ohm test --locked --no-fail-fast -- --test-threads=2
+LLVM_BIN="$(rustc +ohm --print sysroot)/lib/rustlib/$(rustc +ohm -vV | sed -n 's/^host: //p')/bin" \
+  bash scripts/coverage-report.sh profiles
+```
+
+If the toolchain does not bundle llvm-profdata and llvm-cov, set LLVM_BIN
+to the matching external LLVM tools directory instead.

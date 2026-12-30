@@ -244,3 +244,20 @@ precision. This covers result values, including the dividend's sign
 when the remainder is zero. Host errno, floating exception flags,
 NaN payload identity and alternate rounding environments are outside
 the guest contract.
+
+### Reject-set scans
+
+For the LP64 signature of strcspn, the guest reads the input until its
+terminator or a matching byte in the reject set. Each new nonzero input
+byte restarts the inner scan. Both loops share normal load and fuel
+checks. The symbolic byte-step checker fixes the two addressing
+expressions and compares termination, advancement and the next offsets
+against the recurrence for arbitrary current bytes and bounded indices.
+Five negative controls change the stopping predicates or increments.
+
+[The Verus model](../proofs/span.rs) treats each input as the sequence
+before its first NUL. By induction the inner loop finds exactly the bytes
+present in the reject set. The outer loop returns the earliest such input
+position or the input length. This result assumes initialized, terminated
+inputs, unchanged memory and sufficient fuel. Correspondence to the guest
+IR relies on the separate byte-step checks and review of the loop mapping.
